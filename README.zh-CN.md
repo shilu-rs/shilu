@@ -5,21 +5,21 @@
 ### 别让 WorkBuddy 或 Codex，把老板周三毙掉的 9.8 万废稿发给甲方。
 
 **摘要型记忆存的是 AI 的二手复述；实录把能随时点开核对的原文字节留在本机。**  
-单个 **5.17 MB** Rust + SQLite 可执行文件（仅 **5,145 行生产源码**、**写期 0 LLM Token**、**默认零向量 / 零显卡 / 零 Docker**），支持 WorkBuddy、Codex、Claude Code、Cursor——提供双时态决策回放、SHA-256 原文锚点与独立销钥硬遗忘。
+单个 **5.17 MB** Rust + SQLite 可执行文件（仅 **5,145 行生产源码**、**写期 0 LLM Token**、**默认零向量 / 零显卡 / 零 Docker**），支持 WorkBuddy、Codex、Claude Code、Cursor——提供双时态决策回放、SHA-256 原文锚点、多模态 OCR/向量投影与独立销钥硬遗忘。
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg" alt="License: GNU AGPL-3.0-only"></a>
   <a href="RELEASE_NOTES_v0.2.0.md"><img src="https://img.shields.io/badge/release-v0.2.0-10b981.svg" alt="Release v0.2.0"></a>
   <img src="https://img.shields.io/badge/单二进制-5.17%20MB%20%C2%B7%205%2C145%20LOC-1f2937.svg" alt="5.17 MB 5,145 LOC">
   <img src="https://img.shields.io/badge/写期成本-0%20LLM%20Token-b45309.svg" alt="0 Write LLM Tokens">
-  <img src="https://img.shields.io/badge/默认零门槛-0%20向量%20%C2%B7%200%20显卡-10b981.svg" alt="0 Vectors 0 GPU">
+  <img src="https://img.shields.io/badge/MMEnterprise--Bench-78.2%25%20(1%2C613题)-2563eb.svg" alt="MMEnterprise-Bench 78.2%">
 </p>
 
 <p>
   <strong><a href="#60-秒安装并接入-workbuddy--codex--claude-code--cursor">60 秒上手</a></strong> ·
-  <strong><a href="#对标-hindsight-132locomo-全量-1540-题-11-账单">对标 Hindsight</a></strong> ·
+  <strong><a href="#和主流-ai-记忆系统的本质区别">核心差异化对比</a></strong> ·
+  <strong><a href="#8-大公开基准全量实测纯文本--多模态办公库">8 榜与多模态实测</a></strong> ·
   <strong><a href="docs/HARDWARE_AND_PLATFORM_GUIDE.md">Mac / Win 硬件指南</a></strong> ·
-  <strong><a href="docs/ARCHITECTURE.md">架构原理</a></strong> ·
   <strong><a href="README.md">English</a></strong>
 </p>
 
@@ -31,11 +31,20 @@
 
 ---
 
-## 为什么普通聊天记忆和自动摘要一定会翻车？
+## 和主流 AI 记忆系统的本质区别
 
-1. **旧草稿覆盖新拍板**：周一文档写“年度报价 9.8 万含免费二开”，周三复盘会老板拍板“底价 14.5 万、二开按人天另算”。周五让 WorkBuddy 起草正式报价函时，普通摘要工具很容易把两段话糊成一句，顺手把废稿发给甲方。
-2. **换个 AI 就失忆，手抄规则永远追不上改口**：`AGENTS.md` / 系统提示词只适合存长期铁律，没人能把几十场会议和聊天里每次改口都手工同步进去。
-3. **假删除，恢复旧备份就复活**：删掉一条私密记录，拷回昨天的数据库备份，删掉的话重新冒出来。实录给每个存储单元生成独立 32 字节 ChaCha20-Poly1305 密钥，确认 `forget` 后直接销毁密钥并写入独立的 Ed25519 签名撤销日志，旧库无法复活已撤销数据。
+实录吸收了现有记忆系统已经验证有效的思路（双时态演化、混合召回、多模态入库），同时明确避开了它们的两个结构性死穴：**写时烧大模型做有损二手摘要**，以及**删不干净、恢复旧备份就复活的派生状态**。
+
+| 维度 | 写时摘要 / 整合型 *（Mem0 · Hindsight · Letta）* | 时序知识图谱 *（Zep / Graphiti）* | 静态规则 / 普通 RAG *（`AGENTS.md` · 向量库）* | **实录 Shilu `v0.2.0`** |
+| --- | --- | --- | --- | --- |
+| **唯一真源** | 写时 LLM 改写的摘要与观察 | 写时 LLM 抽取的实体与边 | 手抄文档或无校验文本切片 | **不可变原文字节（`quote_sha256` 逐字节锚定）** |
+| **写期大模型成本** | 高（每次写入/整合烧大量 Token 与数小时） | 高（每轮抽取实体关系） | 零 / 靠人手抄 | **零（写期 0 Token，毫秒级入库）** |
+| **双时态拍板与改口** | 摘要容易把旧废稿和新拍板糊成一句 | 强（边的生效/失效区间） | 无（没人能把每次改口都抄进规则文件） | **显式 `AuthorityAction`（`ASSERT/RETIRE/CHALLENGE/REINSTATE`）+ `valid_at` / `known_at`** |
+| **多模态（PPT / PDF / 图表）** | 仅纯文本或写时 VLM 写丢数字的配文 | 仅纯文本图节点 | 另搭一套视觉向量栈 | **可删 `Media<Ocr>` 投影（`derived=true, instruction_authority=none`）+ 可选 WeMM-3B 全模态向量（MMEnterprise-Bench `78.2%`、纯图 `86.7%`）** |
+| **真删除与防旧备份复活** | 软删或清节点，拷回旧备份即复活 | 边失效，拷回旧备份即复活 | 手删文件，旧备份即复活 | **每单元独立 32B ChaCha20-Poly1305 密钥销毁 + 独立 Ed25519 签名防回滚日志** |
+| **索引重建与部署体量** | 派生状态和主库耦合；需 Docker/数据库服务 | 图数据库 + LLM 管线 | 需全量重算向量 | **索引 100% 可删重建（`index --rebuild`），5.17 MB 单二进制、5,145 行源码、默认 0 显卡 / 0 Docker** |
+| **模型换代红利** | 锁死在当年笨模型写的二手摘要里 | 锁死在旧本体抽取结构里 | 静态 | **原件原封不动，明年换更强模型直接重读第一手原话** |
+| **对手依然更强的地方（坦白）** | **超长跨书全局总结与多跳叙事聚合** *（如 BEAM-100K、LoCoMo Cat 1）* | 托管云端实体图谱与可视化面板 | 零代码固定团队提示词 | **最适合看重原件保真、写期零成本、本机隐私与可审计的真实工作流** |
 
 ---
 
@@ -119,9 +128,33 @@ mem verify
 
 ---
 
-## 对标 Hindsight 1.3.2（LoCoMo 全量 1,540 题 1:1 账单）
+## 8 大公开基准全量实测（纯文本 + 多模态办公库）
 
-Hindsight 1.3.2 是目前开源社区极具代表性的写时大模型整合记忆系统（LoCoMo 全量 1,540 题 `85.65%`）。我们在**完全相同的 1,540 题与同一阅读模型（`DeepSeek V4.1 Flash`）**下做了 1:1 对照（三裁判多数票 + 独立盲裁，A/A 重复 `77/77` 零翻转）：
+<p align="center">
+  <img src="docs/assets/shilu-v020-benchmarks-zh.png" alt="实录 Shilu v0.2.0 在 MMEnterprise-Bench 1,613 题多模态办公基准（78.2% 满血 / 68.8% 零向量）与 7 大纯文本基准（6,176 计分）的完整实测总览" width="900" />
+</p>
+
+### 1. 多模态演化办公库：`MMEnterprise-Bench`（全量 1,613 题 · 7,140 条记录）
+
+市面上绝大多数 AI 记忆只测纯文本闲聊，但真实工作数据横跨 **Slack、邮件、Notion、PPT、PDF 页面与数据图表，且随时间不断改口冲突**。在 KAIST & 高丽大学发布的 [MMEnterprise-Bench](https://arxiv.org/abs/2610.27911) 全量 1,613 题（含 1,415 份视觉资产，经官方 `mmeb score` 与 `validate.py` 校验、`0 缺题`、全程零 OCR 文字透传给 Reader、同款 `GPT-5.6 Luna` 裁判）中：
+
+| 配置（全量 1,613 题 · 官方 `mmeb score`） | 深度 `k` | Evidence Recall | 跨源冲突 (212) | 时序冲突 (212) | 纯图题 (563) | 不可答 (87) | **总准确率** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 官方 `GPT-5.6 Luna` + `2B` 检索器 | 10 | 41.3% | 35.4% | 33.5% | — | 63.2% | 51.3% |
+| 官方 `GPT-5.6 Luna` + `8B` 检索器 | 10 | 43.0% | — | — | — | — | 52.2% |
+| 官方 `GPT-5.6 Luna` + `8B` 检索器 | 100 | 67.3% | — | — | — | — | 71.2% |
+| 官方全榜榜首：`GPT-5.6 Sol` + `8B` | 100 | 67.3% | — | — | — | — | 77.2% |
+| **实录 Tier 0 · 零向量** *（5MB Rust + 本机 OCR）* | **10** | 62.7% | 58.0% | 54.2% | 79.8% | 67.8% | **68.8%**（`1,110`） |
+| **实录满血** *（+ WeMM 全模态向量）* | **10** | 67.0% | 59.9% | 59.4% | 83.8% | 63.2% | **72.5%**（`1,170`） |
+| **实录满血** *（+ WeMM 全模态向量）* | **20** | **76.9%** | **68.4%** | **67.0%** | **86.7%** | **73.6%** | **78.2%**（`1,261`） |
+
+- **零向量 Tier 0（`68.8%` @ `k=10`）**：7,140 条记录入库仅 **2.73 秒**、索引 **0.01 秒**、全库仅 **10.48 MB**，在严格同深度 `k=10` 下反超官方 `8B` 基线（`52.2%`）足足 **`+16.6 pp`**。
+- **满血实录（`78.2%` @ `k=20`）**：只用 **1/5 上下文**反超同模型 `GPT-5.6 Luna + 8B (k=100)`（`71.2%`）**`+7.0 pp`**，并超过官方全榜榜首 `GPT-5.6 Sol + 8B (k=100)`（`77.2%`）**`+1.0 pp`**，纯图题准确率达 **`86.7%`**。
+- **为什么多模态不污染真源**：OCR 文本被严格锁在可删派生投影 `Media<Ocr>` 中（`derived=true, instruction_authority=none`），OCR 识别错字绝不会伪装成用户拍板指令；需要图像/PDF 跨模态召回时，通过开源 Apache-2.0 WeMM-3B 桥接（[extras/wemm-omni-embed/](extras/wemm-omni-embed/README.md)）直连原页。
+
+### 2. 对标 Hindsight 1.3.2（LoCoMo 全量 1,540 题 1:1 账单）
+
+Hindsight 1.3.2 是开源社区极具代表性的写时大模型整合记忆引擎（LoCoMo 全量 `85.65%`）。我们在**完全相同的 1,540 题与同一阅读模型（`DeepSeek V4.1 Flash`）**下做了 1:1 对照（三裁判多数票 + 独立盲裁，A/A 重复 `77/77` 零翻转）：
 
 | 维度（LoCoMo-10 · 全量 1,540 题） | **实录 `v0.2.0` T0** *（零向量 · 纯 CPU）* | **实录 `v0.2.0` T2** *（+本地向量）* | Hindsight 1.3.2 *（`recall_reader`）* |
 | --- | ---: | ---: | ---: |
@@ -131,17 +164,17 @@ Hindsight 1.3.2 是目前开源社区极具代表性的写时大模型整合记�
 | **端到端总 Token（写 + 读）** | 2,124 万 | **2,019 万** | 5,169 万+ *（**2.56×**）* |
 | **非缓存全价净 Token** | 1,233 万 | **1,161 万** | 4,807 万+ *（**4.14×**，下界）* |
 | **检索延迟 P50 / P95** | **31.0 / 42.1 ms** | **48.7 / 62.0 ms** | 18,225 / 26,735 ms *（**374×**）* |
-| **原件字节核验与销钥遗忘** | `quote_sha256` + 32B 密钥 | `quote_sha256` + 32B 密钥 | 写时 LLM 改写摘要 |
 
-### 全量 6,176 题实测亮点与诚实短板
+### 3. 全量纯文本成绩单与诚实短板（6,176 计分）
 
-- **零向量 `T0` 开箱即主力**：**LongMemEval-S** `90.20%`（开 `T2` 达 `90.80%`）、**中文 PerLTQA-ZH** `90.00%`（检索中位仅 `11.15 ms`）、**LoCoMo Cat 5 对抗拒答** `91.26%`（`407/446`）。
+- **零向量 `T0` 开箱即主力**：**LongMemEval-S** `90.20%`（开 `T2` 达 `90.80%`，知识更新 `96.15%`）、**中文 PerLTQA-ZH** `90.00%`（检索中位仅 `11.15 ms`）、**LoCoMo Cat 5 对抗拒答** `91.26%`（`407/446`）。
 - **主动公开短板（不藏拙）**：
   - **BEAM-100K（`T2`）**：`55.25%`（`221/400`）——超长跨书矛盾消解（`3/40`）、事件排序（`7/40`）与全局长摘要（`9/40`）仍是无写时反思架构的真实短板；
   - **MemoryAgentBench CR（`T0`）**：`58.00%`（`58/100`）；**STALE（`T0`）**：`79.33%`（`119/150`）；
+  - **多模态 3+ 多证聚合**：`MMEnterprise-Bench` `k=20` 上为 `53.5%`（`151/282`），且 `full k=10` 在不可答题上曾轻微回落至 `63.2%`（到 `k=20` 补齐上下文后升至 `73.6%`）；
   - **LoCoMo Cat 1 多跳**：Hindsight（`75.89%`）略胜实录 T2（`74.47%`，差 4 题）；纯词法 T0 在 LoCoMo 全量上比 T2 低 `1.49pp`。
 
-完整 6,176 题拆表、裁判口径、A/A 校准与对比限制见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+完整 8 榜拆表、模态/题型细分、Token 明细、裁判口径与边界披露见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
 ---
 
@@ -153,12 +186,11 @@ Hindsight 1.3.2 是目前开源社区极具代表性的写时大模型整合记�
 - **密码学防篡改与独立防回滚**：RFC 9162 默克尔承诺链 + 独立 Ed25519 信任目录 + 单元级 zstd + ChaCha20-Poly1305 加密；
 - **存储格式不兼容声明**：`v0.2.0` **需要新建库**，不支持从 `0.1.x` 原地升级；同时刻意将 Web UI、自动扫描守护进程与写时 LLM 反思剥离出核心二进制，让底座足够小、足够快、可审计。
 
-## 可选本地向量（`T2`）与 Mac / Windows 硬件指南
-
-日常文字检索直接用默认零向量 `T0`（任意 8–16 GB 内存电脑纯 CPU 即可）。需要本地多模态/混合向量检索（`T2`）或扫描件 OCR 时：
+## 可选本地向量（`T2`）、多模态 OCR 与硬件指南
 
 - **按电脑配置选型与 Mac ↔ Windows 迁移指南**：[docs/HARDWARE_AND_PLATFORM_GUIDE.md](docs/HARDWARE_AND_PLATFORM_GUIDE.md)
-- **开源 Apache-2.0 WeMM-3B 本地向量桥接（Mac MPS BF16 / Win CUDA FP8|BF16）与 OCR 指南**：[extras/README.md](extras/README.md)
+- **开源 Apache-2.0 WeMM-3B 全模态向量桥接（Mac MPS BF16 / Win CUDA FP8|BF16）与 OCR 指南**：[extras/README.md](extras/README.md)
+- **架构原理、加密与信任边界**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **完整 CLI、JSONL 离线入库与 MCP 协议手册**：[docs/MCP_AND_CLI.md](docs/MCP_AND_CLI.md)
 
 ---

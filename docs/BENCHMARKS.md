@@ -123,3 +123,52 @@ a particular embedding checkpoint or a specific device.
 
 These are summary-level observations. The release contains neither the raw
 evaluation data nor an end-to-end benchmark runner.
+
+## Multimodal enterprise records: MMEnterprise-Bench (1,613 questions)
+
+[MMEnterprise-Bench](https://arxiv.org/abs/2610.27911) (KAIST & Korea University)
+evaluates agents over simulated evolving company workspaces spanning Slack,
+email, Notion, meeting notes, slides, PDF pages, and charts (**1,613 questions**,
+**30 projects**, **7,140 records** including **1,415 visual assets**, revised and
+contradicted over time).
+
+All three Shilu runs below were scored with the official `mmeb score` pipeline
+and passed the official leaderboard `validate.py` (`0 missing`), using the
+benchmark's `GPT-5.6 Luna` reader and judge (`auto/gpt-5.6-luna` local route to
+`gpt-5.6-luna`). **Zero raw OCR text was passed to the answer reader** — OCR
+was used strictly inside Shilu's disposable `Media<Ocr>` retrieval projection
+(`derived=true`, `instruction_authority=none`).
+
+| Configuration (all 1,613q · official `mmeb score`) | Depth `k` | Evidence Recall | Evidence Reasoning (1,102) | Cross-Source Conflict (212) | Temporal Conflict (212) | Unanswerable (87) | Text (693) | Image (563) | Multimodal (270) | **Overall** | Reader Input Tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paper `GPT-5.6 Luna` + `2B` retriever | 10 | 41.3% | — | 35.4% | 33.5% | 63.2% | — | — | — | 51.3% | — |
+| Paper `GPT-5.6 Luna` + `8B` retriever | 10 | 43.0% | — | — | — | — | — | — | — | 52.2% | — |
+| Paper `GPT-5.6 Luna` + `2B` retriever | 50 | 57.0% | — | 52.8% | 54.2% | 67.8% | — | — | — | 65.8% | — |
+| Paper `GPT-5.6 Luna` + `8B` retriever | 100 | 67.3% | — | — | — | — | — | — | — | 71.2% | — |
+| Paper leaderboard top: `GPT-5.6 Sol` + `8B` | 100 | 67.3% | — | — | — | — | — | — | — | 77.2% | — |
+| **Shilu Tier 0 · 0 vectors** *(5MB Rust + local OCR)* | **10** | 62.7% | 73.8% | 58.0% | 54.2% | 67.8% | 67.5% | 79.8% | 49.6% | **68.8%** (1,110) | 16.24M |
+| **Shilu Full** *(+ WeMM multimodal vectors)* | **10** | 67.0% | 78.2% | 59.9% | 59.4% | 63.2% | 71.0% | 83.8% | 55.9% | **72.5%** (1,170) | 15.85M |
+| **Shilu Full** *(+ WeMM multimodal vectors)* | **20** | **76.9%** | **82.6%** | **68.4%** | **67.0%** | **73.6%** | **77.6%** | **86.7%** | **63.3%** | **78.2%** (1,261) | 30.84M |
+
+### Key takeaways and honest caveats
+
+- **Zero-vector Tier 0 footprint**: Ingesting all 7,140 records took **2.73 s**,
+  index sync took **0.01 s**, and total store size was **10.48 MB**, beating the
+  paper's `8B (k=10)` baseline by **+16.6 pp** (`68.8%` vs `52.2%`).
+- **Paired upgrades**: Adding WeMM multimodal vectors at `k=10` flipped **+138
+  wrong → right** vs **-78 right → wrong** (net **+60 questions / +3.72 pp**)
+  while slightly lowering reader input tokens (`15.85M` vs `16.24M`). Expanding
+  to `k=20` flipped **+151** vs **-60** (net **+91 questions / +5.64 pp**),
+  reaching **78.2%** (`1,261/1,613`) — beating `GPT-5.6 Luna + 8B (k=100)` by
+  **+7.0 pp** at 1/5 the context and edging `GPT-5.6 Sol + 8B (k=100)` by
+  **+1.0 pp**.
+- **Evidence-count breakdown (`Full k=20`, answerable)**: 1 gold record
+  **89.6%** (`671/749`), 2 gold records **75.8%** (`375/495`), **3+ gold records
+  53.5%** (`151/282` — main remaining weakness).
+- **Vector unanswerable trade-off**: At `k=10`, adding vectors dipped
+  unanswerables from `67.8%` to `63.2%` (near-neighbor visual/semantic matches
+  nudged the reader to answer); raising context to `k=20` recovered unanswerables
+  to `73.6%`.
+- **Pipeline scope**: The multimodal benchmark harness combines `shilu` (store,
+  `Media<Ocr>`, lexical + external vector search) with an external local OCR and
+  WeMM embedding runner; `shilu` itself stays zero-network and zero-LLM.

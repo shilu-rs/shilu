@@ -1,5 +1,12 @@
 <div align="center">
 
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo.svg" width="56" height="56" alt="实录 Shilu">
+  </picture>
+</p>
+
 # 实录 Shilu · Evidence-First AI Memory
 
 **Canonical Truth（`v0.2`）+ Disposable Brains（`v0.3+`）**

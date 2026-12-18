@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Exercise the public binary using only synthetic data and a disposable store."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def smoke(binary, root):
+    def run(*args, data="", success=True):
+        p = subprocess.run(
+            [binary, "--db", "canonical.db", "--trust", "trust", *args],
+            cwd=root, input=data, capture_output=True, encoding="utf-8", timeout=30,
+        )
+        if (p.returncode == 0) != success:
+            raise RuntimeError(f"{args}: exit {p.returncode}: {p.stderr}")
+        return p.stdout
+
+    def read(*args):
+        return json.loads(run(*args))["evidence"]
+
+    run("init")
+    note = "Orchid ships on Friday."
+    clip = run("clip", note, "--source", "schedule")
+    tag = clip.split("logical=")[1].strip()
+    (root / "notes.md").write_text("Harbor picnic in June.", encoding="utf-8")
+    assert "committed_s=2" in run("import", "notes.md")
+    line = json.dumps({"namespace": "file", "source": "log", "text": "Snow in Oslo."})
+    receipt = json.loads(run("import", "--jsonl", "-", data=line))
+    assert receipt["inserted"] == 1
+    assert json.loads(run("import", "--jsonl", "-", data=line))["skipped_idempotent"] == 1
+    if os.name == "posix":
+        for path in [root / "trust", root / "canonical.db.read"]:
+            assert path.stat().st_mode & 0o777 == 0o700
+        for path in [root / "canonical.db", *(root / "trust").iterdir()]:
+            assert path.stat().st_mode & 0o777 == 0o600
+
+    w = read("locate", "Orchid")[0]["w"]
+    assert read("collect", "Oslo")[0]["w"] == receipt["witness_ids"][0]
+    pending = run("index", "--pending-vectors", "--vector-profile", "sample")
+    assert w in [json.loads(row)["witness_id"] for row in pending.splitlines()]
+    vector = [0.25, -0.75]
+    feed = json.dumps({"witness_id": w, "vector": vector})
+    result = run("index", "--vectors", "-", "--vector-profile", "sample", data=feed)
+    assert json.loads(result)["inserted"] == 1
+    assert read("locate", "--json", json.dumps({"vector": vector}))[0]["w"] == w
+    state = {"scope": "team", "subject": "Orchid", "key": "launch", "witness": w}
+    action = json.loads(run("remember", "--json", json.dumps(state)))["action"]
+    resolved = read("resolve", "Orchid", "--scope", "team", "--key", "launch")
+    assert resolved[0]["action"] == action
+    quote = read("open", str(w))[0]
+    assert quote["text"] == note
+    assert quote["range_sha256"] == hashlib.sha256(note.encode()).hexdigest()
+
+    plan = run("forget", "--logical", tag)
+    assert "targets=1" in plan
+    digest = plan.split("plan=")[1].strip()
+    run("forget", "--logical", tag, "--expected", "wrong", success=False)
+    assert read("open", str(w))[0]["text"] == note
+    assert "revoked seq=" in run("forget", "--logical", tag, "--expected", digest)
+    verified = run("verify")
+    assert verified.startswith("PASS ") and "erased=1" in verified
+    run("index", "--rebuild")
+    assert run("verify") == verified
+    assert not read("locate", "Orchid")
+    print("PASS CLI, JSONL replay, external vectors, state, erasure, rebuild and verify")
+
+    calls = [
+        ("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                        "clientInfo": {"name": "smoke", "version": "1"}}),
+        ("tools/list", {}),
+        ("tools/call", {"name": "locate", "arguments": {"query": "Harbor"}}),
+    ]
+    stdin = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n"
+                    for i, (m, p) in enumerate(calls, 1))
+    replies = [json.loads(line) for line in run("serve", "--stdio", data=stdin).splitlines()]
+    assert [r["id"] for r in replies] == [1, 2, 3]
+    init, listing, located = [r["result"] for r in replies]
+    assert init["protocolVersion"] == "2025-06-18"
+    assert {t["name"] for t in listing["tools"]} == {"locate", "resolve", "collect", "open"}
+    assert located["structuredContent"]["evidence"][0]["text"] == "Harbor picnic in June."
+    print("PASS MCP initialize, tools/list and locate")
+
+
+def connectors(binary, root):
+    import tomllib
+    script = Path(__file__).with_name("connect.py").resolve()
+    hosts = {
+        "codex": (".codex/config.toml", ".codex"),
+        "workbuddy": (".workbuddy/mcp.json", ".workbuddy"),
+        "claude-code": (".claude.json", ".claude"),
+        "cursor": (".cursor/mcp.json", ".cursor"),
+    }
+    for host, (config, base) in hosts.items():
+        home = root / host
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+
+        def connect(*args):
+            return subprocess.check_output(
+                [sys.executable, script, "--host", host, "--shilu", binary, *args],
+                env=env, encoding="utf-8", timeout=30,
+            )
+
+        assert "Preview" in connect("--init") and not home.exists()
+        path = home / config
+        skill = home / base / "skills/shilu-memory/SKILL.md"
+        path.parent.mkdir(parents=True)
+        if host == "codex":
+            initial = b'# keep\n[mcp_servers.other]\ncommand = "test"\n[settings]\nx = 42\n'
+            parse, key = tomllib.loads, "mcp_servers"
+        else:
+            initial = b'{"mcpServers":{"other":{"command":"test"}},"settings":{"x":42}}'
+            parse, key = json.loads, "mcpServers"
+        path.write_bytes(initial)
+        assert ".bak" in connect("--init") and path.read_bytes() == initial
+        assert not skill.exists() and not (home / ".shilu").exists()
+        connect("--init", "--write")
+        backups = list(path.parent.glob(path.name + ".*.bak"))
+        assert len(backups) == 1 and backups[0].read_bytes() == initial
+        assert skill.read_bytes() == (script.parents[1] / "skills/shilu-memory/SKILL.md").read_bytes()
+        assert (home / ".shilu/canonical.db").is_file()
+        doc = parse(path.read_text(encoding="utf-8"))
+        entry = doc[key].pop("shilu")
+        assert doc == parse(initial.decode())
+        assert entry["command"] == str(binary)
+        assert entry["args"] == ["--db", str(home / ".shilu/canonical.db"),
+                                 "--trust", str(home / ".shilu/trust"),
+                                 "--allow", "file,clip", "serve", "--stdio"]
+        connect("--init", "--write", "--allow-write", "--allow", "clip")
+        args = parse(path.read_text(encoding="utf-8"))[key]["shilu"]["args"]
+        assert args[-4:] == ["clip", "serve", "--stdio", "--allow-write"]
+        connect("--uninstall", "--write")
+        assert parse(path.read_text(encoding="utf-8")) == parse(initial.decode())
+        assert not skill.exists() and (home / ".shilu/canonical.db").exists()
+        if host == "codex":
+            assert path.read_bytes() == initial
+        # A fresh host with no prior configuration must also round-trip.
+        path.unlink()
+        connect("--write")
+        assert parse(path.read_text(encoding="utf-8"))[key]["shilu"] == entry
+        connect("--uninstall", "--write")
+        assert not parse(path.read_text(encoding="utf-8")) and not skill.exists()
+    print("PASS connector preview, backup, init, grants and uninstall on all four hosts")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Run Python without optimization to enable smoke checks")
+    with tempfile.TemporaryDirectory(prefix="shilu-smoke-") as tmp:
+        binary = Path(sys.argv[1]).resolve(strict=True)
+        root = Path(tmp).resolve()
+        smoke(binary, root)
+        connectors(binary, root)

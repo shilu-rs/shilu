@@ -1,0 +1,186 @@
+# CLI and MCP reference
+
+Use the same database and independently retained trust directory on every
+invocation. Place global flags before the subcommand.
+
+```text
+shilu --db PATH --trust DIR [--allow file,clip] COMMAND
+shilu --version
+shilu --help
+```
+
+Examples use a shell function for a new, synthetic store. Use private parent
+directories. `init` creates the trust directory itself.
+
+```sh
+umask 077
+work=$(mktemp -d)
+memory() { shilu --db "$work/canonical.db" --trust "$work/trust" "$@"; }
+memory init
+memory clip 'Orchid ships on Friday.' --source schedule
+memory locate Orchid
+memory collect Orchid
+memory open 1 --offset 0 --length 6
+memory remember --json '{"scope":"team","subject":"Orchid","key":"launch","witness":1}'
+memory resolve Orchid --scope team --key launch
+memory verify
+```
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `init` | Create a fresh store and trust root. Existing stores are refused. |
+| `clip TEXT [--source ID] [--namespace NS]` | Commit text. Defaults to namespace `clip` and a content digest as source. |
+| `import FILE [--source ID] [--namespace NS]` | Read UTF-8. Defaults to namespace `file` and the canonical path as source. |
+| `import --dir DIR [--namespace NS]` | Recursively import regular .md, .markdown, .txt and .text files in sorted order. Skip symlinks and empty files. Each file commits independently. |
+| `import --jsonl PATH` | Commit a batch of revisions atomically. Use `-` for stdin. |
+| `locate [QUERY]` | Return ranked hits with short previews (128 bytes by default). |
+| `collect [QUERY]` | Search the same candidates with longer excerpts (768 bytes by default). |
+| `open [ID]` | Read a witness byte range (default length 1024) or window. |
+| `resolve [SUBJECT] [--scope S] [--key K]` | Return bound evidence or resolve a scoped key at the requested time. |
+| `remember --json OBJECT` | Record an explicit action supported by an existing local text witness. |
+| `forget --logical TAG [--expected DIGEST]` | Preview an erasure or irreversibly commit the matching plan. |
+| `verify [--proof PATH]` | Inspect canonical integrity. Optionally check a signed proof against the live content root, chain root and public key. |
+| `index [--rebuild] [--recover]` | Sync built-in indexes, rebuild them, or resume an interrupted erasure before syncing. |
+| `index --pending-vectors [--vector-profile NAME]` | List visible witness coordinates missing an embedding. |
+| `index --vectors PATH [--vector-profile NAME]` | Append externally encoded vectors from a file or stdin (`-`). |
+| `serve --stdio [--allow-write]` | Serve MCP over standard input and output. Write authority is opt-in. |
+
+The global `--allow` grant defaults to `file,clip`. It limits reads, vector
+access and supporting evidence for actions. Importing into a new namespace
+does not grant subsequent read access. For example, use
+`shilu --db "$work/canonical.db" --trust "$work/trust" --allow notes locate Orchid`
+to search only `notes`. Treat local CLI access as privileged.
+
+## Reads and state
+
+All four reads accept `--json OBJECT` or `--json -` (up to 256 KiB from
+stdin). Positional values and explicit `--subject`, `--scope`, `--key`,
+`--offset` and `--length` flags override corresponding JSON fields.
+
+```sh
+memory locate --json '{"query":"Orchid","namespaces":["clip"],"candidate_pool":96,"limit":5}'
+memory collect --json '{"query":"Friday","length":256,"budget":6000,"external_coverage":"gap"}'
+memory open --json '{"witness":1,"before":2,"after":2,"limit":5}'
+memory resolve --json '{"subject":"Orchid","scope":"team","key":"launch","known_at":2,"valid_at":10}'
+```
+
+- `query` accepts up to 4096 UTF-8 bytes. `candidate_pool` is 1–512 per
+  channel (default 96). `kind` restricts witness type, e.g. 1 for primary text.
+  `namespaces` narrows host grants. `external_coverage` is a caller-supplied
+  label of up to 1024 bytes, default `unknown`.
+- `valid_at` is a UTC microsecond timestamp, default now. `known_at` is a
+  commit sequence, default latest. For CLI JSON, `alias` or a hex
+  `subject_tag` may select a subject. Ambiguous aliases fail closed. Without
+  a key, resolve returns bound evidence. With a key, use the original scope.
+- Read `evidence[].w` for the witness ID. `offset`, `length` and `total_bytes`
+  are in bytes relative to the witness. A slice splitting UTF-8 returns
+  `bytes_hex` in place of `text`. `range_sha256` covers the returned bytes,
+  `quote_sha256` the full witness. For primary text, `before` and `after`
+  request up to 16 neighboring turns per side in one revision, with offset 0.
+- The 6000-byte frame budget includes transport overhead. Search and window
+  pages default to three entries. `limit` accepts 1–32. Repeat the same
+  request with its `cursor` and `start` set to `next_start` until null.
+  A nonzero start requires the cursor and cannot exceed 1024. Restart on
+  head change. Reduce `length` if no entry fits.
+- Inspect `reason` for `no_evidence`, `weak_relevance`, `budget_truncated`
+  or `blocked_by_policy_or_conflict`. Conflict groups stay together. Check
+  `conflict` and `unknown_after_erasure` before using an answer.
+
+`remember` requires nonempty `scope`, `subject`, `key` and an integer
+`witness`. The default `op` is `ASSERT`. Use the returned `action` ID as
+`target` for `RETIRE`, `CHALLENGE` or `REINSTATE`. CLI actions accept
+`valid_at` (default 0) and an optional exclusive `valid_to`, in microseconds.
+Retrieved content alone grants no authority.
+
+## Offline JSONL ingestion
+
+```sh
+memory import --jsonl - <<'JSONL'
+{"namespace":"file","source":"log","version":"1","text":"Snow in Oslo.","observed_us":12,"occurred_from":8,"occurred_to":10,"bindings":[{"subject":"Oslo","role":1,"grade":2}],"private_meta":{"origin":"example"},"idempotency_key":"log-1"}
+{"namespace":"file","source":"meeting","records":[{"logical":"turn-a","text":"Morning."},{"logical":"turn-b","text":"Hello."}]}
+JSONL
+```
+
+Each UTF-8 line describes one revision. Do not combine `--jsonl` with other
+import options. The batch is parsed in memory. Keep batches small and consume
+output only after successful exit.
+
+- Supply `namespace`, `source` and nonempty `text`, or replace `text` with
+  nonempty `records`. Each packed item requires `logical` and `text`. Items
+  concatenate without separators and have separate keys. The same logical ID
+  in a namespace shares an erasure boundary across revisions.
+- `version` defaults to the lowercase hex SHA-256 of the raw text, `access`
+  to `local`, `format` to 1. Per item, `logical` defaults to the single
+  source ID, `family` to its logical ID and `kind` to 1. Text is split at
+  UTF-8 boundaries into witnesses of at most 4096 bytes.
+- `observed_us` defaults to 0. Occurrence bounds and binding validity bounds
+  (`valid_from`, `valid_to`) are optional integer microseconds. Bindings
+  require `subject`, with `role` and `grade` defaulting to 1. `private_meta`
+  is encrypted JSON. Unknown fields, blank lines and empty bodies fail.
+- The default identity is namespace, source and version. An explicit
+  `idempotency_key` must be nonempty and unique within its namespace.
+  Identical replays return the original IDs. Conflicting reuse and replay
+  of erased evidence fail. The transaction commits before index sync.
+- The JSON receipt contains `committed_s`, `searchable_s`, `inserted`,
+  `skipped_idempotent`, flattened `witness_ids` and one `logical_tags` entry
+  per unit. The two sequence fields distinguish committed and indexed data.
+
+## External vectors
+
+```sh
+memory index --pending-vectors --vector-profile sample
+memory open 1
+printf '%s\n' '{"witness_id":1,"vector":[0.25,-0.75]}' |
+  memory index --vectors - --vector-profile sample
+memory locate --json '{"query":"launch","vector":[0.25,-0.75]}'
+```
+
+The pending JSONL contains `witness_id`, `kind`, revision `start_byte` and
+`end_byte`, witness `offset` and `length`, and `revocation_epoch`. Read the
+authorized bytes with `open`, then encode locally or through your own provider.
+The numbers above only exercise the interface.
+
+Supply distinct IDs per batch and 1–65536 finite f32 components per vector.
+The first feed fixes dimension and profile (default `default`). Omission
+thereafter reuses the profile. Existing IDs are skipped. The receipt reports
+`inserted`, `skipped_idempotent` and `searchable_s`. Feed missing witnesses
+until pending output is empty. Run `index` if the text index lags. An empty
+feed can advance a vector manifest after erasure. A query requires a current
+manifest and compatible vector. Hybrid search uses reciprocal rank fusion.
+
+## MCP over stdio
+
+Use the [host configuration example](../README.md#connect-an-mcp-client).
+Send one UTF-8 JSON-RPC object per line. Requests fit in 6000 bytes including
+the newline. Notifications have no response. The server also accepts `ping`.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"locate","arguments":{"query":"Orchid"}}}
+```
+
+The default tools are `locate`, `resolve`, `collect` and `open`. Their
+arguments follow the read fields above. Use `tools/list` for advertised
+schemas and CLI JSON for large vectors. Read `result.structuredContent`
+or its serialized text in `result.content`. An invalid or unavailable call
+returns error code `-32602`. With `serve --stdio --allow-write`, the client
+also gets `remember`. Only grant this to clients authorized to change state.
+
+## Erasure and recovery
+
+Use the `logical=` tag from clip or file import, or a JSONL logical tag.
+
+```sh
+memory forget --logical "$tag"
+# Review targets and copy the displayed plan hash into digest before proceeding.
+memory forget --logical "$tag" --expected "$digest"
+memory verify
+```
+
+Confirmation is irreversible. If interrupted, `memory index --recover` may
+complete the authorized erasure. Run `memory verify` afterward. See
+[erasure boundaries](ARCHITECTURE.md#rebuilding-and-forgetting).

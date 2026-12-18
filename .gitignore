@@ -1,0 +1,12 @@
+/target/
+.DS_Store
+__pycache__/
+*.db
+*.db-*
+trust/
+MIGRATION_PROOF.json
+ERASURE_PROOF.json
+
+# Rebuildable, sensitive projections
+*.read/
+*.vec

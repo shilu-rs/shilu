@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/shilu-core", "crates/shilu-store", "crates/shilu-read", "crates/shilu"]
+resolver = "3"
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/shilu-rs/shilu"
+description = "Local, verifiable AI memory in one Rust + SQLite binary."
+
+[workspace.dependencies]
+shilu-core = { path = "crates/shilu-core" }
+shilu-store = { path = "crates/shilu-store" }
+sha2 = "0.10"
+hex = "0.4"
+ring = "0.17"
+anyhow = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+zstd = "0.13"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+zeroize = "1"
+clap = { version = "4", features = ["derive"] }

@@ -1,0 +1,85 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate tag before building
+        shell: bash
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - run: rustup update stable --no-self-update
+      - run: rustup default stable
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p shilu --target ${{ matrix.target }}
+      - name: Package binary and notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="shilu-$GITHUB_REF_NAME-$TARGET"
+          mkdir dist "$name"
+          cp README.md LICENSE "$name/"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "target/$TARGET/release/shilu.exe" "$name/"
+            7z a -tzip "dist/$name.zip" "$name"
+          else
+            cp "target/$TARGET/release/shilu" "$name/"
+            COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: Check version and publish all five archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version"
+          cd dist
+          archives=(*.tar.gz *.zip)
+          test "${#archives[@]}" = 5
+          sha256sum "${archives[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Shilu $GITHUB_REF_NAME" \
+            --notes-file "../RELEASE_NOTES_$GITHUB_REF_NAME.md" "${archives[@]}" SHA256SUMS.txt

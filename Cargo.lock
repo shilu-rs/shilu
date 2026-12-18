@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "shilu"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -432,14 +432,14 @@ dependencies = [
 
 [[package]]
 name = "shilu-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "shilu-read"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "hex",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "shilu-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "ring",

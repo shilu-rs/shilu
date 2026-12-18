@@ -2,7 +2,7 @@
 members = ["crates/shilu-core", "crates/shilu-store", "crates/shilu-read", "crates/shilu"]
 resolver = "3"
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/shilu-rs/shilu"

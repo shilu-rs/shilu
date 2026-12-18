@@ -161,14 +161,23 @@ fn files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     }
     Ok(())
 }
-fn ingest(store: &mut Store, ns: &str, source: String, text: String) -> Result<(Id, Hash)> {
-    let version = hex::encode(hash(&text));
-    let rev = SourceRevision::text(ns, source.as_bytes(), &version, &text);
+fn clip_revision(
+    store: &Store,
+    ns: &str,
+    source: &str,
+    text: &str,
+) -> Result<(SourceRevision, Hash, Hash)> {
+    let version = hex::encode(hash(text));
+    let rev = SourceRevision::text(ns, source.as_bytes(), &version, text);
     let tag = store.tag("logical_record", ns, source.as_bytes())?;
     let idem = Wire::default()
         .bytes(&tag)
         .bytes(version.as_bytes())
         .digest();
+    Ok((rev, idem, tag))
+}
+fn ingest(store: &mut Store, ns: &str, source: String, text: String) -> Result<(Id, Hash)> {
+    let (rev, idem, tag) = clip_revision(store, ns, &source, &text)?;
     let receipt = store.commit_revision(&rev, idem)?;
     Ok((receipt.committed_s, tag))
 }
@@ -263,41 +272,79 @@ impl App {
                 .filter(|s| !s.is_empty())
                 .context("required string")
         };
-        let w = a["witness"].as_i64().context("witness")?;
-        let info = self.store.info(w)?.context("unavailable")?;
-        ensure!(
-            self.grants.contains(&info.ns) && info.access == "local" && info.kind == 1,
-            "policy"
-        );
-        let op = match a["op"].as_str().unwrap_or("ASSERT") {
+        let integer = |k: &str| {
+            a.get(k)
+                .map(|v| v.as_i64().context("expected integer"))
+                .transpose()
+        };
+        let optional = |k: &str| a.get(k).map(|_| text(k)).transpose();
+        let op = match optional("op")?.unwrap_or("ASSERT") {
             "ASSERT" => Op::Assert,
             "RETIRE" => Op::Retire,
             "CHALLENGE" => Op::Challenge,
             "REINSTATE" => Op::Reinstate,
             _ => bail!("op"),
         };
+        let from = match integer("valid_at")? {
+            Some(t) => t,
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_micros()
+                .try_into()?,
+        };
+        let to = integer("valid_to")?;
+        let target = integer("target")?;
+        let scope = text("scope")?;
+        let subject = self.store.subject(text("subject")?)?;
+        let key = text("key")?;
+        let actor = self.store.tag("actor", "", b"owner")?;
         let (s, root) = self.store.current()?;
-        let action = AuthorityAction {
-            id: self.store.next_action()?,
-            known: s + 1,
-            scope: text("scope")?.into(),
-            subject: self.store.subject(text("subject")?)?,
-            key: text("key")?.into(),
+        let id = self.store.next_action()?;
+        let build = |w, known| AuthorityAction {
+            id,
+            known,
+            scope: scope.into(),
+            subject,
+            key: key.into(),
             op,
-            actor: self.store.tag("actor", "", b"owner")?,
+            actor,
             authority: 1,
             policy: w,
             basis: w,
             value: (op == Op::Assert).then_some(w),
-            target: a["target"].as_i64(),
-            from: a["valid_at"].as_i64().unwrap_or(0),
-            to: a["valid_to"].as_i64(),
+            target,
+            from,
+            to,
         };
-        let c = self.store.append_authority(&action, root)?;
+        let (c, w, logical) = if let Some(w) = integer("witness")? {
+            ensure!(a.get("text").is_none(), "choose witness or text");
+            let info = self.store.info(w)?.context("unavailable")?;
+            ensure!(
+                self.grants.contains(&info.ns) && info.access == "local" && info.kind == 1,
+                "policy"
+            );
+            (
+                self.store.append_authority(&build(w, s + 1), root)?,
+                w,
+                None,
+            )
+        } else {
+            let quote = text("text")?;
+            ensure!(!quote.trim().is_empty(), "empty text");
+            let ns = optional("namespace")?.unwrap_or("clip");
+            ensure!(self.grants.contains(ns), "policy");
+            let default_source = hex::encode(hash(quote));
+            let source = optional("source")?.unwrap_or(&default_source);
+            let (rev, idem, tag) = clip_revision(&self.store, ns, source, quote)?;
+            let (receipt, w) = self.store.append_text_authority(&rev, idem, root, build)?;
+            (receipt, w, Some(hex::encode(tag)))
+        };
         self.sync(false)?;
-        Ok(
-            json!({"committed_s":c.committed_s,"searchable_s":self.index.manifest().input_seq,"action":action.id}),
-        )
+        let mut receipt = json!({"committed_s":c.committed_s,"searchable_s":self.index.manifest().input_seq,"action":id,"witness":w});
+        if let Some(tag) = logical {
+            receipt["logical"] = json!(tag);
+        }
+        Ok(receipt)
     }
     fn rpc(&mut self, input: Value, write: bool) -> Result<()> {
         let id = &input["id"];
@@ -316,7 +363,24 @@ impl App {
                     }
                     let mut schema = json!({"type":"object","properties":{"query":{"type":"string"},"subject":{"type":"string"},"scope":{"type":"string"},"key":{"type":"string"},"witness":{"type":"integer"},"namespaces":{"type":"array","items":{"type":"string"}},"valid_at":{"type":"integer"},"known_at":{"type":"integer"},"external_coverage":{"type":"string"},"budget":{"type":"integer","maximum":6000},"candidate_pool":{"type":"integer","minimum":1,"maximum":512},"limit":{"type":"integer","minimum":1,"maximum":32},"start":{"type":"integer"},"before":{"type":"integer","maximum":16},"after":{"type":"integer","maximum":16},"kind":{"type":"integer"},"offset":{"type":"integer"},"length":{"type":"integer"},"cursor":{"type":"string"}}});
                     if n == "remember" {
-                        schema = json!({"type":"object","properties":{"scope":{"type":"string"},"subject":{"type":"string"},"key":{"type":"string"},"witness":{"type":"integer"},"op":{"enum":["ASSERT","RETIRE","CHALLENGE","REINSTATE"]},"target":{"type":"integer"}},"required":["scope","subject","key","witness"]})
+                        schema = json!({
+                            "type":"object",
+                            "properties":{
+                                "scope":{"type":"string","minLength":1},
+                                "subject":{"type":"string","minLength":1},
+                                "key":{"type":"string","minLength":1},
+                                "witness":{"type":"integer"},
+                                "text":{"type":"string","minLength":1},
+                                "source":{"type":"string","minLength":1},
+                                "namespace":{"type":"string","default":"clip"},
+                                "op":{"type":"string","enum":["ASSERT","RETIRE","CHALLENGE","REINSTATE"]},
+                                "target":{"type":"integer"},
+                                "valid_at":{"type":"integer"},
+                                "valid_to":{"type":"integer"}
+                            },
+                            "required":["scope","subject","key"],
+                            "oneOf":[{"required":["text"]},{"required":["witness"]}]
+                        });
                     }
                     tools.push(json!({"name":n,"inputSchema":schema}))
                 }

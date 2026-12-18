@@ -336,6 +336,50 @@ impl Store {
         let Writer { head, pins, .. } = w;
         checkpoint(tx, &self.trust, head, 1, &pins)
     }
+    /// Seal a clip and its action as consecutive batches in one transaction.
+    /// An identical clip may already exist. insert_action rejects erased bases.
+    pub fn append_text_authority(
+        &mut self,
+        rev: &SourceRevision,
+        idem: Hash,
+        expected: Hash,
+        build: impl FnOnce(Id, Id) -> AuthorityAction,
+    ) -> Result<(CommitReceipt, Id)> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        let mut h = head(&tx, &self.trust)?;
+        ensure!(expected == h.root, "stale authority head");
+        let digest = request(rev);
+        let prior = tx
+            .query_row(
+                "SELECT s,request_hash FROM batch WHERE idem=? AND op=1",
+                [idem],
+                |r| Ok((r.get::<_, Id>(0)?, r.get::<_, Hash>(1)?)),
+            )
+            .optional()?;
+        let mut pins = vec![];
+        let witness = if let Some((seq, old)) = prior {
+            ensure!(old == digest, "idempotency collision");
+            tx.query_row(
+                "SELECT w FROM witness WHERE s=? ORDER BY w LIMIT 1",
+                [seq],
+                |r| r.get(0),
+            )?
+        } else {
+            let mut writer = Writer::new(&tx, &self.trust, h)?;
+            let w = writer.commit_revision(rev)?.first_witness;
+            h = writer.head;
+            seal_batch(&tx, &mut h, 1, idem, digest)?;
+            pins.push(hash(h.encode()));
+            w
+        };
+        let action = build(witness, h.s + 1);
+        insert_action(&tx, h.s + 1, &action)?;
+        let digest = delta(&tx, h.s + 1)?.root();
+        seal_batch(&tx, &mut h, 2, digest, digest)?;
+        Ok((checkpoint(tx, &self.trust, h, 2, &pins)?, witness))
+    }
     pub fn append_authority(
         &mut self,
         a: &AuthorityAction,

@@ -1,8 +1,29 @@
+<div align="center">
+
 # Shilu · Evidence-First AI Memory
 
-[简体中文](README.zh-CN.md) · [60-second setup](#60-second-setup) · [CLI and MCP](docs/MCP_AND_CLI.md) · [v0.2.1 release notes](RELEASE_NOTES_v0.2.1.md)
-
 **Canonical Truth (`v0.2`) + Disposable Brains (`v0.3+`)**
+
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg" alt="License: GNU AGPL-3.0-only"></a>
+  <a href="RELEASE_NOTES_v0.2.1.md"><img src="https://img.shields.io/badge/release-v0.2.1-10b981.svg" alt="Release v0.2.1"></a>
+  <img src="https://img.shields.io/badge/binary-~5.2%20MB%20%C2%B7%205%2C253%20LOC-1f2937.svg" alt="~5.2 MB 5,253 LOC">
+  <img src="https://img.shields.io/badge/write%20cost-0%20LLM%20tokens-b45309.svg" alt="0 Write LLM Tokens">
+</p>
+
+<p>
+  <strong><a href="#60-second-setup">60-second setup</a></strong> ·
+  <strong><a href="docs/MCP_AND_CLI.md">CLI and MCP</a></strong> ·
+  <strong><a href="#roadmap">Roadmap</a></strong> ·
+  <strong><a href="RELEASE_NOTES_v0.2.1.md">v0.2.1 release notes</a></strong> ·
+  <strong><a href="README.zh-CN.md">简体中文</a></strong>
+</p>
+
+</div>
+
+<p align="center">
+  <img src="docs/assets/shilu-v021-demo-en.gif" alt="Shilu v0.2.1 synthetic demo: retired Monday DELETE FROM tenants stopped by Tuesday's SHA-256 ruling, and erased replacement B never resurrects retired Plan A" width="880" />
+</p>
 
 Shilu is a local, verifiable memory system for developers and technical leads working across **Codex, Claude Code, Cursor and WorkBuddy**. Each host can consult the same decision log, reopen the exact words behind a decision and check the quote against its SHA-256 digest. The Rust + SQLite binary needs no model, GPU, Docker or API key. Writing evidence consumes **zero LLM tokens**.
 

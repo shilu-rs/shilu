@@ -1,8 +1,29 @@
+<div align="center">
+
 # 实录 Shilu · Evidence-First AI Memory
 
-[English](README.md) · [60 秒上手](#60-秒上手) · [CLI 与 MCP](docs/MCP_AND_CLI.md) · [v0.2.1 发布说明](RELEASE_NOTES_v0.2.1.md)
-
 **Canonical Truth（`v0.2`）+ Disposable Brains（`v0.3+`）**
+
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg" alt="License: GNU AGPL-3.0-only"></a>
+  <a href="RELEASE_NOTES_v0.2.1.md"><img src="https://img.shields.io/badge/release-v0.2.1-10b981.svg" alt="Release v0.2.1"></a>
+  <img src="https://img.shields.io/badge/单二进制-~5.2%20MB%20%C2%B7%205%2C253%20LOC-1f2937.svg" alt="~5.2 MB 5,253 LOC">
+  <img src="https://img.shields.io/badge/写期成本-0%20LLM%20Token-b45309.svg" alt="0 Write LLM Tokens">
+</p>
+
+<p>
+  <strong><a href="#60-秒上手">60 秒上手</a></strong> ·
+  <strong><a href="docs/MCP_AND_CLI.md">CLI 与 MCP</a></strong> ·
+  <strong><a href="#路线图--roadmap">路线图</a></strong> ·
+  <strong><a href="RELEASE_NOTES_v0.2.1.md">v0.2.1 发布说明</a></strong> ·
+  <strong><a href="README.md">English</a></strong>
+</p>
+
+</div>
+
+<p align="center">
+  <img src="docs/assets/shilu-v021-demo-zh.gif" alt="实录 Shilu v0.2.1 合成案例演示：周二合规原话拦住周一硬删废案，且擦除新方案 B 后已废止的旧方案 A 永不复活" width="880" />
+</p>
 
 实录是一套**原件级、可验证的本地 AI 记忆系统**，面向在 **Codex、Claude Code、Cursor 和 WorkBuddy** 之间切换的开发者和技术项目负责人。各宿主可以共用一份决策记录，打开拍板原话，核对引用的 SHA-256。Rust + SQLite 单文件程序默认无需模型、GPU、Docker 或 API 密钥，写入消耗 **0 个 LLM Token**。
 

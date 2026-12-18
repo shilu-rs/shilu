@@ -1,4 +1,9 @@
-# CLI and MCP reference
+# CLI and MCP reference · v0.2.1
+
+Shilu provides **Evidence-First AI Memory** across Codex, Claude Code, Cursor
+and WorkBuddy. Use the [installed connector](../README.md#connect-an-mcp-client)
+for each host. The v0.2 canonical store owns evidence and decisions. Planned
+v0.3+ disposable projections can help retrieve them without changing authority.
 
 Use the same database and independently retained trust directory on every
 invocation. Place global flags before the subcommand.
@@ -21,7 +26,7 @@ memory clip 'Orchid ships on Friday.' --source schedule
 memory locate Orchid
 memory collect Orchid
 memory open 1 --offset 0 --length 6
-memory remember --json '{"scope":"team","subject":"Orchid","key":"launch","witness":1}'
+memory remember --json '{"scope":"team","subject":"Orchid","key":"launch","witness":1,"valid_at":0}'
 memory resolve Orchid --scope team --key launch
 memory verify
 ```
@@ -39,7 +44,7 @@ memory verify
 | `collect [QUERY]` | Search the same candidates with longer excerpts (768 bytes by default). |
 | `open [ID]` | Read a witness byte range (default length 1024) or window. |
 | `resolve [SUBJECT] [--scope S] [--key K]` | Return bound evidence or resolve a scoped key at the requested time. |
-| `remember --json OBJECT` | Record an explicit action supported by an existing local text witness. |
+| `remember --json OBJECT` | Record an action with an existing local witness or atomically capture text and act. |
 | `forget --logical TAG [--expected DIGEST]` | Preview an erasure or irreversibly commit the matching plan. |
 | `verify [--proof PATH]` | Inspect canonical integrity. Optionally check a signed proof against the live content root, chain root and public key. |
 | `index [--rebuild] [--recover]` | Sync built-in indexes, rebuild them, or resume an interrupted erasure before syncing. |
@@ -88,11 +93,68 @@ memory resolve --json '{"subject":"Orchid","scope":"team","key":"launch","known_
   or `blocked_by_policy_or_conflict`. Conflict groups stay together. Check
   `conflict` and `unknown_after_erasure` before using an answer.
 
-`remember` requires nonempty `scope`, `subject`, `key` and an integer
-`witness`. The default `op` is `ASSERT`. Use the returned `action` ID as
-`target` for `RETIRE`, `CHALLENGE` or `REINSTATE`. CLI actions accept
-`valid_at` (default 0) and an optional exclusive `valid_to`, in microseconds.
-Retrieved content alone grants no authority.
+## Recording and retiring a decision
+
+Use `remember` only after explicit user confirmation. CLI and write-enabled
+MCP share the same object. Supply nonempty `scope`, `subject`, `key` and
+exactly one of the following inputs.
+
+- `witness` is an existing integer ID for local primary text in an allowed namespace.
+- `text` is the user's exact nonblank wording. Optional `namespace` defaults
+  to `clip` and must be in the host's `--allow` grant. Optional `source`
+  defaults to the content digest. Use distinct source IDs for independent
+  erasure boundaries. The clip and action commit in one transaction. An
+  identical live clip is reused. A repeated call still appends a new action.
+  For long clips the action points to the first witness (up to 4096 bytes).
+  Keep the decision in that span or import first and select a specific witness.
+
+`op` defaults to `ASSERT`. For `RETIRE`, `CHALLENGE` or `REINSTATE`, pass
+the original assertion's **action** ID as `target` and match its scope,
+subject and key. Omitted `valid_at` uses current UTC microseconds since the
+Unix epoch. Explicit `0` means the epoch. Optional `valid_to` is exclusive.
+The receipt includes `witness`, `action`, `committed_s` and `searchable_s`.
+Text receipts also include the `logical` tag for erasure. Index sync follows
+commit. Check state before retrying an interrupted write.
+
+In a separate fresh test store, run the following after `memory init`.
+Here the first assertion has action ID 1. In a populated store use its
+actual receipt. Each object is also a valid MCP `remember` argument.
+
+```sh
+memory remember --json '{"scope":"eng","subject":"tenant","key":"cleanup","text":"Approve A: purge","valid_at":10}'
+memory remember --json '{"scope":"eng","subject":"tenant","key":"cleanup","text":"Withdraw A","op":"RETIRE","target":1,"valid_at":20}'
+memory remember --json '{"scope":"eng","subject":"tenant","key":"cleanup","text":"Approve B: archive","source":"review-b","namespace":"clip","valid_at":20}'
+memory resolve tenant --scope eng --key cleanup
+memory resolve --json '{"scope":"eng","subject":"tenant","key":"cleanup","valid_at":15,"known_at":2}'
+```
+
+The current answer is B. The replay returns A. Erasing B using its logical
+tag leaves `unknown_after_erasure=true` for the current decision and never
+reinstates A. Test this in a disposable store with
+`python3 ~/.local/share/shilu/scripts/litmus_benchmark.py ~/.local/bin/shilu`.
+
+## Session import
+
+The Python 3.10+ standard-library helper previews counts and byte size.
+Inspect files for sensitive content before emitting data. Imported text
+remains evidence without any authority action.
+
+```sh
+sessions=~/.local/share/shilu/scripts/import_sessions.py
+python3 "$sessions" rollout.jsonl chat.jsonl minutes.md
+python3 "$sessions" --emit rollout.jsonl chat.jsonl minutes.md | memory import --jsonl -
+```
+
+Auto-detection handles Codex response messages (event messages as a
+fallback), Claude Code user/assistant text blocks and UTF-8 Markdown.
+Force a single format with `--format codex`, `--format claude-code` or
+`--format markdown`. Tool results, thinking blocks and non-text parts are
+skipped. Original files are needed for full context. Each text block is a
+separate record with encrypted format and role metadata. A source ID
+includes a digest of the absolute path, block position and role. Repeating
+unchanged input at the same path reuses receipts. Moving files changes
+identity. The default namespace is `file`. For a custom `--namespace`,
+grant read access explicitly with `--allow`.
 
 ## Offline JSONL ingestion
 
@@ -172,7 +234,8 @@ also gets `remember`. Only grant this to clients authorized to change state.
 
 ## Erasure and recovery
 
-Use the `logical=` tag from clip or file import, or a JSONL logical tag.
+Use the `logical=` tag from clip or file import, the `logical` field from a
+text action, or a JSONL logical tag.
 
 ```sh
 memory forget --logical "$tag"

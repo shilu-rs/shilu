@@ -1,11 +1,14 @@
 # Optional local bridges
 
-The v0.2.0 Rust binary opens no network connections and requires no model.
+The v0.2.1 Rust binary opens no network connections and requires no model.
 Use the CLI as the boundary between a private store and optional tools.
 
-1. [OCR](ocr-bridge/README.md) turns images or PDF pages into reviewable
-   UTF-8 text. Send one revision per line to `import --jsonl -`. The OCR
-   transcript becomes the stored evidence. Keep originals for visual checks.
+1. [External OCR](ocr-bridge/README.md) produces UTF-8 review text. If you
+   import a transcript with `import --jsonl -`, the transcript bytes become
+   ordinary stored text. Keep the original page for visual checks. Separately,
+   the core `Media<Ocr>` projection is disposable retrieval data marked
+   `derived=true`, `instruction_authority=none`. Rebuilding that projection
+   does not erase an imported transcript. Neither path approves a decision.
 2. [WeMM](wemm-omni-embed/README.md) adds local vectors. The Python client
    reads `index --pending-vectors`, requests the authorized bytes with
    `open`, posts them to a loopback encoder, and sends NDJSON to

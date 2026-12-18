@@ -1,216 +1,94 @@
-<div align="center">
+# Shilu · Evidence-First AI Memory
 
-# Shilu / 实录
+[简体中文](README.zh-CN.md) · [60-second setup](#60-second-setup) · [CLI and MCP](docs/MCP_AND_CLI.md) · [v0.2.1 release notes](RELEASE_NOTES_v0.2.1.md)
 
-### Don't let a fresh Codex session ship Monday's killed `DELETE FROM tenants`.
+**Canonical Truth (`v0.2`) + Disposable Brains (`v0.3+`)**
 
-**Summarizers store an AI's lossy recap. Shilu stores the exact source bytes you can reopen.**  
-One **5.17 MB** Rust + SQLite binary (**5,145 production LOC**, **0 write-time LLM tokens**, **0 Docker**, **0 GPU by default**) for Codex, Claude Code, Cursor, and WorkBuddy — with bitemporal decision replay, SHA-256 quote anchors, multimodal OCR/vector projections, and irreversible per-unit key erasure.
+Shilu is a local, verifiable memory system for developers and technical leads working across **Codex, Claude Code, Cursor and WorkBuddy**. Each host can consult the same decision log, reopen the exact words behind a decision and check the quote against its SHA-256 digest. The Rust + SQLite binary needs no model, GPU, Docker or API key. Writing evidence consumes **zero LLM tokens**.
 
-<p>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg" alt="License: GNU AGPL-3.0-only"></a>
-  <a href="RELEASE_NOTES_v0.2.0.md"><img src="https://img.shields.io/badge/release-v0.2.0-10b981.svg" alt="Release v0.2.0"></a>
-  <img src="https://img.shields.io/badge/binary-5.17%20MB%20%C2%B7%205%2C145%20LOC-1f2937.svg" alt="5.17 MB 5,145 LOC">
-  <img src="https://img.shields.io/badge/write%20cost-0%20LLM%20tokens-b45309.svg" alt="0 Write LLM Tokens">
-  <img src="https://img.shields.io/badge/MMEnterprise--Bench-78.2%25%20(1%2C613q)-2563eb.svg" alt="MMEnterprise-Bench 78.2%">
-</p>
+## Can a fresh session tell which plan was retired?
 
-<p>
-  <strong><a href="#60-second-setup-codex--claude-code--cursor--workbuddy">60s Quickstart</a></strong> ·
-  <strong><a href="#how-shilu-differs-from-other-ai-memory-systems">Why Shilu vs Others</a></strong> ·
-  <strong><a href="#8-benchmark-evidence-text--multimodal-enterprise">8-Benchmark &amp; Multimodal Results</a></strong> ·
-  <strong><a href="docs/HARDWARE_AND_PLATFORM_GUIDE.md">Hardware Guide</a></strong> ·
-  <strong><a href="README.zh-CN.md">简体中文</a></strong>
-</p>
+A lead approves **A** in Codex, allowing a purge of inactive tenant rows. In a later Claude Code session the lead withdraws A and approves **B**, archiving rows with `archived_at`. Cursor can still find A in the design discussion. Should it generate a purge migration?
 
-</div>
+| What happened | What a new client sees via `resolve` |
+| --- | --- |
+| A was proposed in a transcript | `no_evidence` for an approved policy |
+| The lead confirmed `ASSERT` A | A and its original witness |
+| The lead confirmed `RETIRE` A, then `ASSERT` B | B only. Searching for the old discussion can still find A. |
+| B's evidence was erased and indexes rebuilt | `unknown_after_erasure=true` and no active answer. A stays retired. |
 
-<p align="center">
-  <img src="docs/assets/shilu-v020-hero-en.png" alt="Shilu v0.2.0 catching a retired Monday DELETE FROM tenants draft with Tuesday's SHA-256 verified ruling, alongside the 1,540-question LoCoMo head-to-head bill against Hindsight 1.3.2" width="900" />
-</p>
+Each host must point at the same store and trust directory. The host needs to call `resolve` before acting. Shilu exposes evidence and decision state. It cannot intercept a SQL statement or force a client to consult memory.
 
----
+## 60-second setup
 
-## How Shilu Differs From Other AI Memory Systems
+Install a prebuilt archive with its helpers and skill. The installer checks the archive against GitHub's `SHA256SUMS.txt`. Python 3.10+ runs the helpers. No clone is needed.
 
-Shilu learns from what existing memory systems get right (bitemporal edges, hybrid retrieval, multimodal grounding) while refusing their two biggest traps: **lossy write-time LLM rewriting** and **unverifiable derived state**.
-
-| Dimension | Write-Time Summarizers *(Mem0 · Hindsight · Letta)* | Temporal Graphs *(Zep / Graphiti)* | Static Rules / Plain RAG *(`AGENTS.md` · Vector DB)* | **Shilu `v0.2.0`** |
-| --- | --- | --- | --- | --- |
-| **Source of truth** | LLM-rewritten recaps & observations | LLM-extracted entities & edges | Manual markdown or unverified chunks | **Immutable original bytes (`quote_sha256`)** |
-| **Write-time LLM cost** | High (burns tokens & hours on ingest/consolidation) | High (LLM extraction on every turn) | Zero / manual copy-paste | **Zero (`0` write LLM tokens, ms ingest)** |
-| **Bitemporal rulings & overrides** | Summaries blend or overwrite old drafts | Strong (valid / invalidated edges) | None (`AGENTS.md` misses daily overrides) | **Explicit `AuthorityAction` (`ASSERT/RETIRE/CHALLENGE/REINSTATE`) + `valid_at` / `known_at`** |
-| **Multimodal (slides, PDFs, charts)** | Text-only or lossy write-time VLM captions | Text-only graph nodes | Separate vector pipeline | **Disposable `Media<Ocr>` (`derived=true`, `instruction_authority=none`) + optional WeMM-3B visual vectors (`78.2%` MMEnterprise-Bench, `86.7%` image-only)** |
-| **Hard erasure & anti-rollback** | Soft delete / prune; old backups resurrect | Edge invalidation; old backups resurrect | Manual delete; backups resurrect | **Per-unit 32B ChaCha20-Poly1305 DEK shredded + external Ed25519 anti-rollback journal** |
-| **Rebuildability & footprint** | Derived state entangled with DB; Docker/services | Graph DB + LLM stack | Re-embed everything | **100% disposable projections (`index --rebuild`), 5.17 MB binary, 5,145 LOC, 0 Docker/GPU default** |
-| **Future model upgrades** | Locked into yesterday's weaker model's recaps | Locked into old extraction ontology | Static | **Original bytes stay intact — tomorrow's stronger model reads primary evidence directly** |
-| **Where others still win** | **Cross-book narrative synthesis & multi-hop aggregation** *(BEAM-100K, LoCoMo Cat 1)* | Managed cloud entity graphs & dashboards | Zero-code static team prompts | **Best when fidelity, zero write cost, local privacy, and auditability matter most** |
-
----
-
-## 60-Second Setup (Codex · Claude Code · Cursor · WorkBuddy)
-
-### 1. Install the prebuilt binary (verifies `SHA256SUMS.txt` directly from GitHub)
+**macOS / Linux**
 
 ```sh
-# macOS / Linux (5.17 MB on macOS ARM64; zero Docker, zero GPU, zero API keys)
-curl -fsSL https://raw.githubusercontent.com/shilu-rs/shilu/v0.2.0/scripts/install.sh | sh -s -- v0.2.0
+curl -fsSL https://raw.githubusercontent.com/shilu-rs/shilu/v0.2.1/scripts/install.sh | sh
+python3 ~/.local/share/shilu/scripts/connect.py --host codex --init --write
+python3 ~/.local/share/shilu/scripts/litmus_benchmark.py ~/.local/bin/shilu
 ```
+
+**Windows x64 · PowerShell**
 
 ```powershell
-# Windows x64 (PowerShell)
-irm https://raw.githubusercontent.com/shilu-rs/shilu/v0.2.0/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/shilu-rs/shilu/v0.2.1/scripts/install.ps1 | iex
+python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --init --write
+python "$env:USERPROFILE\.local\share\shilu\scripts\litmus_benchmark.py" "$env:USERPROFILE\.local\bin\shilu.exe"
 ```
 
-### 2. Connect your AI host (preview first, `.bak` backup on `--write`)
+The **five-second offline check** uses a temporary store and ten synthetic questions. It compares Shilu with a shared Markdown file that keeps the last note per key and clears it on withdrawal or erasure. A new stdio process simulates each handoff. Expect `Shilu 10/10`. Timing depends on disk and process startup. This checks decision semantics, independent of LLM accuracy or client behavior.
 
-```sh
-# Preview exact config changes for Codex (also supports: claude-code, cursor, workbuddy)
-python3 scripts/connect.py --host codex --init
+### Connect an MCP client
 
-# Apply with automatic .bak backup + install the shilu-memory recall skill
-python3 scripts/connect.py --host codex --init --write
-```
+Replace `codex` with `claude-code`, `cursor` or `workbuddy` and repeat the connector command for each host. Omit `--write` to preview. Applying backs up changed existing config, installs the recall skill and initializes a missing store under `~/.shilu`. Restart the host to load the entry.
 
-> Default MCP exposure is **read-only** (`locate`, `resolve`, `collect`, `open`) over stdio. Pass `--allow-write` only if you want the agent to record decisions via `remember`. Roll back anytime with `python3 scripts/connect.py --host codex --uninstall --write`.
+- By default MCP exposes `locate`, `collect`, `open` and `resolve`. Add `--allow-write` to the connector command only for a trusted client. After explicit confirmation, `remember` takes the user's exact `text` or an existing `witness`. Use the returned action ID to retire the decision.
+- Preview a transcript with `python3 ~/.local/share/shilu/scripts/import_sessions.py rollout.jsonl`. [Import selected sessions or Markdown](docs/MCP_AND_CLI.md#session-import) as evidence. Import grants no approval.
+- Run `python3 ~/.local/share/shilu/scripts/connect.py --host codex --uninstall --write` to remove the entry and matching skill while keeping the store.
 
-<details>
-<summary><strong>Prefer manual MCP config? Copy JSON / TOML directly</strong></summary>
+## Text results from v0.2.0
 
-Initialize a private store once (`umask 077 && shilu --db ~/.shilu/canonical.db --trust ~/.shilu/trust init`), then add:
+The [evaluation summaries](docs/BENCHMARKS.md) cover 6,176 scored runs. These are historical retrieval-plus-reader measurements. The offline check above runs separately.
 
-**Codex (`~/.codex/config.toml`)**
-```toml
-[mcp_servers.shilu]
-command = "shilu"
-args = ["--db", "/abs/path/to/canonical.db", "--trust", "/abs/path/to/trust", "serve", "--stdio"]
-```
-
-**Claude Code / Cursor / WorkBuddy (`mcpServers` JSON)**
-```json
-{
-  "mcpServers": {
-    "shilu": {
-      "command": "shilu",
-      "args": ["--db", "/abs/path/to/canonical.db", "--trust", "/abs/path/to/trust", "serve", "--stdio"]
-    }
-  }
-}
-```
-
-</details>
-
-<details>
-<summary><strong>30-second offline proof: reproduce the <code>DELETE FROM tenants</code> save + key erasure</strong></summary>
-
-```sh
-umask 077
-work=$(mktemp -d)
-mem() { shilu --db "$work/canonical.db" --trust "$work/trust" "$@"; }
-
-mem init
-mem clip 'Monday brainstorm: hard-delete inactive tenant rows after 30 days (DELETE FROM tenants).' --source mon-design
-mem clip 'Tuesday legal review: NEVER hard-delete tenant rows; soft-archive only (archived_at) for 7-year compliance.' --source tue-legal
-
-# Record Monday's draft, then explicitly retire it with Tuesday's legal ruling
-mem remember --json '{"scope":"eng","subject":"tenant-cleanup","key":"retention-policy","witness":1,"valid_at":1000}'
-mem remember --json '{"scope":"eng","subject":"tenant-cleanup","key":"retention-policy","witness":2,"op":"RETIRE","target":1,"valid_at":2000}'
-mem remember --json '{"scope":"eng","subject":"tenant-cleanup","key":"retention-policy","witness":2,"valid_at":2000}'
-
-# Friday session asks what rules today -> returns Tuesday's exact verbatim quote + quote_sha256
-mem resolve tenant-cleanup --scope eng --key retention-policy
-mem verify
-```
-
-To test irreversible local erasure, take the `logical=<TAG>` printed by `clip`, preview targets with `mem forget --logical <TAG>`, confirm with `--expected <PLAN_DIGEST>`, then re-run `mem verify` and `mem index --rebuild`.
-
-</details>
-
----
-
-## 8-Benchmark Evidence (Text + Multimodal Enterprise)
-
-<p align="center">
-  <img src="docs/assets/shilu-v020-benchmarks-en.png" alt="Shilu v0.2.0 across MMEnterprise-Bench (1,613 multimodal enterprise questions, 78.2% full / 68.8% zero-vector) and 7 public text benchmarks (6,176 scored runs)" width="900" />
-</p>
-
-### 1. Multimodal Evolving Workspace: `MMEnterprise-Bench` (1,613q · 7,140 Records)
-
-Most memory engines only test text chat logs. Real work lives across **Slack, email, Notion, slides, PDFs, and charts that contradict each other over time**. On full [MMEnterprise-Bench](https://arxiv.org/abs/2610.27911) (1,613 questions · 1,415 visual assets · official `mmeb score` & `validate.py`, `0 missing`, zero OCR text leaked to the reader, same `GPT-5.6 Luna` reader/judge):
-
-| System (full 1,613q · official `mmeb score`) | Depth `k` | Evidence Recall | Cross-Source (212) | Temporal (212) | Image-Only (563) | Unanswerable (87) | **Overall Accuracy** |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Paper `GPT-5.6 Luna` + `2B` retriever | 10 | 41.3% | 35.4% | 33.5% | — | 63.2% | 51.3% |
-| Paper `GPT-5.6 Luna` + `8B` retriever | 10 | 43.0% | — | — | — | — | 52.2% |
-| Paper `GPT-5.6 Luna` + `8B` retriever | 100 | 67.3% | — | — | — | — | 71.2% |
-| Paper top baseline: `GPT-5.6 Sol` + `8B` | 100 | 67.3% | — | — | — | — | 77.2% |
-| **Shilu Tier 0 · 0 vectors** *(5MB Rust + local OCR)* | **10** | 62.7% | 58.0% | 54.2% | 79.8% | 67.8% | **68.8%** (`1,110`) |
-| **Shilu Full** *(+ WeMM multimodal vectors)* | **10** | 67.0% | 59.9% | 59.4% | 83.8% | 63.2% | **72.5%** (`1,170`) |
-| **Shilu Full** *(+ WeMM multimodal vectors)* | **20** | **76.9%** | **68.4%** | **67.0%** | **86.7%** | **73.6%** | **78.2%** (`1,261`) |
-
-- **Zero-vector Tier 0 (`68.8%` @ `k=10`)** ingests all 7,140 records in **2.73s** (`10.48 MB` store, `0.01s` index sync) and beats the paper's `8B (k=10)` baseline (`52.2%`) by **`+16.6 pp`**.
-- **Full Shilu (`78.2%` @ `k=20`)** beats same-model `GPT-5.6 Luna + 8B (k=100)` (`71.2%`) by **`+7.0 pp`** using **1/5 the context**, and edges the overall paper leaderboard top baseline `GPT-5.6 Sol + 8B (k=100)` (`77.2%`) by **`+1.0 pp`** (with **86.7%** on image-only questions).
-- **How Shilu handles multimodal without corrupting truth**: OCR text is indexed strictly in disposable `Media<Ocr>` projections (`derived=true`, `instruction_authority=none`) so OCR hallucinations can never pose as user rulings, and original images/pages are routed cleanly via optional Apache-2.0 WeMM-3B embeddings (`extras/wemm-omni-embed/`).
-
-### 2. Head-to-Head vs Hindsight 1.3.2 (LoCoMo-10 · All 1,540 Questions)
-
-Hindsight 1.3.2 is a strong write-time consolidation memory system (`85.65%` on full LoCoMo). On the exact same **1,540 questions** with the same reader (`DeepSeek V4.1 Flash`, 3-judge majority + blind `Gemini 4 Neon` tiebreak, `77/77` A/A zero-flip stability):
-
-| Metric (LoCoMo-10 · 1,540 questions) | **Shilu `v0.2.0` T0** *(0 vectors · CPU)* | **Shilu `v0.2.0` T2** *(+local vectors)* | Hindsight 1.3.2 *(`recall_reader`)* |
+| LoCoMo-10 · 1,540 questions | Shilu T0 · lexical | Shilu T2 · hybrid | Hindsight 1.3.2 · recall_reader |
 | --- | ---: | ---: | ---: |
-| **Reader accuracy (1,540q)** | 84.35% (`1,299`) | **85.84%** (`1,322`) | 85.65% (`1,319`) |
-| **Write-time LLM tokens** | **0** | **0** | 8,098,391+ *(Retain 2.51M + Consol 5.59M)* |
-| **Write-time wall clock** | **milliseconds** | **milliseconds** | Retain 30.9m · **Consol 3.89h** |
-| **End-to-end total tokens (write + read)** | 21.24M | **20.19M** | 51.69M+ *(**2.56×**)* |
-| **Uncached full-price net tokens** | 12.33M | **11.61M** | 48.07M+ *(**4.14×**, lower bound)* |
-| **Retrieval P50 / P95 latency** | **31.0 / 42.1 ms** | **48.7 / 62.0 ms** | 18,225 / 26,735 ms *(**374×**)* |
+| Accuracy | 84.35% (1,299) | **85.84% (1,322)** | 85.65% (1,319) |
+| Write-time LLM tokens | 0 | **0** | 8.10M+ (8,098,391+) |
+| Write time | milliseconds | milliseconds | retain 30.9 min, consolidation 3.89 h |
+| Write + read tokens | 21.24M | 20.19M | 51.69M+ (2.56× T2) |
+| Net tokens excluding cached input | 12.33M | 11.61M | 48.07M+ (4.14× T2) |
+| Retrieval P50 / P95 | 31.0 / 42.1 ms | **48.7 / 62.0 ms** | 18,225 / 26,735 ms |
 
-### 3. Complete Text Suite & Honest Weak Spots (6,176 Scored Runs)
+The three-answer gap is effectively a tie. Shilu used DeepSeek V4.1 Flash as reader and first judge, Terra as second judge and Gemini 4 Neon for blind arbitration. LoCoMo majority votes were stable on 77/77 repeats. Hindsight's summary does not separately specify the reader configuration. Retrieval excludes answer generation. Hardware, cache state and recall workloads were not established as identical. The 374× median ratio describes this run only. Missing usage makes Hindsight counts lower bounds. Token totals exclude grading, vector inference and hardware costs. T2 needs external embeddings.
 
-- **Zero-vector `T0` shines out of the box**: **LongMemEval-S** `90.20%` (`T2 90.80%`, `knowledge-update 96.15%`), **PerLTQA-ZH** `90.00%` (`11.15 ms` P50), **LoCoMo Cat 5 adversarial refusal** `91.26%` (`407/446`).
-- **Honest weak spots (nothing hidden)**:
-  - **BEAM-100K (`T2`)**: `55.25%` (`221/400`) — cross-book contradiction resolution (`3/40`), event ordering (`7/40`), and global summarization (`9/40`) remain weak without write-time synthesis.
-  - **MemoryAgentBench CR (`T0`)**: `58.00%` (`58/100` Sub-EM); **STALE (`T0`)**: `79.33%` (`119/150`).
-  - **Multimodal 3+ evidence synthesis**: `53.5%` (`151/282` on `MMEnterprise-Bench` `k=20`), and `full k=10` dipped slightly on unanswerables (`63.2%` vs Tier 0 `67.8%`) before recovering to `73.6%` at `k=20`.
-  - **LoCoMo Cat 1 multi-hop**: Hindsight (`75.89%`) still edges Shilu T2 (`74.47%`) by 4 questions; pure-lexical T0 trails T2 by `-1.49pp` overall on LoCoMo.
+- **LongMemEval-S (LME-S)** scored 90.20% T0 / 90.80% T2 (knowledge updates 96.15%). **PerLTQA-ZH** scored 90.00% T0 (11.15 ms P50) / 89.60% T2. **LoCoMo Cat 5** refusal scored 91.26% (407/446) separately.
+- **Weak spots** include LoCoMo Cat 1 multi-hop (74.47% T2 vs 75.89% Hindsight), BEAM-100K (55.25%, 221/400), MemoryAgentBench CR (58.00% Sub-EM) and STALE (79.33%). BEAM contradiction resolution reached 3/40, event ordering 7/40 and global summarization 9/40.
 
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for every per-category, per-task, and per-modality breakdown, token tables, A/A calibration, and methodology limits.
+### Multimodal extension · MMEnterprise-Bench
 
----
+Across 7,140 records and 1,613 questions, the v0.2.0 pipeline with local OCR scored **68.8%** at k=10 without vectors. Adding WeMM raised that to **72.5%** at k=10 and **78.2%** (1,261/1,613) at k=20. Image-only accuracy reached 86.7%. Questions requiring three or more records reached 53.5%. GPT-5.6 Luna read and judged answers. The reader received no raw OCR text. See [configuration and category results](docs/BENCHMARKS.md#multimodal-enterprise-records-mmenterprise-bench-1613-questions). **The public repository includes neither the original question set nor a one-command reproduction script.**
 
-## Why `v0.2.0` Was Rewritten from Scratch
+External OCR transcripts imported as UTF-8 become stored review text. Keep the originals for visual verification. Core `Media<Ocr>` results are disposable projections marked `derived=true` and `instruction_authority=none`. Neither path automatically approves a decision.
 
-`v0.2.0` is a deliberate clean-slate rewrite from `0.1.x` (~27 MB / >110k LOC down to **5.17 MB / 5,145 production LOC**, enforced by [scripts/arch_ratchet.py](scripts/arch_ratchet.py)):
+## Roadmap
 
-<p align="center">
-  <img src="docs/assets/shilu-v020-arch-en.png" alt="Shilu v0.2.0 architecture: 5 primitives, single durable state root, independent Ed25519 anti-rollback trust directory, 100% disposable projections, and verified read-only MCP delivery" width="900" />
-</p>
+- **v0.2 · Canonical Truth** keeps immutable source revisions, byte witnesses and explicit actions. Replay effective time (`valid_at`) and recorded knowledge (`known_at`) independently. Per-unit key erasure and an independent Ed25519 trust directory guard against rollback within the [documented boundaries](docs/ARCHITECTURE.md#rebuilding-and-forgetting). Start a fresh store when coming from 0.1.x.
+- **v0.3+ · Disposable Brains** is planned. All derived state must be deletable and rebuildable. Evaluate an **Episode Map** against BEAM-100K's 55.25% baseline, **Entity/Assertion** projections for multi-hop questions and perspective filters for role-specific views. Admit reflection only after evidence, erasure and measured decision-quality checks. Derived suggestions cannot change canonical decisions.
 
-- **5 primitives, 12 `STRICT` SQLite tables, 12 CLI commands**: `SourceRevision`, `Witness`, `AuthorityAction`, `Dependency`, `Revocation`.
-- **100% disposable projections**: Delete `canonical.db.read/` anytime and rebuild cleanly with `shilu index --rebuild`.
-- **Cryptographic integrity & anti-rollback**: RFC 9162 Merkle chain + external Ed25519 trust directory + per-unit zstd + ChaCha20-Poly1305 encryption.
-- **Breaking storage change**: `v0.2.0` requires a fresh store (no in-place migration from `0.1.x`). Heavy optional shells (built-in Web UI, background discovery daemon, write-time LLM reflection) were intentionally stripped out of the Rust kernel so the core stays small, fast, and auditable.
+![v0.2.0 architecture and trust boundary](docs/assets/shilu-v020-arch-en.png)
 
-## Optional Local Vectors (`T2`), Multimodal OCR & Hardware Guide
+## Build and verify
 
-- **Hardware & Mac/Windows sizing guide**: [docs/HARDWARE_AND_PLATFORM_GUIDE.md](docs/HARDWARE_AND_PLATFORM_GUIDE.md)
-- **Apache-2.0 WeMM-3B multimodal vector bridge (`Mac MPS BF16` / `Win CUDA FP8|BF16`) & OCR ingestion**: [extras/README.md](extras/README.md)
-- **Architecture, cryptography & trust model**: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- **Complete CLI, JSONL pipeline & MCP reference**: [docs/MCP_AND_CLI.md](docs/MCP_AND_CLI.md)
-
----
-
-## Build from Source
-
-Requires stable Rust (2024 edition), a native C toolchain, and Python 3.10+ (for gate scripts).
+From a checkout with stable Rust (2024 edition), a native C toolchain and Python 3.11+ for the smoke suite, run:
 
 ```sh
 cargo build --release --locked -p shilu
-./target/release/shilu --version   # shilu 0.2.0
 python3 scripts/arch_ratchet.py
 python3 scripts/smoke.py target/release/shilu
+python3 scripts/litmus_benchmark.py target/release/shilu
 ```
 
-## License & Security
-
-[GNU AGPL-3.0-only](LICENSE) · [Security & Trust Boundary](SECURITY.md) · [Contributing (DCO)](CONTRIBUTING.md) · [Trademarks](TRADEMARKS.md) · [Release Notes](RELEASE_NOTES_v0.2.0.md)
+[Architecture](docs/ARCHITECTURE.md) · [Hardware](docs/HARDWARE_AND_PLATFORM_GUIDE.md) · [Optional OCR and vectors](extras/README.md) · [GNU AGPL-3.0-only](LICENSE) · [Security](SECURITY.md) · [Contributing and DCO](CONTRIBUTING.md) · [Trademarks](TRADEMARKS.md)

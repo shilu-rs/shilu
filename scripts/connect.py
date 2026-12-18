@@ -172,7 +172,9 @@ def main():
     parser.add_argument("--db", default="~/.shilu/canonical.db")
     parser.add_argument("--trust", default="~/.shilu/trust")
     fallback = "~/.local/bin/shilu.exe" if os.name == "nt" else "~/.local/bin/shilu"
-    parser.add_argument("--shilu", default=shutil.which("shilu") or fallback)
+    installed = Path(fallback).expanduser()
+    parser.add_argument("--shilu", default=str(installed) if installed.is_file()
+                        else shutil.which("shilu") or fallback)
     parser.add_argument("--allow", default="file,clip")
     parser.add_argument("--allow-write", action="store_true", help="Enable MCP remember")
     parser.add_argument("--write", action="store_true", help="Apply the preview")

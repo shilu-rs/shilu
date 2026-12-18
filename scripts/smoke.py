@@ -85,6 +85,37 @@ def smoke(binary, root):
     print("PASS MCP initialize, tools/list and locate")
 
 
+def sessions(binary, root):
+    script = Path(__file__).with_name("import_sessions.py").resolve()
+    codex = [
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "duplicate"}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user",
+         "content": [{"type": "input_text", "text": "Deploy Orchid?"}]}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "output": "secret"}},
+    ]
+    claude = [
+        {"type": "user", "message": {"role": "user", "content": "Where?"}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "secret"}, {"type": "text", "text": "杭州"}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "content": "secret"}]}},
+    ]
+    for path, rows in [("rollout.jsonl", codex), ("chat.jsonl", claude)]:
+        (root / path).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    (root / "minutes.md").write_bytes(b"# Decision\r\nWait.")
+    cmd = [sys.executable, script, "rollout.jsonl", "chat.jsonl", "minutes.md"]
+    preview = subprocess.check_output(cmd, cwd=root, encoding="utf-8")
+    assert "4 records" in preview and "Orchid" not in preview
+    data = subprocess.check_output([*cmd, "--emit"], cwd=root, encoding="utf-8")
+    assert [json.loads(line)["text"] for line in data.splitlines()] == [
+        "Deploy Orchid?", "Where?", "杭州", "# Decision\r\nWait."]
+    cli = [binary, "--db", "canonical.db", "--trust", "trust", "import", "--jsonl", "-"]
+    for field in ("inserted", "skipped_idempotent"):
+        receipt = subprocess.check_output(cli, cwd=root, input=data, encoding="utf-8")
+        assert json.loads(receipt)[field] == 4
+    print("PASS session preview, Codex, Claude Code, Markdown, import and replay")
+
+
 def connectors(binary, root):
     import tomllib
     script = Path(__file__).with_name("connect.py").resolve()
@@ -153,4 +184,5 @@ if __name__ == "__main__":
         binary = Path(sys.argv[1]).resolve(strict=True)
         root = Path(tmp).resolve()
         smoke(binary, root)
+        sessions(binary, root)
         connectors(binary, root)

@@ -35,13 +35,16 @@ jobs:
       - run: rustup default stable
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked -p shilu --target ${{ matrix.target }}
-      - name: Package binary and notices
+      - name: Package binary, offline helpers, skill and notices
         shell: bash
         run: |
           set -euo pipefail
           name="shilu-$GITHUB_REF_NAME-$TARGET"
           mkdir dist "$name"
           cp README.md LICENSE "$name/"
+          mkdir -p "$name/scripts" "$name/skills/shilu-memory"
+          cp scripts/connect.py scripts/import_sessions.py scripts/litmus_benchmark.py "$name/scripts/"
+          cp skills/shilu-memory/SKILL.md "$name/skills/shilu-memory/"
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp "target/$TARGET/release/shilu.exe" "$name/"
             7z a -tzip "dist/$name.zip" "$name"

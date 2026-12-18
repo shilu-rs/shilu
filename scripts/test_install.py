@@ -3,12 +3,13 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
-RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.2.0"
+RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.2.1"
 MIRROR = "https://mirror.invalid"
 TARGETS = [
     ("Darwin", "arm64", "aarch64-apple-darwin"),
@@ -19,19 +20,24 @@ TARGETS = [
 ]
 
 
-def check(root, system, arch, target):
-    name = f"shilu-v0.2.0-{target}"
+HELPERS = ("scripts/connect.py", "scripts/import_sessions.py", "scripts/litmus_benchmark.py",
+           "skills/shilu-memory/SKILL.md")
+
+
+def check(root, system, arch, target, binary):
+    name = f"shilu-v0.2.1-{target}"
     exe = "shilu.exe" if "windows" in target else "shilu"
-    src = root / exe
-    src.write_bytes(b"fixture")
+    files = [(binary, exe), *((SCRIPTS.parent / file, file) for file in HELPERS)]
     if exe.endswith(".exe"):
         archive = root / (name + ".zip")
         with zipfile.ZipFile(archive, "w") as z:
-            z.write(src, f"{name}/{exe}")
+            for src, path in files:
+                z.write(src, f"{name}/{path}")
     else:
         archive = root / (name + ".tar.gz")
-        with tarfile.open(archive, "w:gz") as t:
-            t.add(src, f"{name}/{exe}")
+        with tarfile.open(archive, "w:gz", compresslevel=1) as t:
+            for src, path in files:
+                t.add(src, f"{name}/{path}")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (root / "SHA256SUMS.txt").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
     env = dict(os.environ, SHILU_MIRROR=MIRROR, HOME=str(root), USERPROFILE=str(root),
@@ -46,7 +52,7 @@ function Invoke-WebRequest {
     Add-Content -LiteralPath requests -Value $Uri
     Copy-Item -LiteralPath (Split-Path $Uri -Leaf) -Destination $OutFile
 }
-& $args[0] v0.2.0 --cn
+& $args[0] --cn
 """, encoding="ascii")
         cmd = ["pwsh", "-NoProfile", "-File", stub, SCRIPTS / "install.ps1"]
     else:
@@ -59,7 +65,7 @@ cp "${3##*/}" "$2"''',
             path = root / tool
             path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
             path.chmod(0o700)
-        cmd = ["sh", SCRIPTS / "install.sh", "v0.2.0", "--cn"]
+        cmd = ["sh", SCRIPTS / "install.sh", "--cn"]
     dest = root / ".local/bin" / exe
     for valid in (True, False):
         if not valid:
@@ -68,7 +74,24 @@ cp "${3##*/}" "$2"''',
         assert (p.returncode == 0) == valid, p.stderr
         if not valid:
             assert b"SHA-256 mismatch" in p.stderr, p.stderr
-        assert dest.read_bytes() == b"fixture"
+        assert dest.read_bytes() == binary.read_bytes()
+        share = root / ".local/share/shilu"
+        for file in HELPERS:
+            assert (share / file).read_bytes() == (SCRIPTS.parent / file).read_bytes()
+        if valid:
+            assert b"Add to PATH" in p.stdout and b"--host codex --init --write" in p.stdout
+            assert all(host in p.stdout for host in (b"workbuddy", b"claude-code", b"cursor"))
+            connect = [sys.executable, share / "scripts/connect.py", "--host", "codex", "--write"]
+            if exe != binary.name:  # Simulated Windows bundle on a POSIX runner
+                connect.extend(["--shilu", dest])
+            config = root / ".codex/config.toml"
+            skill = root / ".codex/skills/shilu-memory/SKILL.md"
+            db = root / ".shilu/canonical.db"
+            subprocess.check_output([*connect, "--init"], cwd=root, env=env, timeout=30)
+            assert db.exists() and "[mcp_servers.shilu]" in config.read_text(encoding="utf-8")
+            assert skill.read_bytes() == (share / "skills/shilu-memory/SKILL.md").read_bytes()
+            subprocess.check_output([*connect, "--uninstall"], cwd=root, env=env, timeout=30)
+            assert db.exists() and not skill.exists() and not config.read_bytes()
         log = root / "requests"
         assert log.read_text().splitlines() == [f"{RELEASE}/SHA256SUMS.txt",
                                                 f"{MIRROR}/{RELEASE}/{archive.name}"]
@@ -76,7 +99,12 @@ cp "${3##*/}" "$2"''',
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Run Python without optimization to enable installer checks")
+    subprocess.run(["cargo", "build", "--locked", "--offline", "-q", "-p", "shilu"],
+                   cwd=SCRIPTS.parent, check=True)
+    binary = SCRIPTS.parent / "target/debug" / ("shilu.exe" if os.name == "nt" else "shilu")
     for args in TARGETS[-1:] if os.name == "nt" else TARGETS:
         with tempfile.TemporaryDirectory() as tmp:
-            check(Path(tmp).resolve(), *args)
-    print("PASS installer archive layout, authoritative checksums and corrupt download rejection")
+            check(Path(tmp).resolve(), *args, binary)
+    print("PASS installer archive layout, helpers, skill, PATH hint, init/uninstall, checksums and corrupt download rejection")

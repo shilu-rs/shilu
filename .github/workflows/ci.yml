@@ -40,4 +40,5 @@ jobs:
           exe=target/debug/shilu
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
           python3 scripts/smoke.py "$exe"
+          python3 scripts/litmus_benchmark.py "$exe"
           python3 extras/wemm-omni-embed/test_protocol.py "$exe"

@@ -4,6 +4,10 @@ Shilu stores evidence and decisions in SQLite. An application can search for
 a note, resolve a claim at a point in time, then open the exact bytes behind
 it. The application decides what to tell the user.
 
+<p align="center">
+  <img src="assets/shilu-v020-arch-en.png" alt="Shilu v0.2.0 architecture: 0-LLM ingest, canonical.db with 12 STRICT tables and independent Ed25519 trust root, 100% disposable projections, and terminal disclosure gate" width="900" />
+</p>
+
 ## Five primitives
 
 | Primitive | What it records |

@@ -182,6 +182,10 @@ Hindsight 1.3.2 是开源社区极具代表性的写时大模型整合记忆引�
 
 `v0.2.0` 相对 `0.1.x`（~27 MB / 11 万+ 行）是一次彻底的底层减法——**仅保留 4 个 Rust crate、5,145 行生产源码、12 张 SQLite `STRICT` 表、12 条 CLI 命令**（由 [scripts/arch_ratchet.py](scripts/arch_ratchet.py) 强制锁死）：
 
+<p align="center">
+  <img src="docs/assets/shilu-v020-arch-zh.png" alt="实录 Shilu v0.2.0 架构总览：写期 0-LLM、canonical.db 唯一状态根与独立 Ed25519 防回滚信任根、100% 可删重建投影、末端持锁放行门" width="900" />
+</p>
+
 - **唯一状态根 + 索引 100% 可删重建**：删光 `canonical.db.read/` 后执行 `shilu index --rebuild` 即可无损恢复内置检索索引；
 - **密码学防篡改与独立防回滚**：RFC 9162 默克尔承诺链 + 独立 Ed25519 信任目录 + 单元级 zstd + ChaCha20-Poly1305 加密；
 - **存储格式不兼容声明**：`v0.2.0` **需要新建库**，不支持从 `0.1.x` 原地升级；同时刻意将 Web UI、自动扫描守护进程与写时 LLM 反思剥离出核心二进制，让底座足够小、足够快、可审计。

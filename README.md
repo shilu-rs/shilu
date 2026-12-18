@@ -182,6 +182,10 @@ See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for every per-category, per-task, a
 
 `v0.2.0` is a deliberate clean-slate rewrite from `0.1.x` (~27 MB / >110k LOC down to **5.17 MB / 5,145 production LOC**, enforced by [scripts/arch_ratchet.py](scripts/arch_ratchet.py)):
 
+<p align="center">
+  <img src="docs/assets/shilu-v020-arch-en.png" alt="Shilu v0.2.0 architecture: 5 primitives, single durable state root, independent Ed25519 anti-rollback trust directory, 100% disposable projections, and verified read-only MCP delivery" width="900" />
+</p>
+
 - **5 primitives, 12 `STRICT` SQLite tables, 12 CLI commands**: `SourceRevision`, `Witness`, `AuthorityAction`, `Dependency`, `Revocation`.
 - **100% disposable projections**: Delete `canonical.db.read/` anytime and rebuild cleanly with `shilu index --rebuild`.
 - **Cryptographic integrity & anti-rollback**: RFC 9162 Merkle chain + external Ed25519 trust directory + per-unit zstd + ChaCha20-Poly1305 encryption.

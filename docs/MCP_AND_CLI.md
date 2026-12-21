@@ -1,9 +1,10 @@
 # CLI and MCP reference · v0.2.1
 
-Shilu provides **Evidence-First AI Memory** across Codex, Claude Code, Cursor
-and WorkBuddy. Use the [installed connector](../README.md#connect-an-mcp-client)
-for each host. The v0.2 canonical store owns evidence and decisions. Planned
-v0.3+ disposable projections can help retrieve them without changing authority.
+Shilu provides **Evidence-First AI Memory** across Codex, Claude Code, Cursor,
+WorkBuddy, Claude Desktop, and Windsurf. Use the [installed connector](../README.md#connect-other-mcp-hosts)
+for each host, and verify an existing setup with `connect.py --host HOST --status`.
+The v0.2 canonical store owns evidence and decisions. Planned v0.3+ disposable
+projections can help retrieve them without changing authority.
 
 Use the same database and independently retained trust directory on every
 invocation. Place global flags before the subcommand.
@@ -142,8 +143,15 @@ remains evidence without any authority action.
 ```sh
 sessions=~/.local/share/shilu/scripts/import_sessions.py
 python3 "$sessions" rollout.jsonl chat.jsonl minutes.md
-python3 "$sessions" --emit rollout.jsonl chat.jsonl minutes.md | memory import --jsonl -
+python3 "$sessions" rollout.jsonl chat.jsonl minutes.md --samples 3
+python3 "$sessions" --role user --contains cleanup --emit rollout.jsonl | memory import --jsonl -
 ```
+
+Default preview prints counts and byte sizes only (no transcript text). Pass
+`--samples N` to inspect up to `N` truncated single-line excerpts, and optionally
+filter with `--role user|assistant|notes`, `--contains TEXT`, or `--limit N`
+before emitting. Filtering preserves each record's original turn index in its
+source ID so later full imports stay idempotent.
 
 Auto-detection handles Codex response messages (event messages as a
 fallback), Claude Code user/assistant text blocks and UTF-8 Markdown.
@@ -214,7 +222,7 @@ manifest and compatible vector. Hybrid search uses reciprocal rank fusion.
 
 ## MCP over stdio
 
-Use the [host configuration example](../README.md#connect-an-mcp-client).
+Use the [host configuration example](../README.md#connect-other-mcp-hosts).
 Send one UTF-8 JSON-RPC object per line. Requests fit in 6000 bytes including
 the newline. Notifications have no response. The server also accepts `ping`.
 

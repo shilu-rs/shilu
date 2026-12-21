@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a reproducible bug in the Shilu binary, MCP server, installer, or helper scripts.
+title: "[Bug] "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Use **synthetic data only**—never paste private transcripts, API keys, trust keys, or personal database contents.
+  - type: input
+    id: version
+    attributes:
+      label: Shilu version & environment
+      placeholder: "e.g., shilu 0.2.1 · macOS ARM64 · Codex / Claude Code / Python 3.12"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal reproduction
+      description: Exact commands or JSON-RPC payloads that trigger the bug in a fresh temporary store.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Expected vs. actual behavior
+      description: Include terminal output or `connect.py --host <host> --status` output (synthetic data only).
+    validations:
+      required: true

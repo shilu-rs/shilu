@@ -13,7 +13,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg" alt="License: GNU AGPL-3.0-only"></a>
-  <a href="RELEASE_NOTES_v0.2.1.md"><img src="https://img.shields.io/badge/release-v0.2.1-10b981.svg" alt="Release v0.2.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.2.1-10b981.svg" alt="Release v0.2.1"></a>
   <img src="https://img.shields.io/badge/binary-~5.2%20MB%20%C2%B7%205%2C253%20LOC-1f2937.svg" alt="~5.2 MB 5,253 LOC">
   <img src="https://img.shields.io/badge/write%20cost-0%20LLM%20tokens-b45309.svg" alt="0 Write LLM Tokens">
 </p>
@@ -22,7 +22,7 @@
   <strong><a href="#60-second-setup">60-second setup</a></strong> ·
   <strong><a href="docs/MCP_AND_CLI.md">CLI and MCP</a></strong> ·
   <strong><a href="#roadmap">Roadmap</a></strong> ·
-  <strong><a href="RELEASE_NOTES_v0.2.1.md">v0.2.1 release notes</a></strong> ·
+  <strong><a href="CHANGELOG.md">Changelog</a></strong> ·
   <strong><a href="README.zh-CN.md">简体中文</a></strong>
 </p>
 
@@ -32,7 +32,7 @@
   <img src="docs/assets/shilu-v021-demo-en.gif" alt="Shilu v0.2.1 synthetic demo: retired Monday DELETE FROM tenants stopped by Tuesday's SHA-256 ruling, and erased replacement B never resurrects retired Plan A" width="880" />
 </p>
 
-Shilu is a local, verifiable memory system for developers and technical leads working across **Codex, Claude Code, Cursor and WorkBuddy**. Each host can consult the same decision log, reopen the exact words behind a decision and check the quote against its SHA-256 digest. The Rust + SQLite binary needs no model, GPU, Docker or API key. Writing evidence consumes **zero LLM tokens**.
+Shilu is a local, verifiable memory system for developers and technical leads working across **Codex, Claude Code, Cursor, WorkBuddy, Claude Desktop, and Windsurf**. Each host consults the same decision log, reopens the exact words behind a decision, and checks the quote against its SHA-256 digest. The Rust + SQLite binary needs no model, GPU, Docker, or API key. Writing evidence consumes **zero LLM tokens**.
 
 ## Can a fresh session tell which plan was retired?
 
@@ -45,17 +45,18 @@ A lead approves **A** in Codex, allowing a purge of inactive tenant rows. In a l
 | The lead confirmed `RETIRE` A, then `ASSERT` B | B only. Searching for the old discussion can still find A. |
 | B's evidence was erased and indexes rebuilt | `unknown_after_erasure=true` and no active answer. A stays retired. |
 
-Each host must point at the same store and trust directory. The host needs to call `resolve` before acting. Shilu exposes evidence and decision state. It cannot intercept a SQL statement or force a client to consult memory.
+Each host must point at the same store and trust directory, and call `resolve` before acting. Shilu exposes evidence and decision state; it cannot intercept a SQL statement or force a client to consult memory.
 
 ## 60-second setup
 
-Install a prebuilt archive with its helpers and skill. The installer checks the archive against GitHub's `SHA256SUMS.txt`. Python 3.10+ runs the helpers. No clone is needed.
+Install a prebuilt archive with its helpers and skill. The installer verifies the archive against GitHub's `SHA256SUMS.txt`. Helper scripts need Python 3.10+. No clone is needed.
 
 **macOS / Linux**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shilu-rs/shilu/v0.2.1/scripts/install.sh | sh
 python3 ~/.local/share/shilu/scripts/connect.py --host codex --init --write
+python3 ~/.local/share/shilu/scripts/connect.py --host codex --status
 python3 ~/.local/share/shilu/scripts/litmus_benchmark.py ~/.local/bin/shilu
 ```
 
@@ -64,22 +65,32 @@ python3 ~/.local/share/shilu/scripts/litmus_benchmark.py ~/.local/bin/shilu
 ```powershell
 irm https://raw.githubusercontent.com/shilu-rs/shilu/v0.2.1/scripts/install.ps1 | iex
 python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --init --write
+python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --status
 python "$env:USERPROFILE\.local\share\shilu\scripts\litmus_benchmark.py" "$env:USERPROFILE\.local\bin\shilu.exe"
 ```
 
-The **five-second offline check** uses a temporary store and ten synthetic questions. It compares Shilu with a shared Markdown file that keeps the last note per key and clears it on withdrawal or erasure. A new stdio process simulates each handoff. Expect `Shilu 10/10`. Timing depends on disk and process startup. This checks decision semantics, independent of LLM accuracy or client behavior.
+- `--status` checks the host config, binary version, companion skill, `shilu verify`, and a live stdio MCP handshake (`initialize` + `tools/list`).
+- `litmus_benchmark.py` runs ten synthetic offline checks in a disposable store across fresh stdio processes, comparing Shilu with last-note Markdown overwrite. Expect `Shilu 10/10` (~5 seconds depending on disk/process startup). This checks decision semantics, independent of LLM accuracy or client behavior.
 
-### Connect an MCP client
+### Connect other MCP hosts
 
-Replace `codex` with `claude-code`, `cursor` or `workbuddy` and repeat the connector command for each host. Omit `--write` to preview. Applying backs up changed existing config, installs the recall skill and initializes a missing store under `~/.shilu`. Restart the host to load the entry.
+Replace `codex` with `claude-code`, `cursor`, `workbuddy`, `claude-desktop`, or `windsurf` and repeat the connector command (`claude-desktop` and `windsurf` configure MCP only; the others also install the recall skill). Omit `--write` to preview. Applying backs up changed config files and initializes `~/.shilu` if missing. Restart the host to load the entry.
 
-- By default MCP exposes `locate`, `collect`, `open` and `resolve`. Add `--allow-write` to the connector command only for a trusted client. After explicit confirmation, `remember` takes the user's exact `text` or an existing `witness`. Use the returned action ID to retire the decision.
-- Preview a transcript with `python3 ~/.local/share/shilu/scripts/import_sessions.py rollout.jsonl`. [Import selected sessions or Markdown](docs/MCP_AND_CLI.md#session-import) as evidence. Import grants no approval.
-- Run `python3 ~/.local/share/shilu/scripts/connect.py --host codex --uninstall --write` to remove the entry and matching skill while keeping the store.
+- MCP defaults to read-only (`locate`, `collect`, `open`, `resolve`). Add `--allow-write` only for a trusted client to expose `remember`.
+- Preview transcripts safely before importing: `python3 ~/.local/share/shilu/scripts/import_sessions.py rollout.jsonl --samples 3` (add `--role`, `--contains`, or `--limit` to narrow, then `--emit | shilu ... import --jsonl -`). [Session import details](docs/MCP_AND_CLI.md#session-import).
+- Remove an entry cleanly while keeping the store: `python3 ~/.local/share/shilu/scripts/connect.py --host codex --uninstall --write`.
+
+### In a real cross-host session
+
+Once two hosts share `~/.shilu` (with `--allow-write` on your trusted writer host):
+
+1. **In Codex (Monday)**: *"Record this approved decision in Shilu (`scope=eng`, `subject=tenant`, `key=cleanup`): Approve Plan A — purge inactive tenant rows."* → Agent calls `remember` (`ASSERT`), returns `action=1` and the SHA-256 witness.
+2. **In Claude Code (Tuesday)**: *"Retire action 1 for `tenant/cleanup` and record Plan B: archive inactive rows with `archived_at` instead of deleting."* → Agent calls `remember` (`RETIRE target=1`), then `remember` (`ASSERT` Plan B).
+3. **In Cursor (Friday)**: *"Before writing the cleanup migration, check Shilu for the active `tenant/cleanup` policy."* → Agent calls `resolve`, receives Plan B and its exact quote, and skips Monday's retired `DELETE` draft.
 
 ## Text results from v0.2.0
 
-The [evaluation summaries](docs/BENCHMARKS.md) cover 6,176 scored runs. These are historical retrieval-plus-reader measurements. The offline check above runs separately.
+The [evaluation summaries](docs/BENCHMARKS.md) cover 6,176 scored runs (historical retrieval-plus-reader measurements; separate from the 10-check offline litmus suite).
 
 | LoCoMo-10 · 1,540 questions | Shilu T0 · lexical | Shilu T2 · hybrid | Hindsight 1.3.2 · recall_reader |
 | --- | ---: | ---: | ---: |
@@ -90,27 +101,34 @@ The [evaluation summaries](docs/BENCHMARKS.md) cover 6,176 scored runs. These ar
 | Net tokens excluding cached input | 12.33M | 11.61M | 48.07M+ (4.14× T2) |
 | Retrieval P50 / P95 | 31.0 / 42.1 ms | **48.7 / 62.0 ms** | 18,225 / 26,735 ms |
 
-The three-answer gap is effectively a tie. Shilu used DeepSeek V4.1 Flash as reader and first judge, Terra as second judge and Gemini 4 Neon for blind arbitration. LoCoMo majority votes were stable on 77/77 repeats. Hindsight's summary does not separately specify the reader configuration. Retrieval excludes answer generation. Hardware, cache state and recall workloads were not established as identical. The 374× median ratio describes this run only. Missing usage makes Hindsight counts lower bounds. Token totals exclude grading, vector inference and hardware costs. T2 needs external embeddings.
+The three-answer gap is effectively a tie. T2 requires external embeddings.
 
-- **LongMemEval-S (LME-S)** scored 90.20% T0 / 90.80% T2 (knowledge updates 96.15%). **PerLTQA-ZH** scored 90.00% T0 (11.15 ms P50) / 89.60% T2. **LoCoMo Cat 5** refusal scored 91.26% (407/446) separately.
-- **Weak spots** include LoCoMo Cat 1 multi-hop (74.47% T2 vs 75.89% Hindsight), BEAM-100K (55.25%, 221/400), MemoryAgentBench CR (58.00% Sub-EM) and STALE (79.33%). BEAM contradiction resolution reached 3/40, event ordering 7/40 and global summarization 9/40.
+- **LongMemEval-S (LME-S)**: 90.20% T0 / 90.80% T2 (knowledge updates 96.15%). **PerLTQA-ZH**: 90.00% T0 (11.15 ms P50) / 89.60% T2. **LoCoMo Cat 5** refusal: 91.26% (407/446) separately.
+- **Known weak spots**: LoCoMo Cat 1 multi-hop (74.47% T2 vs 75.89% Hindsight), BEAM-100K (55.25%, 221/400 — contradiction resolution 3/40, event ordering 7/40, global summarization 9/40), MemoryAgentBench CR (58.00% Sub-EM), and STALE (79.33%).
+
+<details>
+<summary>Methodology, hardware and comparison limits</summary>
+
+Shilu used DeepSeek V4.1 Flash as reader and first judge, Terra as second judge, and Gemini 4 Neon for blind arbitration. LoCoMo majority votes were stable on 77/77 repeats. Hindsight's summary does not separately specify the reader configuration. Retrieval latency excludes answer generation; hardware, cache state, and recall workloads were not established as identical, so the 374× median ratio describes this run only. Missing usage makes Hindsight counts lower bounds. Token totals exclude grading, vector inference, and hardware costs.
+
+</details>
 
 ### Multimodal extension · MMEnterprise-Bench
 
-Across 7,140 records and 1,613 questions, the v0.2.0 pipeline with local OCR scored **68.8%** at k=10 without vectors. Adding WeMM raised that to **72.5%** at k=10 and **78.2%** (1,261/1,613) at k=20. Image-only accuracy reached 86.7%. Questions requiring three or more records reached 53.5%. GPT-5.6 Luna read and judged answers. The reader received no raw OCR text. See [configuration and category results](docs/BENCHMARKS.md#multimodal-enterprise-records-mmenterprise-bench-1613-questions). **The public repository includes neither the original question set nor a one-command reproduction script.**
+Across 7,140 records and 1,613 questions, the v0.2.0 pipeline with local OCR scored **68.8%** at k=10 without vectors. Adding WeMM raised that to **72.5%** at k=10 and **78.2%** (1,261/1,613) at k=20 (image-only 86.7%; ≥3-record questions 53.5%; GPT-5.6 Luna read and judged without raw OCR text). See [configuration and category results](docs/BENCHMARKS.md#multimodal-enterprise-records-mmenterprise-bench-1613-questions). **The public repository includes neither the original question set nor a one-command reproduction script.**
 
-External OCR transcripts imported as UTF-8 become stored review text. Keep the originals for visual verification. Core `Media<Ocr>` results are disposable projections marked `derived=true` and `instruction_authority=none`. Neither path automatically approves a decision.
+External OCR transcripts imported as UTF-8 become stored review text (keep originals for visual verification). Core `Media<Ocr>` results are disposable projections marked `derived=true` and `instruction_authority=none`. Neither path approves a decision automatically.
 
 ## Roadmap
 
-- **v0.2 · Canonical Truth** keeps immutable source revisions, byte witnesses and explicit actions. Replay effective time (`valid_at`) and recorded knowledge (`known_at`) independently. Per-unit key erasure and an independent Ed25519 trust directory guard against rollback within the [documented boundaries](docs/ARCHITECTURE.md#rebuilding-and-forgetting). Start a fresh store when coming from 0.1.x.
-- **v0.3+ · Disposable Brains** is planned. All derived state must be deletable and rebuildable. Evaluate an **Episode Map** against BEAM-100K's 55.25% baseline, **Entity/Assertion** projections for multi-hop questions and perspective filters for role-specific views. Admit reflection only after evidence, erasure and measured decision-quality checks. Derived suggestions cannot change canonical decisions.
+- **v0.2 · Canonical Truth** keeps immutable source revisions, byte witnesses, and explicit actions. Replay effective time (`valid_at`) and recorded knowledge (`known_at`) independently. Per-unit key erasure and an independent Ed25519 trust directory guard against rollback within the [documented boundaries](docs/ARCHITECTURE.md#rebuilding-and-forgetting). Start a fresh store when coming from 0.1.x.
+- **v0.3+ · Disposable Brains** is planned. All derived state must be deletable and rebuildable: evaluate an **Episode Map** against BEAM-100K's 55.25% baseline, **Entity/Assertion** projections for multi-hop questions, and perspective filters for role-specific views. Admit reflection only after evidence, erasure, and measured decision-quality checks. Derived suggestions cannot change canonical decisions.
 
 ![v0.2.0 architecture and trust boundary](docs/assets/shilu-v020-arch-en.png)
 
 ## Build and verify
 
-From a checkout with stable Rust (2024 edition), a native C toolchain and Python 3.11+ for the smoke suite, run:
+From a checkout with stable Rust (1.91+, 2024 edition), a native C toolchain, and Python 3.11+ for the smoke suite:
 
 ```sh
 cargo build --release --locked -p shilu
@@ -119,4 +137,4 @@ python3 scripts/smoke.py target/release/shilu
 python3 scripts/litmus_benchmark.py target/release/shilu
 ```
 
-[Architecture](docs/ARCHITECTURE.md) · [Hardware](docs/HARDWARE_AND_PLATFORM_GUIDE.md) · [Optional OCR and vectors](extras/README.md) · [GNU AGPL-3.0-only](LICENSE) · [Security](SECURITY.md) · [Contributing and DCO](CONTRIBUTING.md) · [Trademarks](TRADEMARKS.md)
+[Architecture](docs/ARCHITECTURE.md) · [Hardware](docs/HARDWARE_AND_PLATFORM_GUIDE.md) · [Optional OCR and vectors](extras/README.md) · [Changelog](CHANGELOG.md) · [GNU AGPL-3.0-only](LICENSE) · [Security](SECURITY.md) · [Contributing and DCO](CONTRIBUTING.md) · [Trademarks](TRADEMARKS.md)

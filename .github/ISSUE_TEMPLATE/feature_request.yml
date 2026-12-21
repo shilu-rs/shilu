@@ -1,0 +1,28 @@
+name: Feature request / Proposal
+description: Suggest an improvement to Shilu's CLI, MCP experience, host connectors, or v0.3+ disposable projections.
+title: "[Proposal] "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Shilu keeps its core kernel minimal (**5 primitives**, **0 write-time LLM**, **<= 20k production LOC**, **100% disposable projections**). Please keep these invariants in mind when proposing changes.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What workflow problem are you hitting?
+      description: Describe the concrete scenario across hosts, sessions, or evidence verification.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design or interface
+      description: Does this belong in the canonical core, a disposable read projection, or a helper/extra?
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How should we verify it?
+      description: What deterministic test, erasure check, or benchmark would prove this helps?

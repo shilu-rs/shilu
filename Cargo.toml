@@ -4,9 +4,13 @@ resolver = "3"
 [workspace.package]
 version = "0.2.1"
 edition = "2024"
+rust-version = "1.91"
 license = "AGPL-3.0-only"
 repository = "https://github.com/shilu-rs/shilu"
+documentation = "https://github.com/shilu-rs/shilu/tree/main/docs"
 description = "Local, verifiable AI memory in one Rust + SQLite binary."
+keywords = ["ai", "memory", "mcp", "sqlite", "local-first"]
+categories = ["command-line-utilities", "database"]
 
 [workspace.dependencies]
 shilu-core = { path = "crates/shilu-core" }

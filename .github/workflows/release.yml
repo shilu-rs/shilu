@@ -84,5 +84,18 @@ jobs:
           test "${#archives[@]}" = 5
           sha256sum "${archives[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
+          python3 - "$version" > release-notes.md <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          legacy = pathlib.Path(f"../RELEASE_NOTES_v{ver}.md")
+          if legacy.is_file():
+              print(legacy.read_text(encoding="utf-8").strip())
+              raise SystemExit(0)
+          changelog = pathlib.Path("../CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", changelog, re.M | re.S)
+          if not m or not m.group(1).strip():
+              raise SystemExit(f"Missing CHANGELOG.md section for [{ver}]")
+          print(f"# Shilu v{ver}\n\n{m.group(1).strip()}")
+          PY
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Shilu $GITHUB_REF_NAME" \
-            --notes-file "../RELEASE_NOTES_$GITHUB_REF_NAME.md" "${archives[@]}" SHA256SUMS.txt
+            --notes-file release-notes.md "${archives[@]}" SHA256SUMS.txt

@@ -2,9 +2,13 @@
 name = "shilu-read"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation.workspace = true
 description.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 shilu-core.workspace = true

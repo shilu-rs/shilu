@@ -70,7 +70,8 @@ try {
     }
     if ($helpers.Count) {
         Write-Output 'python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --init --write'
-        Write-Output 'Other --host choices: workbuddy, claude-code, cursor'
+        Write-Output 'python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --status'
+        Write-Output 'Other --host choices: workbuddy, claude-code, cursor, claude-desktop, windsurf'
     }
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force

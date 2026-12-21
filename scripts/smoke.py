@@ -106,28 +106,52 @@ def sessions(binary, root):
     cmd = [sys.executable, script, "rollout.jsonl", "chat.jsonl", "minutes.md"]
     preview = subprocess.check_output(cmd, cwd=root, encoding="utf-8")
     assert "4 records" in preview and "Orchid" not in preview
+    sampled = subprocess.check_output([*cmd, "--samples", "2"], cwd=root, encoding="utf-8")
+    assert "[1] rollout.jsonl (codex/user," in sampled and "Deploy Orchid?" in sampled
+    filtered = subprocess.check_output(
+        [*cmd, "--role", "user", "--contains", "orchid", "--limit", "1", "--emit"],
+        cwd=root, encoding="utf-8",
+    )
+    filtered_rows = [json.loads(line) for line in filtered.splitlines()]
+    assert len(filtered_rows) == 1 and filtered_rows[0]["text"] == "Deploy Orchid?"
     data = subprocess.check_output([*cmd, "--emit"], cwd=root, encoding="utf-8")
     assert [json.loads(line)["text"] for line in data.splitlines()] == [
         "Deploy Orchid?", "Where?", "杭州", "# Decision\r\nWait."]
+    # Filtered source ID must match the full import's source ID for idempotency.
+    assert filtered_rows[0]["source"] == json.loads(data.splitlines()[0])["source"]
     cli = [binary, "--db", "canonical.db", "--trust", "trust", "import", "--jsonl", "-"]
     for field in ("inserted", "skipped_idempotent"):
         receipt = subprocess.check_output(cli, cwd=root, input=data, encoding="utf-8")
         assert json.loads(receipt)[field] == 4
-    print("PASS session preview, Codex, Claude Code, Markdown, import and replay")
+    print("PASS session preview, samples, filters, Codex, Claude Code, Markdown, import and replay")
 
 
 def connectors(binary, root):
     import tomllib
     script = Path(__file__).with_name("connect.py").resolve()
+    if sys.platform == "darwin":
+        claude_desktop = "Library/Application Support/Claude/claude_desktop_config.json"
+    elif os.name == "nt":
+        claude_desktop = "AppData/Roaming/Claude/claude_desktop_config.json"
+    else:
+        claude_desktop = ".config/Claude/claude_desktop_config.json"
     hosts = {
         "codex": (".codex/config.toml", ".codex"),
         "workbuddy": (".workbuddy/mcp.json", ".workbuddy"),
         "claude-code": (".claude.json", ".claude"),
         "cursor": (".cursor/mcp.json", ".cursor"),
+        "claude-desktop": (claude_desktop, None),
+        "windsurf": (".codeium/windsurf/mcp_config.json", None),
     }
     for host, (config, base) in hosts.items():
         home = root / host
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+        env = dict(
+            os.environ,
+            HOME=str(home),
+            USERPROFILE=str(home),
+            APPDATA=str(home / "AppData/Roaming"),
+            XDG_CONFIG_HOME=str(home / ".config"),
+        )
 
         def connect(*args):
             return subprocess.check_output(
@@ -135,9 +159,16 @@ def connectors(binary, root):
                 env=env, encoding="utf-8", timeout=30,
             )
 
+        def connect_raw(*args):
+            return subprocess.run(
+                [sys.executable, script, "--host", host, "--shilu", binary, *args],
+                env=env, capture_output=True, encoding="utf-8", timeout=30,
+            )
+
         assert "Preview" in connect("--init") and not home.exists()
+        assert connect_raw("--status").returncode != 0
         path = home / config
-        skill = home / base / "skills/shilu-memory/SKILL.md"
+        skill = home / base / "skills/shilu-memory/SKILL.md" if base else None
         path.parent.mkdir(parents=True)
         if host == "codex":
             initial = b'# keep\n[mcp_servers.other]\ncommand = "test"\n[settings]\nx = 42\n'
@@ -147,12 +178,16 @@ def connectors(binary, root):
             parse, key = json.loads, "mcpServers"
         path.write_bytes(initial)
         assert ".bak" in connect("--init") and path.read_bytes() == initial
-        assert not skill.exists() and not (home / ".shilu").exists()
+        assert (skill is None or not skill.exists()) and not (home / ".shilu").exists()
         connect("--init", "--write")
         backups = list(path.parent.glob(path.name + ".*.bak"))
         assert len(backups) == 1 and backups[0].read_bytes() == initial
-        assert skill.read_bytes() == (script.parents[1] / "skills/shilu-memory/SKILL.md").read_bytes()
+        if skill is not None:
+            assert skill.read_bytes() == (script.parents[1] / "skills/shilu-memory/SKILL.md").read_bytes()
         assert (home / ".shilu/canonical.db").is_file()
+        status_out = connect("--status")
+        assert "PASS config:" in status_out and "PASS store: PASS " in status_out
+        assert "PASS mcp: stdio handshake ok (collect, locate, open, resolve)" in status_out
         doc = parse(path.read_text(encoding="utf-8"))
         entry = doc[key].pop("shilu")
         assert doc == parse(initial.decode())
@@ -163,9 +198,12 @@ def connectors(binary, root):
         connect("--init", "--write", "--allow-write", "--allow", "clip")
         args = parse(path.read_text(encoding="utf-8"))[key]["shilu"]["args"]
         assert args[-4:] == ["clip", "serve", "--stdio", "--allow-write"]
+        write_status = connect("--status")
+        assert "mode=write-enabled" in write_status and "remember" in write_status
         connect("--uninstall", "--write")
         assert parse(path.read_text(encoding="utf-8")) == parse(initial.decode())
-        assert not skill.exists() and (home / ".shilu/canonical.db").exists()
+        assert (skill is None or not skill.exists()) and (home / ".shilu/canonical.db").exists()
+        assert connect_raw("--status").returncode != 0
         if host == "codex":
             assert path.read_bytes() == initial
         # A fresh host with no prior configuration must also round-trip.
@@ -173,8 +211,8 @@ def connectors(binary, root):
         connect("--write")
         assert parse(path.read_text(encoding="utf-8"))[key]["shilu"] == entry
         connect("--uninstall", "--write")
-        assert not parse(path.read_text(encoding="utf-8")) and not skill.exists()
-    print("PASS connector preview, backup, init, grants and uninstall on all four hosts")
+        assert not parse(path.read_text(encoding="utf-8")) and (skill is None or not skill.exists())
+    print("PASS connector preview, backup, init, status, grants and uninstall on all six hosts")
 
 
 if __name__ == "__main__":

@@ -88,5 +88,6 @@ case ":${PATH:-}:" in
 esac
 if [ -n "$helpers" ]; then
     echo 'python3 ~/.local/share/shilu/scripts/connect.py --host codex --init --write'
-    echo 'Other --host choices: workbuddy, claude-code, cursor'
+    echo 'python3 ~/.local/share/shilu/scripts/connect.py --host codex --status'
+    echo 'Other --host choices: workbuddy, claude-code, cursor, claude-desktop, windsurf'
 fi

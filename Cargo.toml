@@ -15,7 +15,7 @@ categories = ["command-line-utilities", "database"]
 [workspace.dependencies]
 shilu-core = { path = "crates/shilu-core" }
 shilu-store = { path = "crates/shilu-store" }
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
 ring = "0.17"
 anyhow = "1"

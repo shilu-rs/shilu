@@ -1,3 +1,4 @@
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -77,11 +78,13 @@ fn import_refresh_and_forget() {
     d.run(&["import", "--jsonl", "input", "--dir", "."], "", false);
     d.run(&["import", "--jsonl", "input", "input"], "", false);
     d.run(&pipe, &format!("{a}\n{{"), false);
-    let receipt = d.json(&pipe, &data);
+    d.run(&pipe, &data, false);
+    assert!(d.run(&["verify"], "", true).contains("seq=0 "));
+    let receipt = d.json(&["--allow=file,other", "import", "--jsonl", "-"], &data);
     assert_eq!(receipt["committed_s"], receipt["searchable_s"]);
     assert_eq!(receipt["inserted"], 4);
     assert_eq!(receipt["witness_ids"], json!([1, 2, 3, 4]));
-    let retry = d.json(&["import", "--jsonl", "input"], "");
+    let retry = d.json(&["--allow=file,other", "import", "--jsonl", "input"], "");
     assert_eq!(retry["inserted"], 0);
     assert_eq!(retry["skipped_idempotent"], 4);
     assert_eq!(retry["witness_ids"], receipt["witness_ids"]);
@@ -101,6 +104,12 @@ fn import_refresh_and_forget() {
     assert_eq!(initial.len(), 2);
     assert_eq!(initial[0]["witness_id"], 1);
     assert_eq!(initial[0]["end_byte"], "北海Project复盘".len());
+    let first_pending = d.run(&["index", "--pending-vectors", "--limit", "1"], "", true);
+    assert_eq!(first_pending.lines().count(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(first_pending.trim()).unwrap()["witness_id"],
+        1
+    );
     assert_eq!(
         d.json(&["--allow", "other", "index", "--pending-vectors"], "")["witness_id"],
         3
@@ -209,4 +218,26 @@ fn packed_records_keep_independent_ownership_and_offsets() {
     assert!(d.run(&["verify"], "", true).contains("live=1 erased=1"));
     pack["text"] = json!("ambiguous");
     d.run(&pipe, &pack.to_string(), false);
+}
+
+#[test]
+fn pipe_auto_parent_links_latest_live_revision() {
+    let d = Db(std::env::temp_dir().join(format!("shilu-parent-{}", std::process::id())));
+    fs::create_dir(&d.0).unwrap();
+    d.run(&["init"], "", true);
+    let first =
+        json!({"namespace":"file","source":"same","version":"1","logical":"a","text":"first"});
+    let second = json!({"namespace":"file","source":"same","version":"2","logical":"b","auto_parent":true,"text":"second"});
+    d.run(
+        &["import", "--jsonl", "-"],
+        &format!("{first}\n{second}\n"),
+        true,
+    );
+    let retry = d.json(&["import", "--jsonl", "-"], &format!("{first}\n{second}\n"));
+    assert_eq!(retry["inserted"], 0);
+    let db = Connection::open(d.0.join("store.db")).unwrap();
+    let parent: Option<i64> = db
+        .query_row("SELECT parent_r FROM revision WHERE r=2", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(parent, Some(1));
 }

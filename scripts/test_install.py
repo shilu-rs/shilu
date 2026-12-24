@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
-RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.2.1"
+RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.3.0"
 MIRROR = "https://mirror.invalid"
 TARGETS = [
     ("Darwin", "arm64", "aarch64-apple-darwin"),
@@ -25,7 +25,7 @@ HELPERS = ("scripts/connect.py", "scripts/import_sessions.py", "scripts/litmus_b
 
 
 def check(root, system, arch, target, binary):
-    name = f"shilu-v0.2.1-{target}"
+    name = f"shilu-v0.3.0-{target}"
     exe = "shilu.exe" if "windows" in target else "shilu"
     files = [(binary, exe), *((SCRIPTS.parent / file, file) for file in HELPERS)]
     if exe.endswith(".exe"):
@@ -103,7 +103,7 @@ if __name__ == "__main__":
         sys.exit("Run Python without optimization to enable installer checks")
     subprocess.run(["cargo", "build", "--locked", "--offline", "-q", "-p", "shilu"],
                    cwd=SCRIPTS.parent, check=True)
-    binary = SCRIPTS.parent / "target/debug" / ("shilu.exe" if os.name == "nt" else "shilu")
+    binary = Path(os.environ.get("CARGO_TARGET_DIR", SCRIPTS.parent / "target")) / "debug" / ("shilu.exe" if os.name == "nt" else "shilu")
     for args in TARGETS[-1:] if os.name == "nt" else TARGETS:
         with tempfile.TemporaryDirectory() as tmp:
             check(Path(tmp).resolve(), *args, binary)

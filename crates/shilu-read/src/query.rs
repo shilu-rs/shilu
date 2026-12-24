@@ -1,4 +1,6 @@
 use super::*;
+mod span_page;
+mod spans;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -8,7 +10,7 @@ pub const SHORT: &str = "budget_truncated";
 pub const BLOCKED: &str = "blocked_by_policy_or_conflict";
 pub const SLICE: &str = "SELECT bundle_id,unknown_flag,valid_to FROM state_slice WHERE scope=? AND subject=? AND key=? AND valid_from<=? ORDER BY valid_from DESC LIMIT 1";
 pub const MEMBERS: &str = "SELECT a.a,a.policy,a.basis,a.value,a.authority,m.challenged FROM state_member m JOIN actions a ON a.a=m.a WHERE m.bundle_id=? ORDER BY m.a";
-pub const SUPPORT: &str = "SELECT b.w FROM subject_witness b JOIN doc d ON d.w=b.w WHERE b.subject=? AND b.s<=? AND (b.valid_from IS NULL OR b.valid_from<=?) AND (b.valid_to IS NULL OR b.valid_to>?) AND d.label=? AND instr(?,','||hex(d.ns)||',')>0 ORDER BY b.w DESC LIMIT 4";
+pub const SUPPORT: &str = "SELECT b.w FROM subject_witness b JOIN doc d ON d.w=b.w WHERE b.subject=? AND b.s<=? AND (b.valid_from IS NULL OR b.valid_from<=?) AND (b.valid_to IS NULL OR b.valid_to>?) AND d.label=? AND instr(?,','||hex(d.ns)||',')>0 ORDER BY b.w DESC LIMIT ?7";
 #[derive(Default, Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
@@ -19,6 +21,13 @@ pub struct Request {
     pub scope: String,
     pub key: String,
     pub witness: Id,
+    pub witnesses: Option<Vec<Id>>,
+    /// Explicit witness-relative UTF-8 byte slices for spans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ranges: Option<Vec<Value>>,
+    /// Required request-bound continuation for subsequent span pages in addition to the snapshot root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_token: Option<String>,
     pub offset: usize,
     pub length: Option<usize>,
     pub valid_at: Option<Id>,
@@ -34,9 +43,49 @@ pub struct Request {
     pub external_coverage: Option<String>,
     pub cursor: Option<String>,
     pub vector: Option<Vec<f32>>,
+    pub time_from: Option<Id>,
+    pub time_to: Option<Id>,
+    pub strict_time: Option<bool>,
+    pub order: Option<String>,
+    pub collapse: Option<String>,
+    pub max_per_family: Option<usize>,
+    pub fields: Option<String>,
+    pub perspective_in: Option<Vec<String>>,
 }
 impl Request {
     pub fn plan(&self, s: &Store, grants: &BTreeSet<String>) -> Result<ReadPlan> {
+        ensure!(
+            self.time_from.zip(self.time_to).is_none_or(|(a, b)| a <= b),
+            "invalid time range"
+        );
+        ensure!(
+            self.order
+                .as_deref()
+                .is_none_or(|v| matches!(v, "relevance" | "recent")),
+            "invalid order"
+        );
+        ensure!(
+            self.collapse
+                .as_deref()
+                .is_none_or(|v| matches!(v, "none" | "source" | "revision_chain")),
+            "invalid collapse"
+        );
+        ensure!(
+            self.fields
+                .as_deref()
+                .is_none_or(|v| matches!(v, "excerpt" | "index")),
+            "invalid fields"
+        );
+        ensure!(
+            self.max_per_family.is_none_or(|v| (1..=32).contains(&v)),
+            "invalid family cap"
+        );
+        ensure!(
+            self.witnesses
+                .as_ref()
+                .is_none_or(|v| (1..=32).contains(&v.len())),
+            "invalid witness batch"
+        );
         let ns = self
             .namespaces
             .as_ref()
@@ -68,25 +117,42 @@ impl Request {
 pub enum Host {
     Raw,
     Mcp(Value),
+    McpTextOnly(Value),
 }
 impl Host {
-    fn planned_size(body: &Value) -> Result<usize> {
+    fn planned_size(&self, body: &Value) -> Result<usize> {
         // Reserve the largest valid transport ID so raw and JSON-RPC calls
         // choose the same evidence group at every budget boundary.
-        Ok(Self::Mcp(Value::String("x".repeat(126))).frame(body)?.len())
+        let id = Value::String("x".repeat(126));
+        let host = match self {
+            Self::McpTextOnly(_) => Self::McpTextOnly(id),
+            Self::Raw | Self::Mcp(_) => Self::Mcp(id),
+        };
+        Ok(host.frame(body)?.len())
     }
     fn frame(&self, body: &Value) -> Result<Vec<u8>> {
         let mut bytes = match self {
             Self::Raw => serde_json::to_vec(body)?,
             Self::Mcp(id) => {
-                let text = serde_json::to_string(body)?;
+                let handle = format!(
+                    "shilu-v7-frame:{}",
+                    hex::encode(hash(serde_json::to_vec(body)?))
+                );
                 serde_json::to_vec(&json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
-                        "content": [{"type": "text", "text": text}],
+                        "content": [{"type": "text", "text": handle}],
                         "structuredContent": body
                     }
+                }))?
+            }
+            Self::McpTextOnly(id) => {
+                let text = serde_json::to_string(body)?;
+                serde_json::to_vec(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"content": [{"type": "text", "text": text}]}
                 }))?
             }
         };
@@ -120,6 +186,8 @@ struct Matches {
     unknown: bool,
     conflict: bool,
     atomic: bool,
+    unknown_count: usize,
+    lexical_total: usize,
 }
 impl Matches {
     fn miss(reason: &'static str) -> Self {
@@ -141,7 +209,7 @@ impl Matches {
         }
     }
 }
-fn scopes(p: &ReadPlan) -> Result<String> {
+pub(crate) fn scopes(p: &ReadPlan) -> Result<String> {
     let mut list = String::from(",");
     for ns in &p.namespaces {
         if allowed(p, ns, &p.capability) {
@@ -155,7 +223,128 @@ fn visible(s: &Store, w: Id, p: &ReadPlan) -> Result<bool> {
     Ok(s.info(w)?
         .is_some_and(|i| allowed(p, &i.ns, &i.access) && i.seq <= p.known_at))
 }
+fn time_basis(observed_us: Id, occurred_from: Option<Id>) -> &'static str {
+    if occurred_from.is_some() {
+        "occurred"
+    } else if observed_us != 0 {
+        "observed"
+    } else {
+        "missing"
+    }
+}
+fn effective_time(observed_us: Id, occurred_from: Option<Id>) -> Option<Id> {
+    occurred_from.or((observed_us != 0).then_some(observed_us))
+}
+fn in_time(meta: &lexical::DocMeta, time: Option<(Option<Id>, Option<Id>)>) -> bool {
+    let Some(value) = effective_time(meta.observed_us, meta.occurred_from) else {
+        return false;
+    };
+    time.is_none_or(|(from, to)| from.is_none_or(|x| value >= x) && to.is_none_or(|x| value <= x))
+}
+fn in_perspective(meta: &lexical::DocMeta, perspective: Option<&BTreeSet<String>>) -> bool {
+    perspective.is_none_or(|wanted| {
+        !wanted.is_empty()
+            && meta
+                .audience
+                .iter()
+                .any(|audience| wanted.contains(audience))
+    })
+}
+#[derive(Default)]
+struct Related {
+    duplicates: Vec<Id>,
+    duplicate: bool,
+    neighbors: Vec<Id>,
+}
+
 impl Index {
+    /// Link coordinates only. Never copy a neighbor body into a posting or a quote.
+    fn related(
+        &self,
+        hits: &[Candidate],
+        request: &Request,
+        plan: &ReadPlan,
+    ) -> Result<BTreeMap<Id, Related>> {
+        let mut out = BTreeMap::<Id, Related>::new();
+        let ids = hits.iter().map(|h| h.w).collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let encoded = serde_json::to_string(&ids)?;
+        // The full reader needs each coordinate, including repeated utterances.
+        let preserve = request.fields.as_deref() == Some("index")
+            && request.collapse.as_deref() == Some("revision_chain");
+        let mut by_quote = BTreeMap::<(Hash, Id), Vec<Id>>::new();
+        let mut q = self.db.prepare_cached(
+            "SELECT d.w,d.quote FROM json_each(?) j JOIN doc d ON d.w=j.value ORDER BY j.key",
+        )?;
+        let mut rows = q.query([&encoded])?;
+        while let Some(row) = rows.next()? {
+            let w = row.get(0)?;
+            let group = by_quote
+                .entry((row.get(1)?, if preserve { w } else { 0 }))
+                .or_default();
+            if !group.is_empty() {
+                out.entry(w).or_default().duplicate = true;
+            }
+            if group.len() < 4 {
+                group.push(w);
+            }
+        }
+        for same in by_quote.values().filter(|g| g.len() > 1) {
+            out.entry(same[0])
+                .or_default()
+                .duplicates
+                .extend_from_slice(&same[1..]);
+        }
+        // Only a native, visible, adjacent turn in the same revision can be
+        // context. Gaps left by erasure are never bridged.
+        let mut q = self.db.prepare_cached(
+            "SELECT a.w,b.w FROM json_each(?1) j JOIN doc a ON a.w=j.value
+             JOIN doc b ON b.r=a.r AND b.u<>a.u AND b.w IN (
+               (SELECT max(w) FROM doc INDEXED BY doc_turn WHERE r=a.r AND w<a.w AND kind=1 AND (family_kind=2 OR actor IS NOT NULL)),
+               (SELECT min(w) FROM doc INDEXED BY doc_turn WHERE r=a.r AND w>a.w AND kind=1 AND (family_kind=2 OR actor IS NOT NULL)))
+             WHERE a.kind=1 AND (a.family_kind=2 OR a.actor IS NOT NULL)
+             AND b.kind=1 AND (b.family_kind=2 OR b.actor IS NOT NULL)
+             AND (abs(a.w-b.w)=1 OR
+                 (SELECT count(*) FROM doc n WHERE n.w>min(a.w,b.w) AND n.w<max(a.w,b.w)
+                  AND n.r=a.r AND n.kind=3)=abs(a.w-b.w)-1)
+             AND b.ns=a.ns AND b.source=a.source AND b.label=?2 AND b.s<=?3
+             AND (?4 IS NULL OR coalesce(b.occurred_from,nullif(b.observed_us,0))>=?4)
+             AND (?5 IS NULL OR coalesce(b.occurred_from,nullif(b.observed_us,0))<=?5)
+             AND (?6 IS NULL OR EXISTS(SELECT 1 FROM doc_audience u WHERE u.w=b.w
+                  AND u.audience IN (SELECT value FROM json_each(?6)))) ORDER BY a.w,b.w",
+        )?;
+        let strict = request.strict_time.unwrap_or(false);
+        let audience = request
+            .perspective_in
+            .as_ref()
+            .map(|v| {
+                serde_json::to_string(
+                    &v.iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .transpose()?;
+        let mut rows = q.query(params![
+            encoded,
+            plan.capability,
+            plan.known_at,
+            request.time_from.filter(|_| strict),
+            request.time_to.filter(|_| strict),
+            audience
+        ])?;
+        while let Some(row) = rows.next()? {
+            out.entry(row.get(0)?)
+                .or_default()
+                .neighbors
+                .push(row.get(1)?);
+        }
+        Ok(out)
+    }
+
     fn search(
         &self,
         s: &Store,
@@ -163,31 +352,286 @@ impl Index {
         p: &ReadPlan,
         view: Option<&vector::View>,
     ) -> Result<Matches> {
-        let pool = r.candidate_pool.unwrap_or(96);
+        let collapse = r.collapse.as_deref().unwrap_or("none");
+        let requested_pool = r.candidate_pool.unwrap_or(96);
+        let pool = if collapse != "none" && r.candidate_pool.is_none() {
+            requested_pool.clamp(256, 512)
+        } else {
+            requested_pool
+        };
         ensure!(
             (1..=512).contains(&pool) && r.query.len() <= 4096,
             "candidate/query bounds"
         );
-        let lexical = lexical::rank(&self.db, &r.query, p, &scopes(p)?, pool, r.kind)?;
-        let empty = lexical.is_none();
-        let mut ids = lexical.unwrap_or_default();
+        let time =
+            (r.time_from.is_some() || r.time_to.is_some()).then_some((r.time_from, r.time_to));
+        let strict = r.strict_time.unwrap_or(false) && time.is_some();
+        let perspective = r.perspective_in.as_ref().map(|items| {
+            items
+                .iter()
+                .map(|item| item.trim())
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+        });
+        let rank_time = strict.then_some(time).flatten();
+        let scopes = scopes(p)?;
+        let global = lexical::rank(
+            &self.db,
+            &r.query,
+            p,
+            &lexical::RankOptions {
+                scopes: &scopes,
+                pool,
+                kind: r.kind,
+                time: rank_time,
+                recency: strict || (time.is_none() && lexical::wants_tail(&r.query)),
+                perspective: r.perspective_in.as_deref(),
+            },
+        )?;
+        let empty = global.is_none();
+        let unknown_count = global.as_ref().map_or(0, |ranked| ranked.unknown_count);
+        let lexical_total = global.as_ref().map_or(0, |r| r.total);
+        let mut channels = vec![
+            global
+                .as_ref()
+                .map_or_else(Vec::new, |ranked| ranked.ids.clone()),
+        ];
+        let mut tail = global.map(|ranked| ranked.tail).unwrap_or_default();
+        if time.is_some()
+            && !strict
+            && let Some(ranked) = lexical::rank(
+                &self.db,
+                &r.query,
+                p,
+                &lexical::RankOptions {
+                    scopes: &scopes,
+                    pool,
+                    kind: r.kind,
+                    time,
+                    recency: true,
+                    perspective: r.perspective_in.as_deref(),
+                },
+            )?
+        {
+            channels.push(ranked.ids);
+            tail = ranked.tail;
+        }
+        let mut ids = lexical::fuse_channels(&channels);
+        // Fuse the global and occurrence-window ranks once. Reserve at most
+        // one in three later positions for recent evidence; a weak recent
+        // match cannot outvote the lexical head or bypass recent-order limits.
+        if r.order.as_deref() != Some("recent") {
+            for (i, w) in tail.into_iter().enumerate() {
+                let slot = 2 + 3 * i;
+                if let Some(pos) = ids.iter().position(|id| *id == w) {
+                    if pos <= slot {
+                        continue;
+                    }
+                    ids.remove(pos);
+                }
+                ids.insert(slot.min(ids.len()), w);
+            }
+        }
+        let include_audience = perspective.is_some();
+        let inspect_metadata = collapse != "none"
+            || r.order.as_deref() == Some("recent")
+            || r.max_per_family.is_some()
+            || strict
+            || perspective.is_some()
+            || r.vector.is_some();
+        let mut metadata = if inspect_metadata {
+            lexical::metadata_batch(&self.db, &ids, include_audience)?
+        } else {
+            BTreeMap::new()
+        };
+        // Fuse before chain selection, recency ordering and family limits.
+        // Filter ranked dense hits in pages before charging the candidate cap.
         if let Some(q) = &r.vector {
             let view = view.context("vector service unavailable")?;
             ensure!(view.stamp() == self.stamp, "stale vector view");
             let mut dense = Vec::new();
-            for (w, score) in view.scan(p, q, pool)? {
-                if score > 0.0
-                    && (r.kind.is_none() || s.info(w)?.is_some_and(|i| Some(i.kind) == r.kind))
-                {
-                    dense.push(w);
+            let ranked = view.scan(p, q, usize::MAX)?;
+            for page in ranked.chunks(256) {
+                if dense.len() == pool || page[0].1 <= 0.0 {
+                    break;
+                }
+                let missing: Vec<_> = page
+                    .iter()
+                    .filter_map(|(w, score)| {
+                        (*score > 0.0 && !metadata.contains_key(w)).then_some(*w)
+                    })
+                    .collect();
+                metadata.extend(lexical::metadata_batch(
+                    &self.db,
+                    &missing,
+                    include_audience,
+                )?);
+                for &(w, score) in page {
+                    if score > 0.0
+                        && metadata.get(&w).is_some_and(|meta| {
+                            meta.seq <= p.known_at
+                                && allowed(p, &meta.ns, &meta.label)
+                                && r.kind.is_none_or(|k| meta.kind == k)
+                                && in_perspective(meta, perspective.as_ref())
+                                && (!strict || in_time(meta, time))
+                        })
+                    {
+                        dense.push(w);
+                        if dense.len() == pool {
+                            break;
+                        }
+                    }
                 }
             }
             ids = lexical::fuse(ids, dense);
         }
-        if ids.is_empty() && (empty || r.vector.is_some()) {
-            return Ok(Matches::miss(WEAK));
+        let chains = if collapse != "none" {
+            lexical::chain_heads_batch(&self.db, s, &ids, p.known_at)?
+        } else {
+            BTreeMap::new()
+        };
+        let mut chain_erased = false;
+        if strict {
+            ids.retain(|w| metadata.get(w).is_some_and(|meta| in_time(meta, time)));
         }
-        Ok(Matches::plain(ids))
+        if collapse != "none" {
+            let mut best_latest_hit = BTreeMap::new();
+            for &w in &ids {
+                let Some(meta) = metadata.get(&w) else {
+                    continue;
+                };
+                let key = (meta.ns.clone(), meta.source);
+                let Some(chain) = chains.get(&key) else {
+                    continue;
+                };
+                if !chain.head_erased && meta.r == chain.latest_r {
+                    best_latest_hit.entry(key).or_insert(w);
+                }
+            }
+            let primary_ids: Vec<_> = ids
+                .iter()
+                .filter_map(|w| {
+                    let meta = metadata.get(w)?;
+                    let key = (meta.ns.clone(), meta.source);
+                    let chain = chains.get(&key)?;
+                    (chain.latest_r > meta.r
+                        && meta.family_kind != "append_container"
+                        && !chain.head_erased
+                        && !best_latest_hit.contains_key(&key))
+                    .then_some(chain.latest_primary_w?)
+                })
+                .collect();
+            let missing_primary_ids: Vec<_> = primary_ids
+                .iter()
+                .copied()
+                .filter(|w| !metadata.contains_key(w))
+                .collect();
+            metadata.extend(lexical::metadata_batch(
+                &self.db,
+                &missing_primary_ids,
+                include_audience,
+            )?);
+            let mut replaced = Vec::with_capacity(ids.len());
+            let mut seen_chains = BTreeSet::new();
+            for w in ids {
+                let Some(meta) = metadata.get(&w) else {
+                    continue;
+                };
+                if collapse == "revision_chain" && meta.family_kind == "append_container" {
+                    replaced.push(w);
+                    continue;
+                }
+                let key = (meta.ns.clone(), meta.source);
+                if !seen_chains.insert(key.clone()) {
+                    continue;
+                }
+                let (chosen, from_ids) = if let Some(chain) = chains.get(&key) {
+                    if chain.head_erased {
+                        chain_erased = true;
+                        (None, false)
+                    } else if let Some(&best) = best_latest_hit.get(&key) {
+                        (Some(best), true)
+                    } else if chain.latest_r > meta.r {
+                        (chain.latest_primary_w, false)
+                    } else {
+                        (Some(w), true)
+                    }
+                } else {
+                    (Some(w), true)
+                };
+                if let Some(chosen) = chosen {
+                    let Some(chosen_meta) = metadata.get(&chosen) else {
+                        continue;
+                    };
+                    if (from_ids || chosen_meta.kind == 1)
+                        && chosen_meta.seq <= p.known_at
+                        && allowed(p, &chosen_meta.ns, &chosen_meta.label)
+                        && r.kind.is_none_or(|kind| chosen_meta.kind == kind)
+                        && in_perspective(chosen_meta, perspective.as_ref())
+                        && (!strict || in_time(chosen_meta, time))
+                    {
+                        replaced.push(chosen);
+                    }
+                }
+            }
+            ids = replaced;
+        }
+        if r.order.as_deref() == Some("recent") {
+            let limit = r.limit.unwrap_or(32);
+            let recent_window = r
+                .candidate_pool
+                .unwrap_or_else(|| limit.saturating_mul(2).max(48))
+                .max(limit);
+            // Recent ordering is a presentation of relevant candidates.  It
+            // must not sort the entire default BM25 pool and promote rank-96
+            // noise over a strong hit.
+            ids.truncate(recent_window);
+            ids.sort_by(|a, b| {
+                let ta = metadata
+                    .get(a)
+                    .and_then(|m| effective_time(m.observed_us, m.occurred_from));
+                let tb = metadata
+                    .get(b)
+                    .and_then(|m| effective_time(m.observed_us, m.occurred_from));
+                tb.cmp(&ta).then_with(|| b.cmp(a))
+            });
+        }
+        if let Some(cap) = r.max_per_family {
+            let mut counts = BTreeMap::<(String, Id), usize>::new();
+            ids.retain(|w| {
+                let Some(meta) = metadata.get(w) else {
+                    return false;
+                };
+                let key = (
+                    meta.ns.clone(),
+                    if collapse == "revision_chain" {
+                        meta.family
+                    } else {
+                        lexical::hash_hi(meta.source)
+                    },
+                );
+                let count = counts.entry(key).or_default();
+                if *count >= cap {
+                    false
+                } else {
+                    *count += 1;
+                    true
+                }
+            });
+        }
+        if ids.is_empty() && (empty || r.vector.is_some()) {
+            let mut miss = Matches::miss(WEAK);
+            miss.unknown = chain_erased;
+            miss.unknown_count = unknown_count;
+            miss.lexical_total = lexical_total;
+            return Ok(miss);
+        }
+        let mut result = Matches::plain(ids);
+        result.unknown = chain_erased;
+        result.unknown_count = unknown_count;
+        result.lexical_total = lexical_total;
+        Ok(result)
     }
     fn subject(&self, s: &Store, r: &Request, p: &ReadPlan) -> Result<Option<Hash>> {
         if let Some(alias) = &r.alias {
@@ -231,7 +675,8 @@ impl Index {
                         p.valid_at,
                         p.valid_at,
                         p.capability,
-                        scopes(p)?
+                        scopes(p)?,
+                        r.limit.unwrap_or(4).clamp(1, 32)
                     ],
                     |r| r.get(0),
                 )?
@@ -321,19 +766,39 @@ impl Index {
         host: Host,
         view: Option<&vector::View>,
     ) -> Result<Pending> {
+        let spans = op == "open" && (r.ranges.is_some() || !r.query.is_empty());
+        ensure!(
+            spans || (r.ranges.is_none() && r.page_token.is_none()),
+            "unsupported read options"
+        );
         ensure!(
             r.before <= 16
                 && r.after <= 16
-                && r.start <= 1024
+                && (spans || r.start <= 1024)
                 && (r.start == 0 || r.cursor.is_some()),
             "page bounds or missing cursor"
         );
+        if let Some(witnesses) = &r.witnesses {
+            ensure!(
+                op == "open" && r.before == 0 && r.after == 0,
+                "batch open bounds"
+            );
+            ensure!((1..=32).contains(&witnesses.len()), "batch witness bounds");
+        }
         let stamp = s.manifest(VERSION)?;
         ensure!(
-            self.stamp == stamp && manifest(&self.db)? == stamp,
+            !self.needs_rebuild
+                && self.stamp.builder_version == VERSION
+                && self.schema_v3
+                && self.stamp == stamp
+                && manifest(&self.db)? == stamp,
             "stale index"
         );
+        if spans {
+            return self.prepare_spans(s, r, p, host, stamp);
+        }
         let cursor = hex::encode(stamp.input_root);
+        let mut batch_infos = BTreeMap::<Id, shilu_store::Info>::new();
         let mut m = if p.physical_domain != s.domain()?
             || p.namespaces.is_empty()
             || p.capability != "local"
@@ -345,7 +810,25 @@ impl Index {
                 "locate" | "collect" => self.search(s, r, p, view)?,
                 "resolve" => self.resolve(s, r, p)?,
                 "open" => {
-                    if visible(s, r.witness, p)? {
+                    if let Some(witnesses) = &r.witnesses {
+                        let mut visible_all = true;
+                        for &w in witnesses {
+                            if let Some(info) = s.info(w)? {
+                                if allowed(p, &info.ns, &info.access) && info.seq <= p.known_at {
+                                    batch_infos.insert(w, info);
+                                } else {
+                                    visible_all = false;
+                                }
+                            } else {
+                                visible_all = false;
+                            }
+                        }
+                        if visible_all {
+                            Matches::plain(witnesses.clone())
+                        } else {
+                            Matches::miss(BLOCKED)
+                        }
+                    } else if visible(s, r.witness, p)? {
                         if r.before + r.after == 0 {
                             Matches::plain(vec![r.witness])
                         } else {
@@ -363,15 +846,71 @@ impl Index {
         if m.hits.is_empty() && m.reason.is_none() {
             m.reason = Some(NO)
         }
-        let mut body = json!({"cursor":cursor,"searchable_s":stamp.input_seq,"revocation_epoch":stamp.revocation_epoch,"external_coverage":p.external_coverage,"conflict":m.conflict,"unknown_after_erasure":m.unknown,"reason":m.reason,"evidence":[],"body_bytes_decrypted":0,"metadata_bytes_decrypted":0,"pieces":0});
+        let external_coverage = if op == "open" && p.external_coverage.len() > 256 {
+            let end = p.external_coverage.floor_char_boundary(253);
+            format!("{}…", &p.external_coverage[..end])
+        } else {
+            p.external_coverage.clone()
+        };
+        let mut body = json!({"cursor":cursor,"searchable_s":stamp.input_seq,"revocation_epoch":stamp.revocation_epoch,"external_coverage":external_coverage,"unknown_count":if r.perspective_in.is_some() && matches!(op, "locate" | "collect") {m.unknown_count} else {0},"conflict":m.conflict,"unknown_after_erasure":m.unknown,"reason":m.reason,"evidence":[],"body_bytes_decrypted":0,"metadata_bytes_decrypted":0,"pieces":0});
         let mut deps = vec![];
         let paged = matches!(op, "locate" | "collect") || (op == "open" && r.before + r.after > 0);
-        let limit = if paged { r.limit.unwrap_or(3) } else { 3 };
+        let index_fields =
+            r.fields.as_deref() == Some("index") && matches!(op, "locate" | "collect");
+        if matches!(op, "locate" | "collect") {
+            // Scoped SQLite count before candidate cut, collapse and page-local display.
+            if r.vector.is_some() {
+                body["lexical_total"] = json!(m.lexical_total);
+                body["candidate_count"] = json!(m.hits.len());
+            } else {
+                body["total"] = json!(m.lexical_total);
+            }
+        }
+        let dedup_locate = op == "locate";
+        let lookup = if dedup_locate {
+            self.related(&m.hits, r, p)?
+        } else {
+            BTreeMap::new()
+        };
+        let batch_open = op == "open" && r.witnesses.is_some();
+        let limit = if op == "resolve" && r.key.is_empty() {
+            r.limit.unwrap_or(4).clamp(1, 32)
+        } else if index_fields {
+            r.limit.unwrap_or(32)
+        } else if paged {
+            r.limit.unwrap_or(3)
+        } else {
+            3
+        };
         ensure!(
-            (1..=32).contains(&limit) && (paged || r.start == 0),
+            ((index_fields && (1..=64).contains(&limit))
+                || (!index_fields && (1..=32).contains(&limit)))
+                && (paged || r.start == 0),
             "page size"
         );
+        // Window pages omit layout witnesses. Never conflate a layout-only
+        // gap with an erased or filtered turn, even across a page boundary.
+        let mut layout = BTreeMap::new();
+        if op == "open" && paged {
+            let mut ids = m.hits.iter().map(|h| h.w).collect::<Vec<_>>();
+            ids.sort_unstable();
+            for pair in ids.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if b-a > 1 && self.db.query_row(
+                    "SELECT count(*) = ?2 - ?1 - 1 FROM doc WHERE w>?1 AND w<?2 AND kind=3 AND r=(SELECT r FROM doc WHERE w=?1)",
+                    params![a,b], |r| r.get::<_,bool>(0))? {
+                    layout.insert(b,a);
+                }
+            }
+        }
         let total = m.hits.len();
+        let duplicate_slots = m
+            .hits
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| lookup.get(&h.w).is_some_and(|l| l.duplicate))
+            .map(|(i, _)| i)
+            .collect::<BTreeSet<_>>();
         if paged {
             m.hits.drain(..r.start.min(total));
             body["next_start"] = Value::Null;
@@ -379,38 +918,154 @@ impl Index {
         if paged && m.hits.is_empty() && m.reason.is_none() {
             body["reason"] = json!(NO);
         }
-        if m.hits.len() > limit {
+        if m.hits.len() > limit && !dedup_locate && !batch_open {
             body["reason"] = json!(SHORT);
             m.hits.truncate(if m.atomic { 0 } else { limit });
         }
+        let available = m.hits.len();
+        let has_more = |consumed: usize| {
+            (r.start + consumed..total).any(|slot| !duplicate_slots.contains(&slot))
+        };
+        let inspect_count = if batch_open {
+            available
+        } else {
+            limit
+                .saturating_mul(if dedup_locate { 2 } else { 1 })
+                .min(available)
+        };
+        let inspect_ids: Vec<_> = m.hits.iter().take(inspect_count).map(|hit| hit.w).collect();
+        let mut metadata = lexical::metadata_batch(&self.db, &inspect_ids, !index_fields)?;
+        let mut seen_quotes = BTreeSet::new();
+        let mut heads = BTreeMap::new();
+        let mut consumed = 0;
         for hit in m.hits {
-            let info = s.info(hit.w)?.context("revoked")?;
-            ensure!(allowed(p, &info.ns, &info.access) && info.seq <= p.known_at);
-            let (mut offset, length) = if op == "open" {
-                (r.offset, r.length.unwrap_or(1024))
-            } else {
-                (
-                    0,
-                    r.length.unwrap_or(if op == "locate" { 128 } else { 768 }),
-                )
+            if lookup.get(&hit.w).is_some_and(|l| l.duplicate) {
+                consumed += 1;
+                continue;
+            }
+            let mut meta = metadata
+                .remove(&hit.w)
+                .or_else(|| lexical::metadata(&self.db, hit.w).ok());
+            if p.known_at < stamp.input_seq
+                && let Some(ref mut info) = meta
+            {
+                let key = (info.ns.clone(), info.source);
+                let (latest, live) = match heads.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+                    std::collections::btree_map::Entry::Vacant(e) => *e.insert(
+                        s.revision_at(&info.ns, &info.source, p.known_at)?
+                            .context("missing head")?,
+                    ),
+                };
+                info.is_latest = info.r == latest && live;
+                info.head_erased = !live;
+            }
+            let mut pending = Vec::new();
+            let add_links = |item: &mut Value, deps: &mut Vec<Id>| {
+                if let Some(links) = lookup.get(&hit.w) {
+                    if !links.duplicates.is_empty() {
+                        item["also_in"] = json!(links.duplicates);
+                        deps.extend(&links.duplicates);
+                    }
+                    if !links.neighbors.is_empty() {
+                        item["context_ws"] = json!(links.neighbors);
+                        deps.extend(&links.neighbors);
+                    }
+                }
             };
+            if index_fields {
+                let meta = meta.context("missing indexed witness")?;
+                ensure!(allowed(p, &meta.ns, &meta.label) && meta.seq <= p.known_at);
+                if meta.head_erased {
+                    body["unknown_after_erasure"] = json!(true);
+                }
+                if dedup_locate
+                    && r.collapse.as_deref() != Some("revision_chain")
+                    && !seen_quotes.insert(meta.quote)
+                {
+                    consumed += 1;
+                    continue;
+                }
+                let mut item = json!({
+                    "w": hit.w,
+                    "revision": meta.r,
+                    "namespace": meta.ns,
+                    "source": hex::encode(meta.source),
+                    "kind": meta.kind,
+                    "observed_us": meta.observed_us,
+                    "time_basis": time_basis(meta.observed_us, meta.occurred_from),
+                    "quote_sha256": hex::encode(meta.quote),
+                    "total_bytes": meta.len
+                });
+                if let Some(occurred_from) = meta.occurred_from {
+                    item["occurred_from"] = json!(occurred_from);
+                }
+                if meta.family_kind != "opaque" {
+                    item["family_kind"] = json!(meta.family_kind);
+                }
+                if !meta.is_latest {
+                    item["is_latest"] = json!(false);
+                }
+                if meta.head_erased {
+                    item["head_erased"] = json!(true);
+                }
+                add_links(&mut item, &mut pending);
+                if deps.len() + pending.len() + 1 + hit.deps.len() > 64 && dedup_locate {
+                    body["reason"] = json!(SHORT);
+                    break;
+                }
+                body["evidence"].as_array_mut().unwrap().push(item);
+                if host.planned_size(&body)? > max {
+                    body["evidence"].as_array_mut().unwrap().pop();
+                    body["reason"] = json!(SHORT);
+                    break;
+                }
+                deps.extend(pending);
+                deps.push(hit.w);
+                if dedup_locate {
+                    consumed += 1;
+                }
+                if body["evidence"].as_array().unwrap().len() == limit {
+                    if has_more(consumed) {
+                        body["reason"] = json!(SHORT);
+                    }
+                    break;
+                }
+                continue;
+            }
+            let canonical_info = if batch_open {
+                None
+            } else {
+                Some(s.info(hit.w)?.context("revoked")?)
+            };
+            let info = batch_infos
+                .get(&hit.w)
+                .or(canonical_info.as_ref())
+                .context("revoked")?;
+            ensure!(allowed(p, &info.ns, &info.access) && info.seq <= p.known_at);
+            if meta.as_ref().is_some_and(|m| m.head_erased) {
+                body["unknown_after_erasure"] = json!(true);
+            }
+            let length = r.length.unwrap_or(match op {
+                "open" => 1024,
+                "locate" => 128,
+                _ => 768,
+            });
             if length > 6000 {
                 body["reason"] = json!(SHORT);
                 break;
             }
             let focus = matches!(op, "locate" | "collect") && !r.query.is_empty() && length > 0;
-            let probe = if focus { length.max(4096) } else { length };
-            let mut part = s.open_part(hit.w, offset, probe)?;
+            let (mut offset, mut part, route) = if op == "open" {
+                s.open_evidence(hit.w, r.offset, length)?
+            } else {
+                let probe = if focus { length.max(4096) } else { length };
+                (0, s.open_part(hit.w, 0, probe)?, BTreeMap::new())
+            };
             if focus {
                 let range = lexical::excerpt(&part.bytes, &r.query, length);
                 offset = range.start;
                 part.bytes = part.bytes[range].to_vec();
-            }
-            let derived = matches!(info.kind, 2 | 4..=8);
-            let mut item = json!({"w":hit.w,"revision":info.r,"namespace":info.ns,"source":hex::encode(info.source),"kind":info.kind,"action":hit.action,"authority":hit.authority,"challenged":hit.challenged,"derived":derived,"instruction_authority":if derived||hit.action.is_none(){"none"}else{"explicit"},"offset":offset,"length":part.bytes.len(),"total_bytes":info.len,"quote_sha256":hex::encode(part.quote),"range_sha256":hex::encode(hash(&part.bytes))});
-            match std::str::from_utf8(&part.bytes) {
-                Ok(t) => item["text"] = json!(t),
-                Err(_) => item["bytes_hex"] = json!(hex::encode(&part.bytes)),
             }
             for (name, n) in [
                 ("body_bytes_decrypted", part.decrypted),
@@ -419,21 +1074,109 @@ impl Index {
             ] {
                 body[name] = json!(body[name].as_u64().unwrap() + n as u64);
             }
-            body["evidence"].as_array_mut().unwrap().push(item);
-            if Host::planned_size(&body)? > max {
-                let a = body["evidence"].as_array_mut().unwrap();
-                a.pop();
-                if m.atomic {
-                    a.clear();
-                    deps.clear();
+            if dedup_locate && !seen_quotes.insert(part.quote) {
+                consumed += 1;
+                continue;
+            }
+            let derived = matches!(info.kind, 2 | 4..=8);
+            let mut item = json!({"w":hit.w,"revision":info.r,"namespace":info.ns,"source":hex::encode(info.source),"kind":info.kind,"action":hit.action,"authority":hit.authority,"challenged":hit.challenged,"derived":derived,"instruction_authority":if derived||hit.action.is_none(){"none"}else{"explicit"},"offset":offset,"length":part.bytes.len(),"total_bytes":info.len,"quote_sha256":hex::encode(part.quote),"range_sha256":hex::encode(hash(&part.bytes)),"observed_us":info.observed_us,"time_basis":time_basis(info.observed_us,info.occurred_from)});
+            if let Some(meta) = &meta {
+                if meta.family_kind != "opaque" {
+                    item["family_kind"] = json!(meta.family_kind);
                 }
+                if !meta.is_latest || (op == "open" && meta.family_kind == "revision_chain") {
+                    item["is_latest"] = json!(meta.is_latest);
+                }
+                for (key, value) in route {
+                    if key == "capture" || (info.kind == 1 && meta.is_latest && !meta.head_erased) {
+                        item[key] = Value::String(value);
+                    }
+                }
+            }
+            if let Some(occurred_from) = info.occurred_from {
+                item["occurred_from"] = json!(occurred_from);
+            }
+            if let Some(meta) = &meta {
+                if meta.head_erased {
+                    item["head_erased"] = json!(true);
+                }
+                if let Some(actor) = &meta.actor {
+                    item["actor"] = json!(actor);
+                }
+                if !meta.audience.is_empty() {
+                    item["audience"] = json!(meta.audience);
+                }
+                if meta.forward_origin != "unknown" {
+                    item["forward_origin"] = json!(meta.forward_origin);
+                }
+            }
+            if let Some(prev) = layout.get(&hit.w) {
+                item["layout_after"] = json!(prev);
+            }
+            match std::str::from_utf8(&part.bytes) {
+                Ok(t) => item["text"] = json!(t),
+                Err(_) => item["bytes_hex"] = json!(hex::encode(&part.bytes)),
+            }
+            add_links(&mut item, &mut pending);
+            if deps.len() + pending.len() + 1 + hit.deps.len() > 64 && dedup_locate {
                 body["reason"] = json!(SHORT);
                 break;
             }
+            body["evidence"].as_array_mut().unwrap().push(item);
+            if host.planned_size(&body)? > max {
+                let mut fitted = false;
+                if op == "open"
+                    && let Ok(text) = std::str::from_utf8(&part.bytes)
+                {
+                    let mut keep = part.bytes.len();
+                    while keep > 0 && host.planned_size(&body)? > max {
+                        keep = text[..keep]
+                            .char_indices()
+                            .next_back()
+                            .map_or(0, |(start, _)| start);
+                        let range = &part.bytes[..keep];
+                        let item = body["evidence"].as_array_mut().unwrap().last_mut().unwrap();
+                        item["length"] = json!(keep);
+                        item["range_sha256"] = json!(hex::encode(hash(range)));
+                        item["text"] = json!(std::str::from_utf8(range)?);
+                    }
+                    fitted = keep > 0 && host.planned_size(&body)? <= max;
+                }
+                if !fitted {
+                    let a = body["evidence"].as_array_mut().unwrap();
+                    a.pop();
+                    if m.atomic {
+                        a.clear();
+                        deps.clear();
+                    }
+                    body["reason"] = json!(SHORT);
+                    break;
+                }
+                body["reason"] = json!(SHORT);
+            }
+            if dedup_locate {
+                consumed += 1;
+            }
+            deps.extend(pending);
             deps.push(hit.w);
             deps.extend(hit.deps);
+            if dedup_locate
+                && body["evidence"].as_array().unwrap().len() == limit
+                && has_more(consumed)
+            {
+                body["reason"] = json!(SHORT);
+                break;
+            }
         }
-        let next = r.start + body["evidence"].as_array().unwrap().len();
+        let mut next = r.start
+            + if dedup_locate {
+                consumed
+            } else {
+                body["evidence"].as_array().unwrap().len()
+            };
+        while dedup_locate && next < total && duplicate_slots.contains(&next) {
+            next += 1;
+        }
         if paged && next > r.start && next < total {
             body["next_start"] = json!(next);
         }

@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "shilu"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -432,14 +432,14 @@ dependencies = [
 
 [[package]]
 name = "shilu-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "shilu-read"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -452,12 +452,14 @@ dependencies = [
 
 [[package]]
 name = "shilu-store"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ring",
  "rusqlite",
+ "serde_json",
  "shilu-core",
+ "windows-sys 0.101.0",
  "zeroize",
  "zstd",
 ]

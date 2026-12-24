@@ -40,9 +40,20 @@ pub(crate) fn targets(db: &Connection, selector: Hash, base: Id) -> Result<Vec<I
     Ok(out)
 }
 impl Store {
+    pub fn prepare_scoped(&self, selector: Hash, grants: &BTreeSet<String>) -> Result<Prepared> {
+        let prepared = self.prepare(selector)?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT namespace FROM unit JOIN revision USING(r) WHERE u=?")?;
+        for u in &prepared.0.targets {
+            let ns: String = stmt.query_row([u], |row| row.get(0))?;
+            ensure!(grants.contains(&ns), "namespace denied");
+        }
+        Ok(prepared)
+    }
     pub fn prepare(&self, selector: Hash) -> Result<Prepared> {
         // Never derive a destructive closure from unverified indexes or altered rows.
-        let verified = self.verify()?;
+        let verified = self.verify_canonical()?;
         let tx = self.db.unchecked_transaction()?;
         let h = head(&tx, &self.trust)?;
         ensure!(verified.root == h.root, "head changed since verification");
@@ -70,6 +81,7 @@ impl Store {
         expected: Hash,
         sink: &mut impl ErasureSink,
     ) -> Result<Revocation> {
+        let _guard = self.trust.writer_lock()?;
         ensure!(p.0.digest() == expected, "plan hash mismatch");
         let tx = self
             .db
@@ -80,6 +92,7 @@ impl Store {
             (h.s, h.root, h.epoch) == (plan.base, plan.root, plan.epoch),
             "stale plan"
         );
+        crate::memo::preflight(&tx)?;
         let mut intent = Wire::default();
         intent
             .bytes(&h.encode())
@@ -95,15 +108,24 @@ impl Store {
     /// Only a signed, previously CAS-checked plan can resume. SQLite rolls
     /// uncommitted deletion back. The signed external denial never rolls back.
     pub fn recover(path: &Path, root: &Path, sink: &mut impl ErasureSink) -> Result<bool> {
-        if !root.join("intent").try_exists()? {
+        if !root.join("intent").try_exists()? && !root.join("append").try_exists()? {
             return Ok(false);
         }
+        let trust = Trust::open(root, true)?;
+        let _guard = trust.writer_lock()?;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure(&db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let trust = Trust::open(root, true)?;
         verify::schema(&tx)?;
         let h = stored_head(&tx, &trust)?;
+        if root.join("append").try_exists()? {
+            ensure!(
+                !root.join("intent").try_exists()?,
+                "conflicting recovery records"
+            );
+            trust.recover_append(&h)?;
+            return Ok(true);
+        }
         let intent = std::fs::read(root.join("intent"))?;
         let mut d = Decoder(trust.check(&intent)?);
         let prior = d.bytes().context("head")?;
@@ -189,7 +211,7 @@ fn apply(
     if entries.len() < n + ENTRY {
         use std::io::Write;
         let mut gate = std::fs::OpenOptions::new()
-            .read(cfg!(windows)) // Windows cannot lock an append-only handle.
+            .read(cfg!(windows))
             .append(true)
             .open(trust.dir.join("journal"))?;
         gate.lock()?;
@@ -221,6 +243,7 @@ fn apply(
         ensure!(tx.execute("DELETE FROM piece WHERE u=?", [u])? > 0);
     }
     sink.stage(Stage::KeysDestroyed)?;
+    crate::memo::purge(&tx, &plan.targets)?;
     let proof = sink.purge(&plan)?;
     sink.stage(Stage::ProjectionsPurged)?;
     sink.stage(Stage::BackupsSanitized)?;
@@ -262,4 +285,53 @@ fn apply(
         journal_hash: j,
         plan_hash: expected,
     })
+}
+
+#[cfg(test)]
+mod append_recovery {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn signed_multi_batch_recovers_partial_waterline_without_accepting_divergence() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("shilu-append-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let (db, trust) = (root.join("canonical.db"), root.join("trust"));
+        let mut store = Store::init(&db, &trust, [0; 32])?;
+        let cp = trust.join("checkpoint");
+        let waterline = trust.join("waterline");
+        let before = fs::read(&cp)?;
+        let rows = ["a", "b", "c"].map(|k| {
+            (
+                hash(k),
+                SourceRevision::text("file", k.as_bytes(), "1", "content"),
+            )
+        });
+        store.commit_keyed_revisions(&rows)?;
+        let expected = store.verify()?;
+        let signed = fs::read(&cp)?;
+        let all = fs::read(&waterline)?;
+        let pins = all[32..96].as_chunks::<32>().0;
+        let h = stored_head(&store.db, &store.trust)?;
+        fs::write(&cp, before)?;
+        store.trust.stage_append(&h, &signed, pins)?;
+        drop(store);
+        fs::write(trust.join("next"), &signed[..5])?;
+        let mut partial = all[..73].to_vec();
+        partial[72] ^= 1;
+        fs::write(&waterline, &partial)?;
+        assert!(Store::recover(&db, &trust, &mut Empty).is_err());
+        fs::write(&waterline, &all[..73])?;
+        assert!(Store::open(&db, &trust, false).is_err());
+        assert!(Store::recover(&db, &trust, &mut Empty)?);
+        assert!(!Store::recover(&db, &trust, &mut Empty)?);
+        let verified = Store::open(&db, &trust, false)?.verify()?;
+        assert_eq!(
+            (verified.root, verified.content_root),
+            (expected.root, expected.content_root)
+        );
+        assert_eq!(fs::read(&waterline)?, all);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

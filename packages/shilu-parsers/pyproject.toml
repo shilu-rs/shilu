@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shilu-parsers"
+version = "0.3.0"
+description = "Deterministic PDF and PowerPoint parsers with pluggable OCR and visual page slots"
+requires-python = ">=3.10"
+license = "AGPL-3.0-only"
+license-files = ["../../LICENSE"]
+authors = [{name = "Shilu contributors"}]
+dependencies = []
+
+[project.optional-dependencies]
+pdf = ["pypdf>=5", "pymupdf>=1.24"]
+datasets = ["duckdb>=1.4,<2"]
+test = ["pytest>=8"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

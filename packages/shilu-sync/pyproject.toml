@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shilu-sync"
+version = "0.3.0"
+description = "Single-primary encrypted Shilu synchronization"
+requires-python = ">=3.12"
+license = "AGPL-3.0-only"
+dependencies = ["PyNaCl>=1.5", "aiohttp>=3.12"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "cryptography>=43"]
+
+[project.scripts]
+shilu-sync = "shilu_sync.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

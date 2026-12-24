@@ -1,15 +1,94 @@
 //! Typed, read-only delta streams. All offsets in the public range API are
 //! witness-relative, even when the owning unit has discontiguous spans.
 use super::*;
-use std::{fs::File, io::Write};
+use serde_json::Value;
+use std::{collections::BTreeSet, fs::File, io::Write};
+
+#[derive(Clone, Debug, Default)]
+pub struct EvidenceCoordinates {
+    pub family_kind: String,
+    pub source_order: Option<i64>,
+    pub native_key: Option<String>,
+    pub actor: Option<String>,
+    pub audience: Vec<String>,
+    pub forward_origin: Option<String>,
+}
+
+fn coordinates(private: &[u8]) -> EvidenceCoordinates {
+    let Ok(Value::Object(value)) = serde_json::from_slice(private) else {
+        return EvidenceCoordinates {
+            family_kind: "opaque".into(),
+            ..Default::default()
+        };
+    };
+    let family_kind = match value.get("family_kind").and_then(Value::as_str) {
+        Some("append_container") | Some("revision_chain") | Some("structured_primary") => {
+            value["family_kind"].as_str().unwrap().into()
+        }
+        _ => "opaque".into(),
+    };
+    let actor = ["actor", "speaker"]
+        .into_iter()
+        .find_map(|key| value.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut audience = value
+        .get("audience")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if audience.is_empty()
+        && let Some(reference) = value.get("audience_ref").and_then(Value::as_str)
+    {
+        let reference = reference.trim();
+        if !reference.is_empty() && reference != "unknown" {
+            audience.push(reference.into());
+        }
+    }
+    EvidenceCoordinates {
+        family_kind,
+        source_order: value.get("source_order").and_then(Value::as_i64),
+        native_key: value
+            .get("native_key")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        actor,
+        audience,
+        forward_origin: value
+            .get("forward_origin")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    }
+}
 
 pub struct Document<'a> {
     pub w: Id,
     pub u: Id,
+    pub r: Id,
     pub seq: Id,
     pub ns: &'a str,
     pub access: &'a str,
     pub kind: Id,
+    pub source: Hash,
+    pub parent_r: Option<Id>,
+    pub family: Hash,
+    pub observed_us: Id,
+    pub occurred_from: Option<Id>,
+    pub occurred_to: Option<Id>,
+    pub family_kind: String,
+    pub source_order: Option<i64>,
+    pub native_key: Option<String>,
+    pub actor: Option<String>,
+    pub audience: Vec<String>,
+    pub forward_origin: Option<String>,
     pub bytes: &'a [u8],
 }
 pub struct Bound {
@@ -31,6 +110,28 @@ pub struct Info {
     pub start: usize,
     pub len: usize,
     pub source: Hash,
+    pub parent_r: Option<Id>,
+    pub family: Hash,
+    pub observed_us: Id,
+    pub occurred_from: Option<Id>,
+    pub occurred_to: Option<Id>,
+    pub family_kind: String,
+    pub source_order: Option<i64>,
+    pub native_key: Option<String>,
+    pub actor: Option<String>,
+    pub audience: Vec<String>,
+    pub forward_origin: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RevisionInfo {
+    pub r: Id,
+    pub ns: String,
+    pub source: Hash,
+    pub parent_r: Option<Id>,
+    pub family_kind: String,
+    pub erased: bool,
+    pub has_live_primary: bool,
 }
 pub struct Part {
     pub bytes: Vec<u8>,
@@ -81,7 +182,153 @@ impl Store {
         Ok(())
     }
     pub fn subject(&self, raw: &str) -> Result<Hash> {
-        Trust::open(&self.trust.dir, true)?.tag("subject", "", raw.as_bytes())
+        Trust::open_blind(&self.trust.dir)?.tag("subject", "", raw.as_bytes())
+    }
+
+    pub fn latest_revision(&self, namespace: &str, raw_source: &[u8]) -> Result<Option<Id>> {
+        let source = self.trust.tag("source", namespace, raw_source)?;
+        Ok(self
+            .db
+            .query_row(
+                "SELECT r FROM revision
+                   WHERE namespace=? AND source=?
+                     AND EXISTS(
+                         SELECT 1 FROM unit u INDEXED BY units_s
+                         JOIN unit_key k ON k.u=u.u
+                         WHERE u.s=revision.s AND u.r=revision.r AND k.status=0
+                     )
+                   ORDER BY r DESC LIMIT 1",
+                params![namespace, source],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn revision_parent(
+        &self,
+        namespace: &str,
+        raw_source: &[u8],
+        version: &str,
+    ) -> Result<Option<Option<Id>>> {
+        let source = self.trust.tag("source", namespace, raw_source)?;
+        Ok(self
+            .db
+            .query_row(
+                "SELECT parent_r FROM revision WHERE namespace=? AND source=? AND version=?",
+                params![namespace, source, version],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn next_revision(&self) -> Result<Id> {
+        next(&self.db, "revision", "r")
+    }
+
+    pub fn has_idempotency_key(&self, key: Hash) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM batch WHERE idem=? AND op=1)",
+                [key],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
+    /// Return the actual head at a historical cut, including a fully erased
+    /// revision. Selecting the last *surviving* document would resurrect its predecessor.
+    pub fn revision_at(
+        &self,
+        namespace: &str,
+        source: &Hash,
+        cut: Id,
+    ) -> Result<Option<(Id, bool)>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT r, CASE WHEN NOT EXISTS(
+                    SELECT 1 FROM unit u INDEXED BY units_s JOIN unit_key k ON k.u=u.u
+                    WHERE u.s=revision.s AND u.r=revision.r AND k.status=1
+                    AND EXISTS(SELECT 1 FROM revocation)
+                ) THEN 1
+                ELSE EXISTS(SELECT 1 FROM witness w INDEXED BY witnesses_s
+                JOIN unit_key k ON k.u=w.u WHERE w.s=revision.s AND w.r=revision.r
+                AND w.kind=1 AND k.status=0) END
+             FROM revision WHERE namespace=? AND source=? AND s<=? ORDER BY r DESC LIMIT 1",
+            )?
+            .query_row(params![namespace, source, cut], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?)
+    }
+
+    pub fn erased_revisions(&self) -> Result<Vec<RevisionInfo>> {
+        let mut st = self.db.prepare(
+            "SELECT DISTINCT r.r,r.namespace,r.source,r.parent_r,
+                1 AS erased,
+                EXISTS(
+                    SELECT 1 FROM witness w INDEXED BY witnesses_s
+                    JOIN unit_key k2 ON k2.u=w.u
+                    WHERE w.s=r.s AND w.r=r.r AND w.kind=1 AND k2.status=0
+                ) AS has_live_primary
+             FROM unit_key k
+             JOIN unit u ON u.u=k.u
+             JOIN revision r ON r.r=u.r
+             WHERE k.status=1
+             ORDER BY r.r",
+        )?;
+        let mut rows = st.query([])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            result.push(RevisionInfo {
+                r: row.get(0)?,
+                ns: row.get(1)?,
+                source: row.get(2)?,
+                parent_r: row.get(3)?,
+                family_kind: "opaque".into(),
+                erased: row.get(4)?,
+                has_live_primary: row.get(5)?,
+            });
+        }
+        Ok(result)
+    }
+    pub fn erased_revisions_for(
+        &self,
+        chains: &BTreeSet<(String, Hash)>,
+    ) -> Result<Vec<RevisionInfo>> {
+        let mut st = self.db.prepare(
+            "SELECT r,namespace,source,parent_r,
+                1 AS erased,
+                EXISTS(
+                    SELECT 1 FROM witness w INDEXED BY witnesses_s
+                    JOIN unit_key k ON k.u=w.u
+                    WHERE w.s=revision.s AND w.r=revision.r AND w.kind=1 AND k.status=0
+                ) AS has_live_primary
+             FROM revision
+             WHERE namespace=? AND source=?
+               AND EXISTS(
+                   SELECT 1 FROM unit u INDEXED BY units_s
+                   JOIN unit_key k ON k.u=u.u
+                   WHERE u.s=revision.s AND u.r=revision.r AND k.status=1
+               )
+             ORDER BY r",
+        )?;
+        let mut result = Vec::new();
+        for (ns, source) in chains {
+            let mut rows = st.query(params![ns, source])?;
+            while let Some(row) = rows.next()? {
+                result.push(RevisionInfo {
+                    r: row.get(0)?,
+                    ns: row.get(1)?,
+                    source: row.get(2)?,
+                    parent_r: row.get(3)?,
+                    family_kind: "opaque".into(),
+                    erased: row.get(4)?,
+                    has_live_primary: row.get(5)?,
+                });
+            }
+        }
+        Ok(result)
     }
     pub fn documents(
         &self,
@@ -100,20 +347,22 @@ impl Store {
     ) -> Result<()> {
         let id = identity(&self.db, &self.trust)?.id;
         let mut dec = zstd::bulk::Decompressor::new()?;
-        let mut st=self.db.prepare("SELECT w.w,w.u,w.s,r.namespace,r.access_label,w.kind,w.start_byte,w.end_byte FROM witness w INDEXED BY witnesses_s JOIN revision r ON r.r=w.r JOIN unit_key k ON k.u=w.u WHERE w.s>? AND w.s<=? AND k.status=0 ORDER BY w.s,w.w")?;
+        let mut st=self.db.prepare("SELECT w.w,w.u,w.s,w.r,r.namespace,r.access_label,r.source,r.parent_r,u.family,w.kind,w.observed_us,w.occurred_from,w.occurred_to,w.start_byte,w.end_byte FROM witness w INDEXED BY witnesses_s JOIN revision r ON r.r=w.r JOIN unit u ON u.u=w.u JOIN unit_key k ON k.u=w.u WHERE w.s>? AND w.s<=? AND k.status=0 ORDER BY w.s,w.w")?;
         let mut rows = st.query([last, top])?;
         let mut cached = None;
         while let Some(row) = rows.next()? {
-            if !filter(row.get(5)?) {
+            if !filter(row.get(9)?) {
                 continue;
             }
             let u = row.get(1)?;
-            if cached.as_ref().is_none_or(|(prev, _)| *prev != u) {
-                cached = Some((u, payload::decrypt(&self.db, &id, u, &mut dec)?));
+            if cached.as_ref().is_none_or(|(prev, _, _)| *prev != u) {
+                let opened = payload::decrypt(&self.db, &id, u, &mut dec)?;
+                let coords = coordinates(&opened.private);
+                cached = Some((u, opened, coords));
             }
-            let x = &cached.as_ref().unwrap().1;
-            let a: usize = row.get(6)?;
-            let b: usize = row.get(7)?;
+            let (_, x, coords) = cached.as_ref().unwrap();
+            let a: usize = row.get(13)?;
+            let b: usize = row.get(14)?;
             let mut off = 0;
             for range in &x.ranges {
                 if range.contains(&a) {
@@ -125,10 +374,23 @@ impl Store {
             f(Document {
                 w: row.get(0)?,
                 u,
+                r: row.get(3)?,
                 seq: row.get(2)?,
-                ns: row.get_ref(3)?.as_str()?,
-                access: row.get_ref(4)?.as_str()?,
-                kind: row.get(5)?,
+                ns: row.get_ref(4)?.as_str()?,
+                access: row.get_ref(5)?.as_str()?,
+                kind: row.get(9)?,
+                source: row.get(6)?,
+                parent_r: row.get(7)?,
+                family: row.get(8)?,
+                observed_us: row.get(10)?,
+                occurred_from: row.get(11)?,
+                occurred_to: row.get(12)?,
+                family_kind: coords.family_kind.clone(),
+                source_order: coords.source_order,
+                native_key: coords.native_key.clone(),
+                actor: coords.actor.clone(),
+                audience: coords.audience.clone(),
+                forward_origin: coords.forward_origin.clone(),
                 bytes: &x.bytes[off..off + b - a],
             })?;
         }
@@ -218,7 +480,33 @@ impl Store {
         Ok(result)
     }
     pub fn info(&self, w: Id) -> Result<Option<Info>> {
-        Ok(self.db.prepare_cached("SELECT w.u,w.r,r.namespace,r.access_label,w.s,w.kind,w.start_byte,w.end_byte-w.start_byte,r.source FROM witness w JOIN revision r ON r.r=w.r JOIN unit_key k ON k.u=w.u WHERE w.w=? AND k.status=0")?.query_row([w],|r|Ok(Info{u:r.get(0)?,r:r.get(1)?,ns:r.get(2)?,access:r.get(3)?,seq:r.get(4)?,kind:r.get(5)?,start:r.get(6)?,len:r.get(7)?,source:r.get(8)?})).optional()?)
+        Ok(self.db
+            .prepare_cached("SELECT w.u,w.r,r.namespace,r.access_label,w.s,w.kind,w.start_byte,w.end_byte-w.start_byte,r.source,r.parent_r,u.family,w.observed_us,w.occurred_from,w.occurred_to FROM witness w JOIN revision r ON r.r=w.r JOIN unit u ON u.u=w.u JOIN unit_key k ON k.u=w.u WHERE w.w=? AND k.status=0")?
+            .query_row([w], |row| {
+                Ok(Info {
+                    u: row.get(0)?,
+                    r: row.get(1)?,
+                    ns: row.get(2)?,
+                    access: row.get(3)?,
+                    seq: row.get(4)?,
+                    kind: row.get(5)?,
+                    start: row.get(6)?,
+                    len: row.get(7)?,
+                    source: row.get(8)?,
+                    parent_r: row.get(9)?,
+                    family: row.get(10)?,
+                    observed_us: row.get(11)?,
+                    occurred_from: row.get(12)?,
+                    occurred_to: row.get(13)?,
+                    family_kind: "opaque".into(),
+                    source_order: None,
+                    native_key: None,
+                    actor: None,
+                    audience: vec![],
+                    forward_origin: None,
+                })
+            })
+            .optional()?)
     }
     /// Neighboring primary turns only. Namespace, label and sequence are
     /// revision-wide. The read layer also verifies each result before release.
@@ -247,6 +535,15 @@ impl Store {
         next(&self.db, "authority_action", "a")
     }
     pub fn open_part(&self, w: Id, offset: usize, len: usize) -> Result<Part> {
+        self.read_part(w, offset, len, None)
+    }
+    pub(super) fn read_part(
+        &self,
+        w: Id,
+        offset: usize,
+        len: usize,
+        route: Option<&mut payload::Route>,
+    ) -> Result<Part> {
         let info = self.info(w)?.context("unavailable witness")?;
         ensure!(offset < info.len && len > 0 && len <= 6000, "range");
         payload::part(
@@ -256,6 +553,7 @@ impl Store {
             w,
             offset,
             len.min(info.len - offset),
+            route,
         )
     }
     /// Lock the stable journal inode, not a replaceable checkpoint. Never open
@@ -267,7 +565,7 @@ impl Store {
         frame: &[u8],
         out: &mut impl Write,
     ) -> Result<()> {
-        ensure!(frame.len() <= 6000 && deps.len() <= 32, "frame bounds");
+        ensure!(frame.len() <= 6000 && deps.len() <= 64, "frame bounds");
         let gate = File::open(self.trust.dir.join("journal"))?;
         gate.lock_shared()?;
         ensure!(

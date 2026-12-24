@@ -1,10 +1,10 @@
-# CLI and MCP reference · v0.2.1
+# CLI and MCP reference · v0.3.0
 
 Shilu provides **Evidence-First AI Memory** across Codex, Claude Code, Cursor,
 WorkBuddy, Claude Desktop, and Windsurf. Use the [installed connector](../README.md#connect-other-mcp-hosts)
 for each host, and verify an existing setup with `connect.py --host HOST --status`.
-The v0.2 canonical store owns evidence and decisions. Planned v0.3+ disposable
-projections can help retrieve them without changing authority.
+The schema 7 store owns evidence and decisions. Disposable search and memo
+projections help retrieve them without changing authority.
 
 Use the same database and independently retained trust directory on every
 invocation. Place global flags before the subcommand.
@@ -36,6 +36,8 @@ memory verify
 
 | Command | Behavior |
 | --- | --- |
+| `doctor` | Check binding, integrity, waterline, projections and optional memo data without repairing the store. |
+| `memo` / `view` | [Seal, authenticate and read disposable derived notes](memo.md). |
 | `init` | Create a fresh store and trust root. Existing stores are refused. |
 | `clip TEXT [--source ID] [--namespace NS]` | Commit text. Defaults to namespace `clip` and a content digest as source. |
 | `import FILE [--source ID] [--namespace NS]` | Read UTF-8. Defaults to namespace `file` and the canonical path as source. |
@@ -54,8 +56,7 @@ memory verify
 | `serve --stdio [--allow-write]` | Serve MCP over standard input and output. Write authority is opt-in. |
 
 The global `--allow` grant defaults to `file,clip`. It limits reads, vector
-access and supporting evidence for actions. Importing into a new namespace
-does not grant subsequent read access. For example, use
+access and supporting evidence for actions. Grant each import namespace explicitly on both ingestion and read commands. For example, use
 `shilu --db "$work/canonical.db" --trust "$work/trust" --allow notes locate Orchid`
 to search only `notes`. Treat local CLI access as privileged.
 
@@ -81,8 +82,8 @@ memory resolve --json '{"subject":"Orchid","scope":"team","key":"launch","known_
   `subject_tag` may select a subject. Ambiguous aliases fail closed. Without
   a key, resolve returns bound evidence. With a key, use the original scope.
 - Read `evidence[].w` for the witness ID. `offset`, `length` and `total_bytes`
-  are in bytes relative to the witness. A slice splitting UTF-8 returns
-  `bytes_hex` in place of `text`. `range_sha256` covers the returned bytes,
+  are in bytes relative to the witness. Check the returned offset and length after UTF-8 alignment. Binary ranges
+  may return `bytes_hex` in place of `text`. `range_sha256` covers the returned bytes,
   `quote_sha256` the full witness. For primary text, `before` and `after`
   request up to 16 neighboring turns per side in one revision, with offset 0.
 - The 6000-byte frame budget includes transport overhead. Search and window
@@ -93,6 +94,10 @@ memory resolve --json '{"subject":"Orchid","scope":"team","key":"launch","known_
 - Inspect `reason` for `no_evidence`, `weak_relevance`, `budget_truncated`
   or `blocked_by_policy_or_conflict`. Conflict groups stay together. Check
   `conflict` and `unknown_after_erasure` before using an answer.
+
+### Verified ranges
+
+Use `memory open --json '{"ranges":[{"w":1,"offset":0,"length":6}]}'` for explicit witness-relative UTF-8 byte ranges. A request accepts 1–32 ranges. For query-centered windows, use `query` with `witness` or `witnesses`. Keep the query and grants fixed across pages and send the returned `cursor`, `next_start` as `start`, and `next_page_token` as `page_token`. Verify each part of a split quotation against its parent.
 
 ## Recording and retiring a decision
 
@@ -106,15 +111,13 @@ exactly one of the following inputs.
   defaults to the content digest. Use distinct source IDs for independent
   erasure boundaries. The clip and action commit in one transaction. An
   identical live clip is reused. A repeated call still appends a new action.
-  For long clips the action points to the first witness (up to 4096 bytes).
-  Keep the decision in that span or import first and select a specific witness.
+  Text decisions accept up to 4096 UTF-8 bytes. Import longer documents first and select the relevant witness.
 
 `op` defaults to `ASSERT`. For `RETIRE`, `CHALLENGE` or `REINSTATE`, pass
 the original assertion's **action** ID as `target` and match its scope,
-subject and key. Omitted `valid_at` uses current UTC microseconds since the
-Unix epoch. Explicit `0` means the epoch. Optional `valid_to` is exclusive.
-The receipt includes `witness`, `action`, `committed_s` and `searchable_s`.
-Text receipts also include the `logical` tag for erasure. Index sync follows
+subject and key. Set `valid_at` explicitly for reproducible times. Omission defaults to the current time for text and 0 for existing witnesses. Explicit `0` means the Unix epoch. Optional `valid_to` is exclusive.
+The receipt includes `action`, `committed_s` and `searchable_s`.
+Text receipts also include `witness` and the `logical` tag for erasure. Index sync follows
 commit. Check state before retrying an interrupted write.
 
 In a separate fresh test store, run the following after `memory init`.
@@ -162,7 +165,7 @@ separate record with encrypted format and role metadata. A source ID
 includes a digest of the absolute path, block position and role. Repeating
 unchanged input at the same path reuses receipts. Moving files changes
 identity. The default namespace is `file`. For a custom `--namespace`,
-grant read access explicitly with `--allow`.
+grant import and read access explicitly with `--allow`.
 
 ## Offline JSONL ingestion
 
@@ -254,4 +257,4 @@ memory verify
 
 Confirmation is irreversible. If interrupted, `memory index --recover` may
 complete the authorized erasure. Run `memory verify` afterward. See
-[erasure boundaries](ARCHITECTURE.md#rebuilding-and-forgetting).
+[erasure boundaries](M1_FORMAT.md).

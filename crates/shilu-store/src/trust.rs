@@ -19,7 +19,7 @@ pub(crate) fn random() -> Result<Hash> {
         .map_err(|_| anyhow!("entropy unavailable"))?;
     Ok(b)
 }
-fn private_options() -> OpenOptions {
+pub(crate) fn private_options() -> OpenOptions {
     #[cfg(unix)]
     {
         let mut options = OpenOptions::new();
@@ -39,6 +39,7 @@ pub(crate) struct Trust {
     pub dir: PathBuf,
     pub public: Hash,
     pub blind: Option<hmac::Key>,
+    pub can_sign: bool,
 }
 fn fixed(p: PathBuf) -> Result<Hash> {
     fs::read(p)?
@@ -74,6 +75,22 @@ impl Trust {
             dir: dir.into(),
             public,
             blind,
+            can_sign: writer,
+        })
+    }
+    /// Open the blind HMAC key without granting access to the signing seed.
+    /// Read-only callers use this for deterministic subject coordinates.
+    pub fn open_blind(dir: &Path) -> Result<Self> {
+        let public = fixed(dir.join("public"))?;
+        let blind = Some(hmac::Key::new(
+            hmac::HMAC_SHA256,
+            &*Zeroizing::new(fixed(dir.join("blind"))?),
+        ));
+        Ok(Self {
+            dir: dir.into(),
+            public,
+            blind,
+            can_sign: false,
         })
     }
     pub fn tag(&self, domain: &str, ns: &str, value: &[u8]) -> Result<Hash> {
@@ -89,7 +106,7 @@ impl Trust {
         )
     }
     pub fn sign(&self, msg: &[u8]) -> Result<Vec<u8>> {
-        ensure!(self.blind.is_some(), "signing requires a writer");
+        ensure!(self.can_sign, "signing requires a writer");
         let key = Ed25519KeyPair::from_seed_and_public_key(
             &*Zeroizing::new(fixed(self.dir.join("seed"))?),
             &self.public,
@@ -252,5 +269,86 @@ impl Trust {
         }
         self.durable("checkpoint", &signed)?;
         self.check_head(h)
+    }
+}
+
+// A signed transition is durable before COMMIT. A restart may finish this
+// exact transition, never infer a new checkpoint from an untrusted database.
+impl Trust {
+    pub fn writer_lock(&self) -> Result<File> {
+        // Stable inode shared by all writers, including direct library users.
+        let gate = File::open(self.dir.join("public"))?;
+        gate.lock()?;
+        Ok(gate)
+    }
+    pub fn stage_append(&self, head: &Head, signed: &[u8], prior: &[Hash]) -> Result<()> {
+        let base = fs::read(self.dir.join("checkpoint"))?;
+        let mut transition = Wire::default();
+        transition
+            .bytes(b"append/v07")
+            .bytes(&base)
+            .bytes(signed)
+            .bytes(prior.as_flattened())
+            .bytes(&hash(head.encode()));
+        self.durable("append", &self.sign(&transition.0)?)
+    }
+
+    pub fn finish_append(&self) -> Result<()> {
+        fs::remove_file(self.dir.join("append"))?;
+        #[cfg(unix)]
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
+    }
+
+    pub fn recover_append(&self, h: &Head) -> Result<()> {
+        let pending = fs::read(self.dir.join("append"))?;
+        let mut d = Decoder(self.check(&pending)?);
+        ensure!(
+            d.bytes() == Some(b"append/v07".as_slice()),
+            "invalid transition"
+        );
+        let base = d.bytes().context("base")?;
+        let target = d.bytes().context("target")?;
+        let prior = d.bytes().context("intermediate pins")?;
+        let last = d.bytes().context("last pin")?;
+        ensure!(d.0.is_empty() && prior.len().is_multiple_of(32));
+        let checkpoint = fs::read(self.dir.join("checkpoint"))?;
+        ensure!(
+            checkpoint == base || checkpoint == target,
+            "unexpected checkpoint"
+        );
+        let old = self.check(base)?;
+        if old == h.encode() {
+            self.check_head(h)?;
+            return self.finish_append();
+        }
+        ensure!(
+            self.check(target)? == h.encode() && last == hash(h.encode()),
+            "wrong append head"
+        );
+        let start = usize::try_from(h.s)?
+            .checked_mul(32)
+            .and_then(|n| n.checked_sub(prior.len()))
+            .context("invalid append range")?;
+        let path = self.dir.join("waterline");
+        let stored = fs::read(&path)?;
+        let delta = [prior, last].concat();
+        ensure!(
+            start >= 32
+                && stored.get(start - 32..start) == Some(hash(old).as_slice())
+                && stored
+                    .get(start..)
+                    .is_some_and(|tail| delta.starts_with(tail)),
+            "append discontinuity"
+        );
+        let mut pins = OpenOptions::new().append(true).open(path)?;
+        pins.write_all(&delta[stored.len() - start..])?;
+        pins.sync_all()?;
+        self.durable("checkpoint", target)?;
+        self.check_head(h)?;
+        if self.dir.join("next").try_exists()? {
+            fs::remove_file(self.dir.join("next"))?;
+        }
+        self.finish_append()
     }
 }

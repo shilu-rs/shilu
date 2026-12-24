@@ -7,7 +7,7 @@
 - [ ] `cargo fmt --check`
 - [ ] `cargo clippy --locked --all-targets -- -D warnings`
 - [ ] `cargo test --locked --workspace`
-- [ ] `python3 scripts/arch_ratchet.py`
+- [ ] `python3 scripts/v7_arch_ratchet.py`
 - [ ] `python3 scripts/smoke.py target/debug/shilu`
 - [ ] `python3 scripts/litmus_benchmark.py target/debug/shilu`
 

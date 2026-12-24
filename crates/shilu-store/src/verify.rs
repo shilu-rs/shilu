@@ -1,18 +1,23 @@
 use super::*;
 use std::collections::BTreeMap;
-pub(crate) fn schema(db: &Connection) -> Result<()> {
+fn shape(db: &Connection) -> Result<Vec<String>> {
+    Ok(db
+        .prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn matches_schema(db: &Connection, sql: &str) -> Result<bool> {
     let reference = Connection::open_in_memory()?;
-    reference.execute_batch(SCHEMA)?;
-    fn shape(db: &Connection) -> Result<Vec<String>> {
-        Ok(db
-            .prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
-    }
+    reference.execute_batch(sql)?;
+    Ok(shape(db)? == shape(&reference)?)
+}
+
+pub(crate) fn schema(db: &Connection) -> Result<()> {
     ensure!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 7
             && db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == 1397247031
-            && shape(db)? == shape(&reference)?,
+            && matches_schema(db, SCHEMA)?,
         "v7 schema mismatch"
     );
     Ok(())
@@ -33,6 +38,17 @@ pub struct Verified {
 impl Store {
     /// Read-only full inspection under one consistent snapshot.
     pub fn verify(&self) -> Result<Verified> {
+        let gate = std::fs::File::open(self.trust.dir.join("journal"))?;
+        gate.lock_shared()?;
+        self.verify_snapshot(true)
+    }
+
+    /// Erasure must still be able to purge damaged or restored caches.
+    pub(crate) fn verify_canonical(&self) -> Result<Verified> {
+        self.verify_snapshot(false)
+    }
+
+    fn verify_snapshot(&self, caches: bool) -> Result<Verified> {
         let tx = self.db.unchecked_transaction()?;
         schema(&tx)?;
         ensure!(
@@ -192,6 +208,9 @@ impl Store {
         }
         ensure!(next.is_none() && erased.is_empty());
         report.content_root = content.root();
+        if caches {
+            memo::verify_caches(self, &h)?;
+        }
         Ok(report)
     }
 }

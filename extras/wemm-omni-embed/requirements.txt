@@ -1,8 +1,0 @@
-# Install matching torch, torchvision and torchaudio builds first.
-transformers==5.11.0
-qwen-vl-utils==0.0.14
-soundfile==0.13.1
-av==13.1.0
-torchcodec==0.10.0
-accelerate>=1.1.0
-Pillow>=10

@@ -213,6 +213,7 @@ pub fn pending(
     store: &Store,
     plan: &ReadPlan,
     profile: Option<Hash>,
+    limit: Option<usize>,
     out: &mut impl Write,
 ) -> Result<()> {
     let top = store.manifest(VERSION)?;
@@ -228,21 +229,36 @@ pub fn pending(
     let mut m = Disk::checked(&path, store, plan, profile, &top)?;
     let ranges = m.ranges(&path)?;
     let denied = denied(&path)?;
-    let mut st =
-        db.prepare("SELECT w FROM doc WHERE w>? AND w<? AND label=? AND ns=? ORDER BY w")?;
-    let mut low = 0;
-    for (a, b) in ranges.into_iter().chain([(Id::MAX, Id::MAX)]) {
-        for ns in &plan.namespaces {
-            let mut ws = st.query(params![low, a, plan.capability, ns])?;
-            while let Some(row) = ws.next()? {
-                let w = row.get(0)?;
-                if let Some(i) = visible(store, plan, &denied, w)? {
-                    let frame = serde_json::json!({"witness_id":w,"kind":i.kind,"start_byte":i.start,"end_byte":i.start+i.len,"offset":0,"length":i.len,"revocation_epoch":top.revocation_epoch});
-                    store.final_disclosure(&top, &[w], format!("{frame}\n").as_bytes(), out)?;
-                }
+    if limit == Some(0) {
+        return Ok(());
+    }
+    let scope = crate::query::scopes(plan)?;
+    let first_gap_low = ranges
+        .first()
+        .filter(|&&(a, _)| a == 1)
+        .map_or(0, |&(_, b)| b);
+    let mut st = db.prepare(
+        "SELECT w FROM doc WHERE w>? AND label=? AND instr(?,','||hex(ns)||',')>0 ORDER BY w",
+    )?;
+    let mut rows = st.query(params![first_gap_low, plan.capability, scope])?;
+    let mut idx = 0;
+    let mut emitted = 0;
+    while let Some(row) = rows.next()? {
+        let w = row.get(0)?;
+        while idx < ranges.len() && ranges[idx].1 < w {
+            idx += 1;
+        }
+        if idx < ranges.len() && ranges[idx].0 <= w {
+            continue;
+        }
+        if let Some(i) = visible(store, plan, &denied, w)? {
+            let frame = serde_json::json!({"witness_id":w,"kind":i.kind,"start_byte":i.start,"end_byte":i.start+i.len,"offset":0,"length":i.len,"revocation_epoch":top.revocation_epoch});
+            store.final_disclosure(&top, &[w], format!("{frame}\n").as_bytes(), out)?;
+            emitted += 1;
+            if limit.is_some_and(|n| emitted >= n) {
+                break;
             }
         }
-        low = b;
     }
     Ok(())
 }

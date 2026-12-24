@@ -210,8 +210,32 @@ pub(crate) fn decrypt(
     decode(&meta, raw, db, u, r)
 }
 
+pub(super) type Route = std::collections::BTreeMap<&'static str, String>;
+
+// Treat values as opaque identifiers. Never normalize a path or infer provenance.
+fn event_route(private: &[u8]) -> Route {
+    let mut route = Route::new();
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(private) else {
+        return route;
+    };
+    for (name, len) in [("cwd_root", 20), ("session_tag", 64), ("topic_tag", 64)] {
+        if let Some(tag) = fields.get(name).and_then(serde_json::Value::as_str)
+            && tag.len() == len
+            && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            route.insert(name, tag.to_owned());
+        }
+    }
+    if let Some(scope @ ("work" | "personal")) =
+        fields.get("scope").and_then(serde_json::Value::as_str)
+    {
+        route.insert("scope", scope.to_owned());
+    }
+    route
+}
+
 /// Negative pieces contain layout, quote commitments and then private data.
-/// Read only the layout prefix and the addressed commitment, skipping private tails.
+/// Only native evidence opens need the authenticated private tail.
 pub(super) fn part(
     db: &Connection,
     store: Hash,
@@ -219,6 +243,7 @@ pub(super) fn part(
     w: Id,
     offset: usize,
     len: usize,
+    route: Option<&mut Route>,
 ) -> Result<Part> {
     let u = info.u;
     let (kind,key,check,first,first_w)=db.prepare_cached("SELECT kind,key_bytes,key_check,(SELECT min(pos) FROM piece WHERE u=?),(SELECT min(w) FROM witness WHERE u=?) FROM unit JOIN unit_key USING(u) WHERE u=? AND status=0")?.query_row([u,u,u],|r|Ok((r.get::<_,Id>(0)?,Zeroizing::new(r.get::<_,Hash>(1)?),r.get::<_,Hash>(2)?,r.get::<_,Id>(3)?,r.get::<_,Id>(4)?)))?;
@@ -246,8 +271,9 @@ pub(super) fn part(
         .checked_mul(16)
         .and_then(|n| n.checked_add(24))
         .context("overflow")?;
+    let route = route.filter(|_| kind == 1 && info.kind == 1);
     let mut next = first + 1;
-    while meta.len() < prefix {
+    while meta.len() < prefix || (route.is_some() && next < 0) {
         ensure!(next < 0);
         meta.extend(read(next)?);
         next += 1;
@@ -265,7 +291,20 @@ pub(super) fn part(
         base += b - a;
     }
     let index = w - first_w;
-    ensure!(index >= 0 && index < d.i().context("count")?);
+    let quotes = d.i().context("count")?;
+    ensure!(index >= 0 && index < quotes);
+    if let Some(out) = route {
+        let size = usize::try_from(quotes)?
+            .checked_mul(32)
+            .context("quote size")?;
+        d.take(size).context("quote commitments")?;
+        let private = d.bytes().context("private frame")?;
+        ensure!(d.0.is_empty(), "trailing metadata");
+        *out = event_route(private);
+        if quotes > 1 {
+            out.insert("capture", format!("{first_w}:{quotes}"));
+        }
+    }
     let addr = prefix + index as usize * 32;
     let mut metadata = meta.len();
     let mut quote = [0; 32];
@@ -311,4 +350,72 @@ pub(super) fn part(
         ensure!(hash(&res.bytes) == quote, "quote mismatch")
     }
     Ok(res)
+}
+
+pub(super) fn quote(db: &Connection, store: Hash, w: Id) -> Result<Hash> {
+    let (u, start, len) = db.query_row(
+        "SELECT w.u,w.start_byte,w.end_byte-w.start_byte FROM witness w JOIN unit_key k ON k.u=w.u WHERE w.w=? AND k.status=0",
+        [w],
+        |r| Ok((r.get(0)?, r.get::<_, usize>(1)?, r.get::<_, usize>(2)?)),
+    )?;
+    let info = Info {
+        u,
+        r: 0,
+        ns: String::new(),
+        access: String::new(),
+        seq: 0,
+        kind: 0,
+        start,
+        len,
+        source: [0; 32],
+        parent_r: None,
+        family: [0; 32],
+        observed_us: 0,
+        occurred_from: None,
+        occurred_to: None,
+        family_kind: String::new(),
+        source_order: None,
+        native_key: None,
+        actor: None,
+        audience: vec![],
+        forward_origin: None,
+    };
+    Ok(part(db, store, &info, w, 0, len, None)?.quote)
+}
+
+impl Store {
+    /// Open a bounded evidence range and align partial UTF-8 code points when possible.
+    /// Read routing data once, even if the requested range needs realignment.
+    pub fn open_evidence(&self, w: Id, offset: usize, len: usize) -> Result<(usize, Part, Route)> {
+        let mut route = Route::new();
+        let part = self.read_part(w, offset, len, Some(&mut route))?;
+        if std::str::from_utf8(&part.bytes).is_ok() {
+            return Ok((offset, part, route));
+        }
+        let raw_start = offset.saturating_sub(3);
+        let requested_end = offset - raw_start + part.bytes.len();
+        let inspect = self.open_part(w, raw_start, (requested_end + 3).min(6000))?;
+        let mut start = offset - raw_start;
+        while start > 0 && (inspect.bytes[start] & 0xc0) == 0x80 {
+            start -= 1;
+        }
+        let candidate = &inspect.bytes[start..];
+        let text = match std::str::from_utf8(candidate) {
+            Ok(text) => text,
+            Err(e) if e.error_len().is_none() => {
+                std::str::from_utf8(&candidate[..e.valid_up_to()])?
+            }
+            Err(_) => return Ok((offset, part, route)),
+        };
+        let Some(first) = text.chars().next() else {
+            return Ok((offset, part, route));
+        };
+        let len = text
+            .floor_char_boundary(requested_end - start)
+            .max(first.len_utf8());
+        let offset = raw_start + start;
+        let mut snapped = self.open_part(w, offset, len)?;
+        snapped.metadata = part.metadata;
+        Ok((offset, snapped, route))
+    }
 }

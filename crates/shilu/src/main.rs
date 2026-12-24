@@ -2,13 +2,16 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use shilu_read::*;
-use shilu_store::Store;
+use shilu_store::{AuthorityExpectation, Store};
 use std::{
     collections::BTreeSet,
     fs,
     io::{self, BufRead},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
+mod doctor;
+mod memo;
 mod pipe;
 type Names = BTreeSet<String>;
 #[derive(Parser)]
@@ -81,6 +84,23 @@ impl Read {
 #[derive(Subcommand)]
 enum Command {
     Init,
+    /// Check an offline store and existing projections read-only. Emit a JSON health report.
+    Doctor(doctor::Options),
+    /// Verified derived evidence, never a source of instructions.
+    Memo {
+        #[command(subcommand)]
+        action: memo::Action,
+    },
+    /// Stream a scoped, authenticated memory view without plaintext files.
+    View {
+        #[arg(long, default_value = "")]
+        query: String,
+        /// Read the private search string from stdin as JSON.
+        #[arg(long, conflicts_with = "query")]
+        query_stdin: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
     Import {
         #[arg(required_unless_present_any = ["dir","jsonl"], conflicts_with_all = ["dir","jsonl"])]
         file: Option<PathBuf>,
@@ -130,6 +150,9 @@ enum Command {
         /// List visible missing Witness coordinates as JSONL.
         #[arg(long, conflicts_with_all=["rebuild","recover"])]
         pending_vectors: bool,
+        /// Limit the number of pending Witness coordinates.
+        #[arg(long, conflicts_with_all=["rebuild","recover","vectors"])]
+        limit: Option<usize>,
         /// Encoder identity. Defaults to the current profile or "default".
         #[arg(long)]
         vector_profile: Option<String>,
@@ -139,6 +162,9 @@ enum Command {
         stdio: bool,
         #[arg(long)]
         allow_write: bool,
+        /// Emit MCP tool results in the legacy text-only content field.
+        #[arg(long)]
+        mcp_text_only: bool,
     },
 }
 fn files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -177,7 +203,22 @@ fn clip_revision(
     Ok((rev, idem, tag))
 }
 fn ingest(store: &mut Store, ns: &str, source: String, text: String) -> Result<(Id, Hash)> {
-    let (rev, idem, tag) = clip_revision(store, ns, &source, &text)?;
+    let version = hex::encode(hash(&text));
+    let mut rev = SourceRevision::text(ns, source.as_bytes(), &version, &text);
+    let observed_us: Id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_micros()
+        .try_into()?;
+    for unit in &mut rev.units {
+        for witness in &mut unit.witnesses {
+            witness.observed = observed_us;
+        }
+    }
+    let tag = store.tag("logical_record", ns, source.as_bytes())?;
+    let idem = Wire::default()
+        .bytes(&tag)
+        .bytes(version.as_bytes())
+        .digest();
     let receipt = store.commit_revision(&rev, idem)?;
     Ok((receipt.committed_s, tag))
 }
@@ -224,16 +265,14 @@ struct App {
     index: Index,
     grants: Names,
     vectors: Option<vector::Vector>,
+    mcp_text_only: bool,
 }
 impl App {
     fn sync(&mut self, rebuild: bool) -> Result<()> {
-        let mut media = media::Media::register(self.index.path(), "ocr", media::Ocr)?;
         if rebuild {
             self.index.rebuild(&self.store)?;
-            media.rebuild(&self.store)?;
         } else {
             self.index.sync(&self.store)?;
-            media.sync(&self.store)?;
         }
         Ok(())
     }
@@ -250,7 +289,7 @@ impl App {
     }
     fn read(&mut self, op: &str, r: Request, host: Host) -> Result<()> {
         let p = r.plan(&self.store, &self.grants)?;
-        if self.store.manifest(self.index.manifest().builder_version)? != *self.index.manifest() {
+        if self.store.manifest(shilu_read::VERSION)? != *self.index.manifest() {
             self.sync(false)?;
         }
         let view = if r.vector.is_some() {
@@ -266,7 +305,7 @@ impl App {
             .prepare(&self.store, op, &r, &p, host, view.as_ref())?;
         pending.emit(&self.store, &mut io::stdout().lock())
     }
-    fn remember(&mut self, a: &Value) -> Result<Value> {
+    fn remember_text(&mut self, a: &Value) -> Result<Value> {
         let text = |k: &str| {
             a[k].as_str()
                 .filter(|s| !s.is_empty())
@@ -298,7 +337,7 @@ impl App {
         let subject = self.store.subject(text("subject")?)?;
         let key = text("key")?;
         let actor = self.store.tag("actor", "", b"owner")?;
-        let (s, root) = self.store.current()?;
+        let (_, root) = self.store.current()?;
         let id = self.store.next_action()?;
         let build = |w, known| AuthorityAction {
             id,
@@ -316,21 +355,12 @@ impl App {
             from,
             to,
         };
-        let (c, w, logical) = if let Some(w) = integer("witness")? {
-            ensure!(a.get("text").is_none(), "choose witness or text");
-            let info = self.store.info(w)?.context("unavailable")?;
-            ensure!(
-                self.grants.contains(&info.ns) && info.access == "local" && info.kind == 1,
-                "policy"
-            );
-            (
-                self.store.append_authority(&build(w, s + 1), root)?,
-                w,
-                None,
-            )
-        } else {
+        let (c, w, logical) = {
             let quote = text("text")?;
-            ensure!(!quote.trim().is_empty(), "empty text");
+            ensure!(
+                !quote.trim().is_empty() && quote.len() <= 4096,
+                "expected one text witness"
+            );
             let ns = optional("namespace")?.unwrap_or("clip");
             ensure!(self.grants.contains(ns), "policy");
             let default_source = hex::encode(hash(quote));
@@ -345,6 +375,123 @@ impl App {
             receipt["logical"] = json!(tag);
         }
         Ok(receipt)
+    }
+    fn remember(&mut self, a: &Value) -> Result<Value> {
+        if a.get("text").is_some() {
+            ensure!(
+                ["witness", "expected_head_w", "expected_sha256"]
+                    .iter()
+                    .all(|k| a.get(k).is_none()),
+                "choose text or a witness with preconditions"
+            );
+            return self.remember_text(a);
+        }
+        let text = |k: &str| {
+            a[k].as_str()
+                .filter(|s| !s.is_empty())
+                .context("required string")
+        };
+        let w = a["witness"].as_i64().context("witness")?;
+        let info = self.store.info(w)?.context("unavailable")?;
+        ensure!(
+            self.grants.contains(&info.ns) && info.access == "local" && info.kind == 1,
+            "policy"
+        );
+        let op_name = a["op"].as_str().unwrap_or("ASSERT");
+        let op = match op_name {
+            "ASSERT" => Op::Assert,
+            "RETIRE" => Op::Retire,
+            "CHALLENGE" => Op::Challenge,
+            "REINSTATE" => Op::Reinstate,
+            "SUPERSEDE" => Op::Assert,
+            _ => bail!("op"),
+        };
+        let expected_head_w = a["expected_head_w"].as_i64();
+        let expected_sha256 = a["expected_sha256"]
+            .as_str()
+            .map(|s| {
+                let bytes = hex::decode(s).context("expected_sha256")?;
+                ensure!(
+                    bytes.len() == 32,
+                    "expected_sha256 must be 64 hex characters"
+                );
+                Ok::<Hash, anyhow::Error>(bytes.try_into().expect("checked length"))
+            })
+            .transpose()?;
+        let expectation = AuthorityExpectation {
+            head_w: expected_head_w,
+            sha256: expected_sha256,
+        };
+        let (s, root) = self.store.current()?;
+        let first_id = self.store.next_action()?;
+        let valid_at = a["valid_at"].as_i64().unwrap_or(0);
+        let target = a["target"].as_i64();
+        ensure!(
+            op_name != "SUPERSEDE"
+                || target.is_some()
+                || expected_head_w.is_some()
+                || expected_sha256.is_some(),
+            "SUPERSEDE requires target, expected_head_w, or expected_sha256"
+        );
+        let action = AuthorityAction {
+            id: first_id,
+            known: s + 1,
+            scope: text("scope")?.into(),
+            subject: self.store.subject(text("subject")?)?,
+            key: text("key")?.into(),
+            op,
+            actor: self.store.tag("actor", "", b"owner")?,
+            authority: 1,
+            policy: w,
+            basis: w,
+            value: Some(w),
+            target: None,
+            from: valid_at,
+            to: a["valid_to"].as_i64(),
+        };
+        let (actions, result_action, retired_action) = if op_name == "SUPERSEDE" {
+            let retire = AuthorityAction {
+                id: first_id,
+                known: s + 1,
+                scope: action.scope.clone(),
+                subject: action.subject,
+                key: action.key.clone(),
+                op: Op::Retire,
+                actor: action.actor,
+                authority: action.authority,
+                policy: action.policy,
+                basis: action.basis,
+                value: None,
+                target,
+                from: action.from,
+                to: None,
+            };
+            let assert = AuthorityAction {
+                id: first_id + 1,
+                ..action
+            };
+            let retire_id = retire.id;
+            (vec![retire, assert.clone()], assert.id, Some(retire_id))
+        } else {
+            let action = AuthorityAction {
+                value: (op == Op::Assert).then_some(w),
+                target,
+                ..action
+            };
+            (vec![action.clone()], action.id, None)
+        };
+        let c = self.store.append_authority_batch_at(
+            &actions,
+            root,
+            expectation,
+            a["valid_at"].as_i64(),
+        )?;
+        self.sync(false)?;
+        let mut result = json!({"committed_s":c.committed_s,"searchable_s":self.index.manifest().input_seq,"action":result_action});
+        if let Some(retired_action) = retired_action {
+            result["retired_action"] = json!(retired_action);
+        }
+        Ok(result)
     }
     fn rpc(&mut self, input: Value, write: bool) -> Result<()> {
         let id = &input["id"];
@@ -361,26 +508,31 @@ impl App {
                     if n == "remember" && !write {
                         continue;
                     }
-                    let mut schema = json!({"type":"object","properties":{"query":{"type":"string"},"subject":{"type":"string"},"scope":{"type":"string"},"key":{"type":"string"},"witness":{"type":"integer"},"namespaces":{"type":"array","items":{"type":"string"}},"valid_at":{"type":"integer"},"known_at":{"type":"integer"},"external_coverage":{"type":"string"},"budget":{"type":"integer","maximum":6000},"candidate_pool":{"type":"integer","minimum":1,"maximum":512},"limit":{"type":"integer","minimum":1,"maximum":32},"start":{"type":"integer"},"before":{"type":"integer","maximum":16},"after":{"type":"integer","maximum":16},"kind":{"type":"integer"},"offset":{"type":"integer"},"length":{"type":"integer"},"cursor":{"type":"string"}}});
+                    let mut schema = json!({"type":"object","properties":{"query":{"type":"string"},"subject":{"type":"string"},"scope":{"type":"string"},"key":{"type":"string"},"witness":{"type":"integer"},"witnesses":{"type":"array","items":{"type":"integer"},"minItems":1,"maxItems":32},"namespaces":{"type":"array","items":{"type":"string"}},"valid_at":{"type":"integer"},"known_at":{"type":"integer"},"external_coverage":{"type":"string"},"budget":{"type":"integer","maximum":6000},"candidate_pool":{"type":"integer","minimum":1,"maximum":512},"limit":{"type":"integer","minimum":1,"maximum":64},"start":{"type":"integer"},"before":{"type":"integer","maximum":16},"after":{"type":"integer","maximum":16},"kind":{"type":"integer"},"offset":{"type":"integer"},"length":{"type":"integer"},"cursor":{"type":"string"},"time_from":{"type":"integer"},"time_to":{"type":"integer"},"strict_time":{"type":"boolean"},"order":{"enum":["relevance","recent"]},"collapse":{"enum":["none","source","revision_chain"]},"max_per_family":{"type":"integer","minimum":1,"maximum":32},"fields":{"enum":["excerpt","index"]},"perspective_in":{"type":"array","items":{"type":"string"}}}});
+                    if n == "open" {
+                        let props = schema["properties"].as_object_mut().unwrap();
+                        for key in [
+                            "subject",
+                            "scope",
+                            "key",
+                            "candidate_pool",
+                            "order",
+                            "max_per_family",
+                            "fields",
+                        ] {
+                            props.remove(key);
+                        }
+                        props.insert("page_token".into(), json!({"type":"string"}));
+                        props.insert("ranges".into(), json!({"type":"array","minItems":1,"maxItems":32,
+                            "items":{"type":"object","properties":{"w":{"type":"integer","minimum":1},
+                            "offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":6000}},
+                            "required":["w","offset","length"],"additionalProperties":false}}));
+                    }
                     if n == "remember" {
-                        schema = json!({
-                            "type":"object",
-                            "properties":{
-                                "scope":{"type":"string","minLength":1},
-                                "subject":{"type":"string","minLength":1},
-                                "key":{"type":"string","minLength":1},
-                                "witness":{"type":"integer"},
-                                "text":{"type":"string","minLength":1},
-                                "source":{"type":"string","minLength":1},
-                                "namespace":{"type":"string","default":"clip"},
-                                "op":{"type":"string","enum":["ASSERT","RETIRE","CHALLENGE","REINSTATE"]},
-                                "target":{"type":"integer"},
-                                "valid_at":{"type":"integer"},
-                                "valid_to":{"type":"integer"}
-                            },
-                            "required":["scope","subject","key"],
-                            "oneOf":[{"required":["text"]},{"required":["witness"]}]
-                        });
+                        schema = json!({"type":"object","properties":{"scope":{"type":"string"},"subject":{"type":"string"},"key":{"type":"string"},"witness":{"type":"integer"},"op":{"enum":["ASSERT","RETIRE","CHALLENGE","REINSTATE","SUPERSEDE"]},"target":{"type":"integer"},"valid_at":{"type":"integer"},"valid_to":{"type":"integer"},"expected_head_w":{"type":"integer"},"expected_sha256":{"type":"string","pattern":"^[0-9A-Fa-f]{64}$"}},"required":["scope","subject","key"],"oneOf":[{"required":["text"]},{"required":["witness"]}]});
+                        for k in ["text", "source", "namespace"] {
+                            schema["properties"][k] = json!({"type":"string"});
+                        }
                     }
                     tools.push(json!({"name":n,"inputSchema":schema}))
                 }
@@ -391,13 +543,28 @@ impl App {
                 if op == "remember" {
                     ensure!(write, "disabled");
                     let receipt = self.remember(&args["arguments"])?;
-                    let text = serde_json::to_string(&receipt)?;
-                    json!({"content":[{"type":"text","text":text}],"structuredContent":receipt})
+                    let text = if self.mcp_text_only {
+                        serde_json::to_string(&receipt)?
+                    } else {
+                        format!(
+                            "shilu-v7-frame:{}",
+                            hex::encode(hash(serde_json::to_vec(&receipt)?))
+                        )
+                    };
+                    let mut result = json!({"content":[{"type":"text","text":text}]});
+                    if !self.mcp_text_only {
+                        result["structuredContent"] = receipt;
+                    }
+                    result
                 } else {
                     return self.read(
                         op,
                         serde_json::from_value(args["arguments"].clone())?,
-                        Host::Mcp(id.clone()),
+                        if self.mcp_text_only {
+                            Host::McpTextOnly(id.clone())
+                        } else {
+                            Host::Mcp(id.clone())
+                        },
                     );
                 }
             }
@@ -408,7 +575,7 @@ impl App {
             &format!("{}\n", json!({"jsonrpc":"2.0","id":id,"result":result})),
         )
     }
-    fn serve(&mut self, write: bool) -> Result<()> {
+    fn serve(&mut self, write: bool, gate: fs::File) -> Result<()> {
         let mut reader = io::stdin().lock();
         loop {
             let mut buf = vec![];
@@ -431,25 +598,68 @@ impl App {
             if !valid {
                 id = Value::Null;
             }
-            if !valid || input["jsonrpc"] != "2.0" || self.rpc(input, write).is_err() {
-                emit(
-                    &self.store,
-                    &format!(
-                        "{}\n",
-                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"invalid or unavailable"}})
-                    ),
-                )?;
+            let request = || -> Result<()> {
+                ensure!(valid && input["jsonrpc"] == "2.0", "invalid request");
+                // Release between messages. Reopening also follows atomic index replacement.
+                if write && input["params"]["name"] == "remember" {
+                    gate.lock()?;
+                } else {
+                    gate.lock_shared()?;
+                }
+                self.index = Index::open(self.index.path())?;
+                self.vectors = None;
+                self.rpc(input, write)
+            };
+            let result = request();
+            gate.unlock()?;
+            if result.is_err() {
+                // No evidence on this path. Availability of the head cannot be a
+                // prerequisite for reporting that it is currently unavailable.
+                println!(
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"invalid or unavailable"}})
+                );
             }
         }
         Ok(())
     }
 }
-fn main() -> Result<()> {
+fn main() -> Result<std::process::ExitCode> {
     let a = Args::parse();
+    if let Command::Doctor(options) = a.command {
+        return doctor::run(&a.db, &a.trust, a.allow.into_iter().collect(), options);
+    }
+    run(a)?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+fn run(a: Args) -> Result<()> {
     let dir = location(&a.db);
     if matches!(a.command, Command::Init) {
         Store::init(&a.db, &a.trust, [0; 32])?;
         return Ok(());
+    }
+    // Outermost lock for the entire CLI operation, including auto-parent planning,
+    // projection updates and final disclosure. Never hold it across idle stdio.
+    #[cfg(unix)]
+    let gate = fs::File::open(&a.trust)?;
+    #[cfg(not(unix))]
+    let gate = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(a.trust.join("cli.lock"))?;
+    if matches!(
+        a.command,
+        Command::Index { .. }
+            | Command::Import { .. }
+            | Command::Clip { .. }
+            | Command::Remember { .. }
+            | Command::Forget { .. }
+    ) {
+        gate.lock()?;
+    } else {
+        gate.lock_shared()?;
     }
     if matches!(a.command, Command::Index { recover: true, .. }) {
         let mut index = Index::open(&dir)?;
@@ -474,6 +684,7 @@ fn main() -> Result<()> {
     if let Command::Index {
         pending_vectors,
         vectors,
+        limit,
         vector_profile,
         ..
     } = &a.command
@@ -491,18 +702,54 @@ fn main() -> Result<()> {
                 &store,
                 &plan,
                 vector_profile.as_ref().map(hash),
+                *limit,
                 &mut io::stdout().lock(),
             );
         }
     }
+    if let Command::Memo { action } = a.command {
+        return memo::run(&store, &grants, action);
+    }
+    if let Command::View {
+        query,
+        query_stdin,
+        limit,
+    } = a.command
+    {
+        let query = if query_stdin {
+            memo::stdin_query()?
+        } else {
+            query
+        };
+        let token = store.capability(&Request::default().plan(&store, &grants)?)?;
+        return store.view(&token, &query, limit, &mut io::stdout().lock());
+    }
+    let index = Index::open(&dir)?;
+    let prior = index.manifest().builder_version;
+    if prior != 0 && prior != shilu_read::VERSION {
+        eprintln!(
+            "read.db v{prior} is obsolete. Run verify, then index --rebuild with the same --db and --trust. Only the disposable index changes."
+        );
+    }
     let mut app = App {
         store,
-        index: Index::open(&dir)?,
+        index,
         grants,
         vectors: None,
+        mcp_text_only: matches!(
+            &a.command,
+            Command::Serve {
+                mcp_text_only: true,
+                ..
+            }
+        ),
     };
     match a.command {
-        Command::Init | Command::Verify { .. } => unreachable!(),
+        Command::Init
+        | Command::Doctor(_)
+        | Command::Verify { .. }
+        | Command::View { .. }
+        | Command::Memo { .. } => unreachable!(),
         Command::Import {
             file,
             dir,
@@ -510,6 +757,9 @@ fn main() -> Result<()> {
             source,
             namespace,
         } => {
+            if jsonl.is_none() {
+                ensure!(app.grants.contains(&namespace), "namespace denied");
+            }
             if let Some(path) = jsonl {
                 pipe::import(&mut app, &path)
             } else if let Some(root) = dir {
@@ -552,6 +802,7 @@ fn main() -> Result<()> {
             source,
             namespace,
         } => {
+            ensure!(app.grants.contains(&namespace), "namespace denied");
             let c = ingest(
                 &mut app.store,
                 &namespace,
@@ -564,7 +815,7 @@ fn main() -> Result<()> {
             let selector: Hash = hex::decode(logical)?
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("expected 32-byte tag"))?;
-            let p = app.store.prepare(selector)?;
+            let p = app.store.prepare_scoped(selector, &app.grants)?;
             let d = p.plan().digest();
             let mut msg = format!(
                 "targets={} plan={}\n",
@@ -606,6 +857,9 @@ fn main() -> Result<()> {
             let v = app.remember(&serde_json::from_str(&json)?)?;
             emit(&app.store, &format!("{v}\n"))
         }
-        Command::Serve { allow_write, .. } => app.serve(allow_write),
+        Command::Serve { allow_write, .. } => {
+            gate.unlock()?;
+            app.serve(allow_write, gate)
+        }
     }
 }

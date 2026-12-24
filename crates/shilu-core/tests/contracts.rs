@@ -128,3 +128,146 @@ fn retirement_survives_erased_replacement_only_inside_valid_interval() {
     actions[1].authority = 1;
     assert_eq!(resolve_state(&actions, &q).active, [1]);
 }
+
+#[test]
+fn supersede_then_erase_never_resurrects_the_retired_assertion() {
+    let subject = hash("person");
+    let base = AuthorityAction {
+        id: 1,
+        known: 1,
+        scope: "s".into(),
+        subject,
+        key: "rule".into(),
+        op: Op::Assert,
+        actor: hash("owner"),
+        authority: 2,
+        policy: 1,
+        basis: 1,
+        value: Some(1),
+        target: None,
+        from: 0,
+        to: None,
+    };
+    let retire = AuthorityAction {
+        id: 2,
+        known: 2,
+        op: Op::Retire,
+        target: Some(1),
+        value: None,
+        ..base.clone()
+    };
+    let replacement = AuthorityAction {
+        id: 3,
+        known: 2,
+        policy: 2,
+        basis: 2,
+        value: Some(2),
+        ..base.clone()
+    };
+    let actions = [base, retire, replacement];
+    let denied = BTreeSet::from([2]);
+    let state = resolve_state(
+        &actions,
+        &StateQuery {
+            scope: "s",
+            subject,
+            key: "rule",
+            valid_at: 0,
+            known_at: 3,
+            min_authority: 1,
+            denied_witnesses: &denied,
+        },
+    );
+    assert!(state.active.is_empty());
+    assert!(state.challenged.is_empty());
+    assert!(state.unknown_after_erasure);
+}
+
+#[test]
+fn decision_chain_preserves_historical_valid_at_slices() {
+    let subject = hash("person");
+    let base = AuthorityAction {
+        id: 1,
+        known: 1,
+        scope: "s".into(),
+        subject,
+        key: "rule".into(),
+        op: Op::Assert,
+        actor: hash("owner"),
+        authority: 2,
+        policy: 1,
+        basis: 1,
+        value: Some(1),
+        target: None,
+        from: 0,
+        to: None,
+    };
+    let retire_a = AuthorityAction {
+        id: 2,
+        known: 2,
+        from: 10,
+        op: Op::Retire,
+        target: Some(1),
+        value: None,
+        ..base.clone()
+    };
+    let assert_b = AuthorityAction {
+        id: 3,
+        known: 3,
+        from: 10,
+        policy: 2,
+        basis: 2,
+        value: Some(2),
+        ..base.clone()
+    };
+    let challenge = AuthorityAction {
+        id: 4,
+        known: 4,
+        from: 12,
+        op: Op::Challenge,
+        target: Some(3),
+        value: None,
+        ..base.clone()
+    };
+    let reinstate = AuthorityAction {
+        id: 5,
+        known: 5,
+        from: 14,
+        op: Op::Reinstate,
+        target: Some(3),
+        value: None,
+        ..base.clone()
+    };
+    let retire_b = AuthorityAction {
+        id: 6,
+        known: 6,
+        from: 16,
+        op: Op::Retire,
+        target: Some(3),
+        value: None,
+        ..base.clone()
+    };
+    let actions = [base, retire_a, assert_b, challenge, reinstate, retire_b];
+    for (at, expected_active, expected_challenged) in [
+        (5, vec![1], vec![]),
+        (11, vec![3], vec![]),
+        (13, vec![], vec![3]),
+        (15, vec![3], vec![]),
+        (17, vec![], vec![]),
+    ] {
+        let state = resolve_state(
+            &actions,
+            &StateQuery {
+                scope: "s",
+                subject,
+                key: "rule",
+                valid_at: at,
+                known_at: 6,
+                min_authority: 1,
+                denied_witnesses: &BTreeSet::new(),
+            },
+        );
+        assert_eq!(state.active, expected_active, "valid_at={at}");
+        assert_eq!(state.challenged, expected_challenged, "valid_at={at}");
+    }
+}

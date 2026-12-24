@@ -1,5 +1,6 @@
-//! Only canonical databases are opened. Trust paths must be independent of DB restores.
+//! Only canonical v7 databases are opened. Trust paths must be independent of DB restores.
 mod erase;
+pub mod memo;
 mod payload;
 mod trust;
 mod verify;
@@ -24,6 +25,11 @@ pub struct CommitReceipt {
     pub committed_s: Id,
     pub searchable_s: Id,
     pub root: Hash,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuthorityExpectation {
+    pub head_w: Option<Id>,
+    pub sha256: Option<Hash>,
 }
 #[derive(Debug)]
 pub struct Inserted {
@@ -61,6 +67,7 @@ fn genesis(id: Hash, domain: Hash, trust: Hash, origin: Hash) -> Hash {
         .digest()
 }
 fn configure(db: &Connection) -> Result<()> {
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-262144; PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;")?;
     db.set_prepared_statement_cache_capacity(64);
     Ok(())
@@ -90,6 +97,10 @@ fn identity(db: &Connection, trust: &Trust) -> Result<Head> {
 }
 fn head(db: &Connection, trust: &Trust) -> Result<Head> {
     let h = stored_head(db, trust)?;
+    ensure!(
+        !trust.dir.join("append").try_exists()?,
+        "unfinished append, run index --recover"
+    );
     trust.check_head(&h)?;
     ensure!(
         !trust.dir.join("intent").try_exists()?,
@@ -164,7 +175,11 @@ impl Store {
         Ok(Self { db, trust })
     }
     pub fn tag(&self, domain: &str, ns: &str, bytes: &[u8]) -> Result<Hash> {
-        self.trust.tag(domain, ns, bytes)
+        if self.trust.blind.is_some() {
+            self.trust.tag(domain, ns, bytes)
+        } else {
+            Trust::open_blind(&self.trust.dir)?.tag(domain, ns, bytes)
+        }
     }
     pub fn current(&self) -> Result<(Id, Hash)> {
         let h = head(&self.db, &self.trust)?;
@@ -207,6 +222,7 @@ impl Store {
         &mut self,
         rows: &[(Hash, SourceRevision)],
     ) -> Result<(Id, usize, Vec<Vec<Id>>)> {
+        let _guard = self.trust.writer_lock()?;
         ensure!(!rows.is_empty(), "empty input");
         let mut seen = std::collections::BTreeMap::new();
         let mut fresh = vec![];
@@ -244,7 +260,7 @@ impl Store {
             }
         }
         if let Some(&(last, key, digest)) = fresh.last() {
-            let c = self.commit_revisions(key, digest, |w| {
+            let c = self.write_stream(key, digest, |w| {
                 for &(i, k, d) in &fresh {
                     let start = w.commit_revision(&rows[i].1)?.first_witness;
                     ids[i].extend(start..w.next_w);
@@ -275,6 +291,7 @@ impl Store {
         request: Hash,
         write: impl FnOnce(&mut Writer<'_>) -> Result<()>,
     ) -> Result<CommitReceipt> {
+        let _guard = self.trust.writer_lock()?;
         // In an empty offline import deferred FK backreferences would scan the growing
         // child tables for each insert. Check all FK constraints once before COMMIT.
         let bulk = self.db.query_row(
@@ -299,6 +316,7 @@ impl Store {
         request: Hash,
         write: impl FnOnce(&mut Writer<'_>) -> Result<()>,
     ) -> Result<CommitReceipt> {
+        let _guard = self.trust.writer_lock()?;
         self.db.execute_batch("PRAGMA foreign_keys=OFF")?;
         let result = self.write_stream(idem, request, write);
         self.db.execute_batch("PRAGMA foreign_keys=ON")?;
@@ -336,8 +354,6 @@ impl Store {
         let Writer { head, pins, .. } = w;
         checkpoint(tx, &self.trust, head, 1, &pins)
     }
-    /// Seal a clip and its action as consecutive batches in one transaction.
-    /// An identical clip may already exist. insert_action rejects erased bases.
     pub fn append_text_authority(
         &mut self,
         rev: &SourceRevision,
@@ -345,6 +361,7 @@ impl Store {
         expected: Hash,
         build: impl FnOnce(Id, Id) -> AuthorityAction,
     ) -> Result<(CommitReceipt, Id)> {
+        let _guard = self.trust.writer_lock()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
@@ -385,18 +402,232 @@ impl Store {
         a: &AuthorityAction,
         expected: Hash,
     ) -> Result<CommitReceipt> {
+        self.append_authority_batch(
+            std::slice::from_ref(a),
+            expected,
+            AuthorityExpectation::default(),
+        )
+    }
+    pub fn append_authority_batch(
+        &mut self,
+        actions: &[AuthorityAction],
+        expected: Hash,
+        expectation: AuthorityExpectation,
+    ) -> Result<CommitReceipt> {
+        self.append_authority_batch_at(actions, expected, expectation, None)
+    }
+    pub fn append_authority_batch_at(
+        &mut self,
+        actions: &[AuthorityAction],
+        expected: Hash,
+        expectation: AuthorityExpectation,
+        valid_at: Option<Id>,
+    ) -> Result<CommitReceipt> {
+        let _guard = self.trust.writer_lock()?;
+        ensure!(!actions.is_empty(), "empty authority batch");
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
         let h = head(&tx, &self.trust)?;
         ensure!(
-            expected == h.root && a.known == h.s + 1,
+            expected == h.root && actions.iter().all(|a| a.known == h.s + 1),
             "stale authority head"
         );
-        insert_action(&tx, h.s + 1, a)?;
+        ensure!(
+            actions.iter().all(|a| a.scope == actions[0].scope
+                && a.subject == actions[0].subject
+                && a.key == actions[0].key),
+            "mixed authority keys"
+        );
+        check_authority_expectation(
+            &tx,
+            &actions[0].scope,
+            actions[0].subject,
+            &actions[0].key,
+            valid_at,
+            expectation,
+        )?;
+        let mut actions = actions.to_vec();
+        if actions.len() == 2
+            && actions[0].op == Op::Retire
+            && actions[0].target.is_none()
+            && actions[1].op == Op::Assert
+        {
+            let target = active_action(
+                &tx,
+                &actions[0].scope,
+                actions[0].subject,
+                &actions[0].key,
+                valid_at,
+                actions[1].from,
+            )?
+            .context("optimistic_conflict: missing supersede target")?;
+            actions[0].target = Some(target);
+        } else if actions.len() == 2
+            && actions[0].op == Op::Retire
+            && actions[1].op == Op::Assert
+            && (expectation.head_w.is_some() || expectation.sha256.is_some())
+        {
+            let current = active_action(
+                &tx,
+                &actions[0].scope,
+                actions[0].subject,
+                &actions[0].key,
+                valid_at,
+                actions[1].from,
+            )?;
+            ensure!(
+                current == actions[0].target,
+                "optimistic_conflict: supersede target is not active"
+            );
+        }
+        for action in &actions {
+            insert_action(&tx, h.s + 1, action)?;
+        }
         let digest = delta(&tx, h.s + 1)?.root();
         finish(tx, &self.trust, h, 2, digest, digest)
     }
+}
+
+fn authority_actions(
+    db: &Connection,
+    scope: &str,
+    subject: Hash,
+    key: &str,
+) -> Result<(Vec<AuthorityAction>, std::collections::BTreeSet<Id>)> {
+    let mut denied = std::collections::BTreeSet::new();
+    let mut st = db.prepare(
+        "SELECT * FROM authority_action WHERE scope=? AND subject=? AND key=? ORDER BY s,a",
+    )?;
+    let mut rows = st.query(params![scope, subject, key])?;
+    let mut actions = vec![];
+    while let Some(r) = rows.next()? {
+        let op = match r.get::<_, Id>(5)? {
+            1 => Op::Assert,
+            2 => Op::Retire,
+            3 => Op::Challenge,
+            4 => Op::Reinstate,
+            _ => bail!("invalid authority action"),
+        };
+        let action = AuthorityAction {
+            id: r.get(0)?,
+            known: r.get(1)?,
+            scope: r.get(2)?,
+            subject: r.get(3)?,
+            key: r.get(4)?,
+            op,
+            actor: r.get(6)?,
+            authority: r.get(7)?,
+            policy: r.get(8)?,
+            basis: r.get(9)?,
+            value: r.get(10)?,
+            target: r.get(11)?,
+            from: r.get(12)?,
+            to: r.get(13)?,
+        };
+        for w in [Some(action.policy), Some(action.basis), action.value]
+            .into_iter()
+            .flatten()
+        {
+            if !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM witness JOIN unit_key USING(u) WHERE w=? AND status=0)",
+                [w], |r| r.get::<_, bool>(0),
+            )? {
+                denied.insert(w);
+            }
+        }
+        actions.push(action);
+    }
+    Ok((actions, denied))
+}
+
+fn active_action(
+    db: &Connection,
+    scope: &str,
+    subject: Hash,
+    key: &str,
+    valid_at: Option<Id>,
+    fallback: Id,
+) -> Result<Option<Id>> {
+    let (actions, denied) = authority_actions(db, scope, subject, key)?;
+    let valid_at =
+        valid_at.unwrap_or_else(|| actions.iter().map(|a| a.from).max().unwrap_or(fallback));
+    let state = resolve_state(
+        &actions,
+        &StateQuery {
+            scope,
+            subject,
+            key,
+            valid_at,
+            known_at: Id::MAX,
+            min_authority: 1,
+            denied_witnesses: &denied,
+        },
+    );
+    ensure!(
+        state.active.len() <= 1,
+        "optimistic_conflict: multiple active assertions"
+    );
+    Ok(state.active.first().copied())
+}
+
+fn check_authority_expectation(
+    db: &Connection,
+    scope: &str,
+    subject: Hash,
+    key: &str,
+    valid_at: Option<Id>,
+    expectation: AuthorityExpectation,
+) -> Result<()> {
+    if expectation.head_w.is_none() && expectation.sha256.is_none() {
+        return Ok(());
+    }
+    let (actions, denied) = authority_actions(db, scope, subject, key)?;
+    let valid_at = valid_at.unwrap_or_else(|| actions.iter().map(|a| a.from).max().unwrap_or(0));
+    let state = resolve_state(
+        &actions,
+        &StateQuery {
+            scope,
+            subject,
+            key,
+            valid_at,
+            known_at: Id::MAX,
+            min_authority: 1,
+            denied_witnesses: &denied,
+        },
+    );
+    ensure!(
+        state.active.len() <= 1,
+        "optimistic_conflict: multiple active assertions"
+    );
+    let active = state
+        .active
+        .first()
+        .and_then(|id| actions.iter().find(|a| a.id == *id));
+    if let Some(expected) = expectation.head_w {
+        let actual = active.and_then(|a| a.value).unwrap_or(0);
+        ensure!(
+            actual == expected,
+            "optimistic_conflict: expected_head_w={expected}, actual={actual}"
+        );
+    }
+    if let Some(expected) = expectation.sha256 {
+        let witness = active
+            .and_then(|a| a.value)
+            .context("optimistic_conflict: no active assertion")?;
+        let actual = payload::quote(
+            db,
+            db.query_row("SELECT store_id FROM store WHERE singleton=1", [], |r| {
+                r.get(0)
+            })?,
+            witness,
+        )?;
+        ensure!(
+            actual == expected,
+            "optimistic_conflict: expected_sha256 mismatch"
+        );
+    }
+    Ok(())
 }
 fn request(r: &SourceRevision) -> Hash {
     let mut w = Wire::default();
@@ -418,10 +649,10 @@ fn request(r: &SourceRevision) -> Hash {
         }
         w.i(u.witnesses.len() as i64);
         for v in &u.witnesses {
-            w.i(v.kind)
-                .i(v.span.start as i64)
-                .i(v.span.end as i64)
-                .i(v.observed);
+            // observed_us is capture metadata. It is intentionally excluded
+            // from the idempotency digest so replaying a source does not
+            // collide solely because the replay happened later.
+            w.i(v.kind).i(v.span.start as i64).i(v.span.end as i64);
             for o in [v.occurred.0, v.occurred.1, v.legacy] {
                 w.i(o.is_some() as i64).i(o.unwrap_or_default());
             }
@@ -451,6 +682,10 @@ fn next(db: &Connection, t: &str, key: &str) -> Result<Id> {
     )?)
 }
 fn insert_action(db: &Connection, s: Id, a: &AuthorityAction) -> Result<()> {
+    ensure!(
+        a.op != Op::Retire || a.to.is_none(),
+        "bounded retire is forbidden"
+    );
     ensure!(a.id == next(db, "authority_action", "a")? && a.known == s && a.authority > 0);
     for w in [Some(a.policy), Some(a.basis), a.value]
         .into_iter()
@@ -719,10 +954,15 @@ fn checkpoint(
     let signed = trust.pre_sign(&h)?;
     if op == 3 {
         trust.durable("pending-head", &signed)?;
+    } else {
+        trust.stage_append(&h, &signed, pins)?;
     }
     tx.commit()?;
     trust.checkpoint(&h, &signed, pins)?;
+    if op != 3 {
+        trust.finish_append()?;
+    }
     Ok(receipt(h.s, h.root))
 }
 mod read;
-pub use read::{Bound, Document, Info, Part};
+pub use read::{Bound, Document, EvidenceCoordinates, Info, Part, RevisionInfo};

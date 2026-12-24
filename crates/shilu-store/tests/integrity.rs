@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 use shilu_core::*;
-use shilu_store::Store;
+use shilu_store::{AuthorityExpectation, Store};
 use std::{
     fs,
     path::PathBuf,
@@ -217,12 +217,338 @@ fn atomic_stream_rejects_missing_dependency_and_empty_witness() -> Result<()> {
     Ok(())
 }
 
+fn authority(
+    s: &Store,
+    key: &str,
+    w: Id,
+    op: Op,
+    target: Option<Id>,
+    from: Id,
+) -> Result<AuthorityAction> {
+    let (seq, _) = s.current()?;
+    Ok(AuthorityAction {
+        id: s.next_action()?,
+        known: seq + 1,
+        scope: "owner".into(),
+        subject: s.subject("self")?,
+        key: key.into(),
+        op,
+        actor: s.tag("actor", "", b"owner")?,
+        authority: 1,
+        policy: w,
+        basis: w,
+        value: (op == Op::Assert).then_some(w),
+        target,
+        from,
+        to: None,
+    })
+}
+
+#[test]
+fn authority_expectations_are_atomic_and_supersede_is_one_batch() -> Result<()> {
+    let (_f, mut s) = Fixture::init()?;
+    s.commit_revision(&doc("a"), hash("a"))?;
+    let quote_a = hash("private 确认");
+    let a = authority(&s, "rule", 1, Op::Assert, None, 0)?;
+    s.append_authority_batch(
+        std::slice::from_ref(&a),
+        s.current()?.1,
+        AuthorityExpectation {
+            head_w: Some(0),
+            sha256: None,
+        },
+    )?;
+    let before = s.current()?;
+    let conflict = authority(&s, "rule", 1, Op::Assert, None, 0)?;
+    let err = s
+        .append_authority_batch(
+            &[conflict],
+            before.1,
+            AuthorityExpectation {
+                head_w: Some(99),
+                sha256: None,
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("optimistic_conflict"));
+    assert_eq!(s.current()?, before);
+    let sha_conflict = authority(&s, "rule", 1, Op::Assert, None, 0)?;
+    let err = s
+        .append_authority_batch(
+            std::slice::from_ref(&sha_conflict),
+            before.1,
+            AuthorityExpectation {
+                head_w: Some(1),
+                sha256: Some([0; 32]),
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("optimistic_conflict"));
+    assert_eq!(s.current()?, before);
+
+    s.commit_revision(&doc("b"), hash("b"))?;
+    let (seq, root) = s.current()?;
+    let retire = AuthorityAction {
+        id: s.next_action()?,
+        known: seq + 1,
+        scope: "owner".into(),
+        subject: s.subject("self")?,
+        key: "rule".into(),
+        op: Op::Retire,
+        actor: s.tag("actor", "", b"owner")?,
+        authority: 1,
+        policy: 2,
+        basis: 2,
+        value: None,
+        target: Some(a.id),
+        from: 0,
+        to: None,
+    };
+    let replacement = AuthorityAction {
+        id: retire.id + 1,
+        op: Op::Assert,
+        value: Some(2),
+        target: None,
+        ..retire.clone()
+    };
+    let receipt = s.append_authority_batch(
+        &[retire, replacement.clone()],
+        root,
+        AuthorityExpectation {
+            head_w: Some(1),
+            sha256: Some(quote_a),
+        },
+    )?;
+    assert_eq!(receipt.committed_s, seq + 1);
+    let mut actions = vec![];
+    s.actions(0, receipt.committed_s, |action| {
+        actions.push(action);
+        Ok(())
+    })?;
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|x| x.known == receipt.committed_s)
+            .count(),
+        2
+    );
+    assert_eq!(actions.last().unwrap().id, replacement.id);
+    Ok(())
+}
+
+#[test]
+fn bounded_retire_is_rejected_at_store_layer() -> Result<()> {
+    let (f, mut s) = Fixture::init()?;
+    s.commit_revision(&doc("a"), hash("a"))?;
+    let a = authority(&s, "rule", 1, Op::Assert, None, 0)?;
+    s.append_authority_batch(
+        std::slice::from_ref(&a),
+        s.current()?.1,
+        AuthorityExpectation {
+            head_w: Some(0),
+            sha256: None,
+        },
+    )?;
+    let before = s.current()?;
+    let before_bytes = fs::read(&f.db)?;
+    let mut bounded_retire = authority(&s, "rule", 1, Op::Retire, Some(a.id), 10)?;
+    bounded_retire.to = Some(500);
+    let err = s
+        .append_authority_batch(&[bounded_retire], before.1, AuthorityExpectation::default())
+        .unwrap_err();
+    assert!(err.to_string().contains("bounded retire is forbidden"));
+    assert_eq!(s.current()?, before);
+    let mut actions = vec![];
+    s.actions(0, Id::MAX, |action| {
+        actions.push(action);
+        Ok(())
+    })?;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(fs::read(&f.db)?, before_bytes);
+    Ok(())
+}
+
+#[test]
+fn supersede_with_expected_sha256_only_enforces_cas_and_zero_partial_write() -> Result<()> {
+    let (f, mut s) = Fixture::init()?;
+    s.commit_revision(&doc("a"), hash("a"))?;
+    let quote_a = hash("private 确认");
+    let a = authority(&s, "rule", 1, Op::Assert, None, 0)?;
+    s.append_authority_batch(
+        std::slice::from_ref(&a),
+        s.current()?.1,
+        AuthorityExpectation {
+            head_w: Some(0),
+            sha256: None,
+        },
+    )?;
+    s.commit_revision(&doc("b"), hash("b"))?;
+    let before = s.current()?;
+    let mut before_actions = vec![];
+    s.actions(0, Id::MAX, |action| {
+        before_actions.push(action);
+        Ok(())
+    })?;
+    let before_bytes = fs::read(&f.db)?;
+
+    // Conflict: expected_sha256-only (head_w = None) with wrong digest must reject with zero partial write.
+    let retire_bad = AuthorityAction {
+        id: s.next_action()?,
+        known: before.0 + 1,
+        scope: "owner".into(),
+        subject: s.subject("self")?,
+        key: "rule".into(),
+        op: Op::Retire,
+        actor: s.tag("actor", "", b"owner")?,
+        authority: 1,
+        policy: 2,
+        basis: 2,
+        value: None,
+        target: Some(a.id),
+        from: 10,
+        to: None,
+    };
+    let assert_bad = AuthorityAction {
+        id: retire_bad.id + 1,
+        op: Op::Assert,
+        value: Some(2),
+        target: None,
+        ..retire_bad.clone()
+    };
+    let err = s
+        .append_authority_batch(
+            &[retire_bad, assert_bad],
+            before.1,
+            AuthorityExpectation {
+                head_w: None,
+                sha256: Some([0xAB; 32]),
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("optimistic_conflict"));
+    assert_eq!(s.current()?, before);
+    let mut after_conflict_actions = vec![];
+    s.actions(0, Id::MAX, |action| {
+        after_conflict_actions.push(action);
+        Ok(())
+    })?;
+    assert_eq!(after_conflict_actions.len(), before_actions.len());
+    assert_eq!(fs::read(&f.db)?, before_bytes);
+
+    // Success: expected_sha256-only (head_w = None) with exact active head digest commits atomic SUPERSEDE.
+    let retire_ok = AuthorityAction {
+        id: s.next_action()?,
+        known: before.0 + 1,
+        scope: "owner".into(),
+        subject: s.subject("self")?,
+        key: "rule".into(),
+        op: Op::Retire,
+        actor: s.tag("actor", "", b"owner")?,
+        authority: 1,
+        policy: 2,
+        basis: 2,
+        value: None,
+        target: Some(a.id),
+        from: 10,
+        to: None,
+    };
+    let assert_ok = AuthorityAction {
+        id: retire_ok.id + 1,
+        op: Op::Assert,
+        value: Some(2),
+        target: None,
+        ..retire_ok.clone()
+    };
+    let receipt = s.append_authority_batch(
+        &[retire_ok.clone(), assert_ok.clone()],
+        before.1,
+        AuthorityExpectation {
+            head_w: None,
+            sha256: Some(quote_a),
+        },
+    )?;
+    assert_eq!(receipt.committed_s, before.0 + 1);
+    let mut final_actions = vec![];
+    s.actions(0, Id::MAX, |action| {
+        final_actions.push(action);
+        Ok(())
+    })?;
+    assert_eq!(final_actions.len(), before_actions.len() + 2);
+    assert_eq!(final_actions[final_actions.len() - 2].op, Op::Retire);
+    assert_eq!(final_actions[final_actions.len() - 2].to, None);
+    assert_eq!(final_actions[final_actions.len() - 1].op, Op::Assert);
+    assert_eq!(final_actions[final_actions.len() - 1].value, Some(2));
+    Ok(())
+}
+
 #[test]
 fn signer_failure_cannot_advance_the_database() -> Result<()> {
     let (f, mut store) = Fixture::init()?;
     fs::remove_file(f.trust.join("seed"))?;
     assert!(store.commit_revision(&doc("x"), hash("x")).is_err());
     assert_eq!(store.verify()?.seq, 0);
+    Ok(())
+}
+
+#[test]
+fn read_only_subject_uses_blind_without_signing_seed() -> Result<()> {
+    let (f, mut store) = Fixture::init()?;
+    let expected = store.subject("read-only")?;
+    store.commit_revision(&doc("subject"), hash("subject"))?;
+    drop(store);
+    fs::remove_file(f.trust.join("seed"))?;
+    let ro = Store::open(&f.db, &f.trust, false)?;
+    assert_eq!(ro.subject("read-only")?, expected);
+    assert!(ro.attest(b"must fail closed").is_err());
+    Ok(())
+}
+
+#[test]
+fn document_coordinates_are_tolerant_and_provenance_is_not_fabricated() -> Result<()> {
+    let (_f, mut store) = Fixture::init()?;
+    let mut rev = SourceRevision::text("mail", b"coordinates", "1", "coordinate body");
+    rev.units[0].private = br#"{"family_kind":"revision_chain","source_order":7,"native_key":"n-7","speaker":"alice","audience":["owner","team"],"forward_origin":"forwarded"}"#.to_vec();
+    rev.units[0].witnesses[0].observed = 11;
+    rev.units[0].witnesses[0].occurred = (Some(5), Some(9));
+    store.commit_revision(&rev, hash("coordinates"))?;
+    let mut seen = None;
+    store.documents(0, Id::MAX, |d| {
+        seen = Some((
+            d.r,
+            d.source,
+            d.parent_r,
+            d.observed_us,
+            d.occurred_from,
+            d.occurred_to,
+            d.family_kind,
+            d.source_order,
+            d.native_key,
+            d.actor,
+            d.audience,
+            d.forward_origin,
+        ));
+        Ok(())
+    })?;
+    let item = seen.unwrap();
+    assert_eq!(item.0, 1);
+    assert_eq!(item.2, None);
+    assert_eq!((item.3, item.4, item.5), (11, Some(5), Some(9)));
+    assert_eq!(item.6, "revision_chain");
+    assert_eq!(item.7, Some(7));
+    assert_eq!(item.8.as_deref(), Some("n-7"));
+    assert_eq!(item.9.as_deref(), Some("alice"));
+    assert_eq!(item.10, ["owner", "team"]);
+    assert_eq!(item.11.as_deref(), Some("forwarded"));
+
+    let mut legacy = SourceRevision::text("mail", b"arbitrary", "1", "legacy body");
+    legacy.units[0].private = br#"[1,2,3]"#.to_vec();
+    store.commit_revision(&legacy, hash("arbitrary"))?;
+    let mut family = None;
+    store.documents(1, Id::MAX, |d| {
+        family = Some((d.family_kind, d.actor, d.audience, d.forward_origin));
+        Ok(())
+    })?;
+    assert_eq!(family.unwrap(), ("opaque".into(), None, vec![], None));
     Ok(())
 }
 #[test]
@@ -268,4 +594,64 @@ fn keyed_stream_rolls_back_and_replays_across_batches() -> Result<()> {
         3
     );
     f.verify()
+}
+
+#[test]
+fn erased_revision_plan_drives_from_erased_keys_and_batch_indexes() -> Result<()> {
+    let (f, mut store) = Fixture::init()?;
+    store.commit_revision(&doc("a"), hash("a"))?;
+    store.commit_revision(&doc("b"), hash("b"))?;
+    let db = Connection::open(&f.db)?;
+    let sql = "SELECT DISTINCT r.r,r.namespace,r.source,r.parent_r,
+            1 AS erased,
+            EXISTS(
+                SELECT 1 FROM witness w INDEXED BY witnesses_s
+                JOIN unit_key k2 ON k2.u=w.u
+                WHERE w.s=r.s AND w.r=r.r AND w.kind=1 AND k2.status=0
+            ) AS has_live_primary
+         FROM unit_key k
+         JOIN unit u ON u.u=k.u
+         JOIN revision r ON r.r=u.r
+         WHERE k.status=1
+         ORDER BY r.r";
+    let details = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+        .query_map([], |row| row.get::<_, String>(3))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert!(details.iter().any(|detail| detail.contains("SCAN k")));
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("SEARCH u USING INTEGER PRIMARY KEY"))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("SEARCH w USING INDEX witnesses_s"))
+    );
+    assert!(!details.iter().any(|detail| detail.contains("SCAN u")));
+    assert!(!details.iter().any(|detail| detail.contains("SCAN w")));
+    Ok(())
+}
+
+#[test]
+fn revision_objects_share_the_revision_batch_sequence() -> Result<()> {
+    let (f, mut store) = Fixture::init()?;
+    store.commit_revisions(hash("bulk-id"), hash("bulk-request"), |writer| {
+        writer.commit_revision(&doc("a"))?;
+        writer.commit_revision(&doc("b"))?;
+        Ok(())
+    })?;
+    let db = Connection::open(&f.db)?;
+    let consistent: bool = db.query_row(
+        "SELECT NOT EXISTS(
+             SELECT 1 FROM unit u JOIN revision r ON r.r=u.r WHERE u.s<>r.s
+             UNION ALL
+             SELECT 1 FROM witness w JOIN revision r ON r.r=w.r WHERE w.s<>r.s
+         )",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(consistent);
+    Ok(())
 }

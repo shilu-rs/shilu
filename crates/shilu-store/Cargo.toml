@@ -17,3 +17,7 @@ rusqlite.workspace = true
 zstd.workspace = true
 anyhow.workspace = true
 zeroize.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }

@@ -1,6 +1,9 @@
 use super::*;
 use serde::Deserialize;
-use std::io::BufReader;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::BufReader,
+};
 
 #[derive(Deserialize)]
 struct Record {
@@ -9,6 +12,8 @@ struct Record {
     version: Option<String>,
     access: Option<String>,
     format: Option<Id>,
+    parent_r: Option<Id>,
+    auto_parent: Option<bool>,
     idempotency_key: Option<String>,
     #[serde(flatten)]
     body: Body,
@@ -79,7 +84,7 @@ impl Record {
             namespace: self.namespace,
             source: self.source.into_bytes(),
             version: String::new(),
-            parent: None,
+            parent: self.parent_r,
             format: self.format.unwrap_or(1),
             access: self.access.unwrap_or_else(|| "local".into()),
             raw: vec![],
@@ -150,10 +155,39 @@ impl Item {
     }
 }
 pub(super) fn import(app: &mut App, path: &Path) -> Result<()> {
-    let rows = jsonl::<Record>(path)?
-        .into_iter()
-        .map(Record::revision)
-        .collect::<Result<Vec<_>>>()?;
+    let mut planned = BTreeMap::<(String, Vec<u8>), Id>::new();
+    let mut seen_keys = BTreeSet::new();
+    let mut next_revision = app.store.next_revision()?;
+    let mut rows = Vec::new();
+    for row in jsonl::<Record>(path)? {
+        ensure!(app.grants.contains(&row.namespace), "namespace denied");
+        let auto_parent = row.auto_parent == Some(true);
+        let (key, mut revision) = row.revision()?;
+        if auto_parent && revision.parent.is_none() {
+            revision.parent = if let Some(parent) = app.store.revision_parent(
+                &revision.namespace,
+                &revision.source,
+                &revision.version,
+            )? {
+                parent
+            } else if let Some(parent) =
+                planned.get(&(revision.namespace.clone(), revision.source.clone()))
+            {
+                Some(*parent)
+            } else {
+                app.store
+                    .latest_revision(&revision.namespace, &revision.source)?
+            };
+        }
+        if seen_keys.insert(key) && !app.store.has_idempotency_key(key)? {
+            planned.insert(
+                (revision.namespace.clone(), revision.source.clone()),
+                next_revision,
+            );
+            next_revision += 1;
+        }
+        rows.push((key, revision));
+    }
     let tags = rows
         .iter()
         .flat_map(|(_, r)| r.units.iter().map(|u| (&r.namespace, &u.logical)))

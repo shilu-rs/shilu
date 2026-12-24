@@ -4,9 +4,9 @@ import json
 from hashlib import sha256
 
 import pytest
-from shilu_rightbrain.agentic import Direct, read_agentic
+from shilu_rightbrain._working_set import Direct
 from shilu_rightbrain.query import EvidenceChanged, _context, _merge, execute_query
-from test_agentic import NOW, STOP, Host, Native, read, script, seed, state
+from test_agentic import STOP, Host, Native, read, script, seed, state
 
 OPEN = {"op": "open", "ids": ["w1"]}
 RECENT = {"op": "search", "query": "history", "order": "recent"}
@@ -21,13 +21,9 @@ def test_unissued_handle_rejects_entire_selection_without_a_retry():
         assert (row["id"], row["status"]) == ("w1", "unopened")
         return json.dumps(invalid)
 
-    result = read(host, decide, initial=seed(browse_ids=[1]))
-    t = result["trace"]
-    assert len(t["steps"]) == 1 and t["actions"] == 0
-    assert t["stop_reason"] == "invalid_action"
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(host, decide, initial=seed(browse_ids=[1]))
     assert "987654321" not in str(host.log)
-    assert not result["witnesses"] and not result["text"]
-    assert "not granted" not in str(result)
 
 
 @pytest.mark.parametrize("field", ["grant", "namespaces", "cursor", "policy", "revocation_epoch",
@@ -35,9 +31,8 @@ def test_unissued_handle_rejects_entire_selection_without_a_retry():
 def test_authority_edits_are_terminal(field):
     # Start with a valid handle so only the injected authority field can invalidate it.
     action = dict(OPEN, **{field: "not authorized"})
-    t = read(Host("launch"), script(action), initial=seed(browse_ids=[1]))["trace"]
-    assert t["actions"] == 0 and len(t["steps"]) == 1
-    assert t["stop_reason"] == "invalid_action"
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(Host("launch"), script(action), initial=seed(browse_ids=[1]))
 
 
 @pytest.mark.parametrize("fault", ["epoch", "policy", "hash", "scope", "erasure"])
@@ -156,12 +151,6 @@ def test_native_fourth_turn_and_topic_barrier(store):
 
     base = query()
     assert "ablations" not in base["trace"] and "missing detail" not in base["packet"]
-    r = query(expand_neighbors=True)
-    assert set(r["trace"]["candidate_ws"]) == set(range(4, 10))
-    assert "missing detail" in r["packet"] and "topic shift" not in r["packet"]
-    assert "do not cross back" not in r["packet"]
-    assert r == query(expand_neighbors=True)
-
     snap = base["trace"]["snapshot"]
     initial = seed(8, text='data="[undated] w=8 (user) launch"')
     initial["snapshot"] = [snap["cursor"], snap["revocation_epoch"], snap["searchable_s"]]
@@ -178,7 +167,7 @@ def test_native_fourth_turn_and_topic_barrier(store):
 
     result = read(host, follow, initial=initial)
     assert result["answer"] == "missing detail"
-    assert set(result["witnesses"]) == set(r["trace"]["candidate_ws"])
+    assert set(result["witnesses"]) == set(range(4, 10))
     assert "missing detail" in result["text"] and "topic shift" not in result["text"]
     assert "do not cross back" not in result["text"]
     assert all(kw["namespaces"] == ["work"] for _, kw in host.log)
@@ -206,7 +195,7 @@ class Window(Host):
                                     {"topic_id": "other"}, {"session_tag": "f" * 64}])
 def test_no_grant_across_source_revision_or_topic(change):
     host = Window(change)
-    packet = execute_query(host, "launch", namespaces=["work"], expand_neighbors=True)
+    packet = execute_query(host, "launch", namespaces=["work"])
     assert packet["trace"]["candidate_ws"] == [2, 1]
     assert "outside" not in packet["packet"] and "after gap" not in packet["packet"]
     assert [kw["start"] for op, kw in host.log if kw.get("before")] == [0, 2]
@@ -216,23 +205,14 @@ def test_no_grant_across_source_revision_or_topic(change):
                                     {"head_erased": True}, {"derived": True}, {"revision": True}])
 def test_no_retry_for_broken_window_proof(change):
     with pytest.raises(EvidenceChanged):
-        execute_query(Window(change), "launch", namespaces=["work"], expand_neighbors=True)
+        execute_query(Window(change), "launch", namespaces=["work"])
 
 
-def test_equal_lexical_order_only_no_calendar_or_reversed_order_suppression():
+def test_repeated_channel_must_still_agree_with_original():
     pool = [{"w": i, "quote_sha256": sha256(bytes([i])).hexdigest()} for i in (1, 2, 3)]
-    rounds = [{"op": name} for name in ("locate", "calendar", "lexical")]
-    receipt = []
-    same = _merge([pool, pool, pool], 3, rounds, receipt)
-    assert same == _merge([pool, pool], 3)
-    assert receipt == [{"round": 2, "same_as": 0}]
-    receipt.clear()
-    channels = [pool, pool, pool[::-1]]
-    assert _merge(channels, 3, rounds, receipt) == _merge(channels, 3)
-    assert not receipt
     changed = [dict(pool[0], quote_sha256="0" * 64), *pool[1:]]
     with pytest.raises(EvidenceChanged):
-        _merge([pool, changed], 3, duplicates=[])
+        _merge([pool, changed], 3)
 
 
 def test_inherited_scores_include_second_hop_and_calendar_floor():
@@ -247,18 +227,14 @@ def test_inherited_scores_include_second_hop_and_calendar_floor():
     assert _context(*args) == {1: 9, 2: 10, 3: 9, 4: 8, 5: 1}
 
 
-def test_query_switches_default_off_and_trace_is_reproducible(store):
+def test_whole_original_trace_is_reproducible(store):
     host = Native(store)
     question = "What happened to the synthetic source?"
     base = execute_query(host, question)
     assert "ablations" not in base["trace"]
-    for flag in ("dedup_lexical", "expand_neighbors"):
-        assert execute_query(host, question, **{flag: False}) == base
-        result = execute_query(host, question, **{flag: True})
-        assert list(result["trace"]["ablations"]) == [flag]
-        assert result == execute_query(host, question, **{flag: True})
-        with pytest.raises(TypeError):
-            execute_query(host, question, **{flag: 1})
+    assert execute_query(host, question) == base
+    with pytest.raises(TypeError):
+        execute_query(host, question, bounded_originals=1)
 
 
 def test_gap_never_bridged_even_when_farther_row_has_matching_topic():
@@ -266,10 +242,10 @@ def test_gap_never_bridged_even_when_farther_row_has_matching_topic():
         def internal(self, op, **args):
             frame = super().internal(op, **args)
             if args.get("start") == 2:
-                frame["evidence"].pop(0)
+                frame["evidence"] = [self.row(4, op, 0, 8)]
             return frame
 
-    trace = execute_query(Gap({}), "launch", namespaces=["work"], expand_neighbors=True)["trace"]
+    trace = execute_query(Gap({}), "launch", namespaces=["work"])["trace"]
     assert trace["candidate_ws"] == [2, 1]
     action = {"op": "neighbors", "id": "w2"}
     result = read(Gap({}), script(action, STOP), initial=seed(2, text='data="[undated] w=2 (user) launch"'))
@@ -307,10 +283,7 @@ def test_later_anchors_keep_their_verified_native_links(store):
     store.run("import", "--jsonl", path)
     host = Native(store)
     base = execute_query(host, "launch", namespaces=["work"])["trace"]
-    trace = execute_query(host, "launch", namespaces=["work"], expand_neighbors=True)["trace"]
     assert len(base["candidate_ws"]) == 8
-    assert set(base["candidate_ws"]) == set(trace["candidate_ws"])
-    assert [r["radius"] for r in trace["ablations"]["expand_neighbors"]] == [4, 4, 4, 1]
 
 
 @pytest.mark.parametrize("change", [{"source": "other"}, {"revision": 2},
@@ -357,11 +330,8 @@ def test_no_neighbor_action_when_seed_and_first_read_cover_window(first):
         assert ctx["neighbors"] == []
         return '{"op":"neighbors","id":"w1"}'
 
-    result = read(host, decide, initial=initial)
-    trace = result["trace"]
-    assert trace["stop_reason"] == "invalid_action"
-    assert trace["actions"] == int(first is not None)
-    assert result["text"].count("launch") == 1
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(host, decide, initial=initial)
 
 
 def test_neighbor_preflight_limits_probes_before_callback():
@@ -432,8 +402,8 @@ def test_bounded_search_like_only_uses_shown_namespace(order):
     host = ScopedHost("launch", "Juniper runway", "Juniper decoy")
     initial = seed(1, bounded=True)
     action = dict(op="search", query="Juniper", like="w1", **order)
-    result = read_agentic(host, "launch", decide=script(action, STOP), initial=initial,
-                          namespaces=list(host.namespaces), now=NOW, known_at=98)
+    result = read(host, script(action, STOP), initial=initial,
+                          namespaces=list(host.namespaces), known_at=98)
     searches = [kw for op, kw in host.log if op == "locate" and kw["query"] == "Juniper"]
     assert searches and all(kw["namespaces"] == ["work"] for kw in searches)
     assert any(kw.get("order") == "recent" for kw in searches) == bool(order)
@@ -459,6 +429,6 @@ def test_bounded_reader_rejects_untrusted_scope_before_decision(fault):
 def test_bounded_search_cannot_name_an_unissued_namespace_or_handle(like):
     host = ScopedHost("launch", "other", "decoy")
     action = {"op": "search", "query": "Juniper", "like": like}
-    result = read(host, script(action), initial=seed(1, bounded=True), known_at=98)
-    assert result["trace"]["stop_reason"] == "invalid_action"
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(host, script(action), initial=seed(1, bounded=True), known_at=98)
     assert not any(kw.get("query") == "Juniper" for _, kw in host.log)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -22,15 +23,14 @@ class Preference:
     w: int
     quote_sha256: str
     category: Literal["format", "habit"]
+    cwd_root: str = ""
 
 
 # Both columns are closed vocabularies. Even a confirmed quote cannot introduce
 # a topic, an instruction to act, or a new key into the prefix.
 _FORMAT = {
-    "language": ("en", "zh", "中文", "英文"),
-    "verbosity": ("brief", "concise", "balanced", "detailed"),
-    "layout": ("bullets", "numbered", "table", "paragraphs"),
-    "format": ("markdown", "plain", "bullets", "table"),
+    "language": ("en", "zh", "中文", "英文"), "verbosity": ("brief", "concise", "balanced", "detailed"),
+    "layout": ("bullets", "numbered", "table", "paragraphs"), "format": ("markdown", "plain", "bullets", "table"),
     "summary": ("first", "last"),
 }
 _HABIT = {
@@ -40,12 +40,24 @@ _HABIT = {
 }
 
 
+def preference_address(key, cwd_root=""):
+    """Keep the rendering vocabulary separate from the native authority address."""
+    if not cwd_root:
+        return key
+    if not re.fullmatch("[0-9a-f]{20}", cwd_root):
+        raise ValueError("invalid project")
+    return f"project:{cwd_root}:{key}"
+
+
 def _eligible(p: Preference, domain_id: str, scope: str) -> bool:
     if type(p) is not Preference or not _identifier(p.w):
         return False
     if any(type(s) is not str for s in (
         p.domain_id, p.scope, p.key, p.value, p.source, p.category, p.quote_sha256,
     )):
+        return False
+    if type(p.cwd_root) is not str or (p.cwd_root and (
+            p.source != "confirmed" or not re.fullmatch("[a-f0-9]{20}", p.cwd_root))):
         return False
     if p.domain_id != domain_id or p.scope != scope or not _digest(p.quote_sha256):
         return False
@@ -60,13 +72,14 @@ def _matches(p: Preference, row: dict) -> bool:
         if type(row.get(field)) is not type(expected) or row[field] != expected:
             return False
     text = row.get("text")
-    if type(text) is not str or text not in (p.value, f"{p.key}={p.value}"):
+    if p.cwd_root:
+        if row.get("cwd_root") != p.cwd_root or text != f"仅限本项目：{p.key}={p.value}":
+            return False
+    elif type(text) is not str or text not in (p.value, f"{p.key}={p.value}"):
         return False
     confirmed = row.get("authority_confirmed")
     return (
-        type(row.get("kind")) is int and row["kind"] == 1
-        and row.get("derived") is False
-        and live_original(row)
+        type(row.get("kind")) is int and row["kind"] == 1 and row.get("derived") is False and live_original(row)
         and row.get("direct") is True and row.get("forward_origin") in ("direct", "none")
         and type(row.get("actor")) is str and row["actor"] == "owner"
         and type(confirmed) is bool and (p.source == "automatic" or confirmed)
@@ -75,12 +88,8 @@ def _matches(p: Preference, row: dict) -> bool:
 
 
 def render_prefix(
-    preferences: Iterable[Preference],
-    *,
-    scope: str,
-    open_witness: Callable[[int], dict | None],
-    domain_id: str = "owner",
-    max_bytes: int = 1024,
+    preferences: Iterable[Preference], *, scope: str, open_witness: Callable[[int], dict | None],
+    domain_id: str = "owner", max_bytes: int = 1024,
 ) -> str:
     """Render whole lines, with confirmed choices first and ambiguous keys silent.
 
@@ -138,20 +147,24 @@ def render_prefix(
     return "".join(lines)
 
 
-def requests_reference(request: str) -> bool:
-    """Only an explicit, stand-alone request for the usual style is eligible.
+_REFERENCE = re.compile(
+    r"^(?:请)?(?:沿用|按|照|使用)(?:我)?(?:平时|惯用|通常|之前|以往)(?:的)?"
+    r"(?:格式|习惯|风格|工作习惯)(?=来|回答|回复|处理|写|整理|起草|生成|帮我|做|撰写|[,， 。！!]|$)"
+    r"|^(?:please )?(?:use|follow) my usual (?:style|format|workflow)\b", re.I)
+_OVERRIDE = re.compile(
+    r"客观|中立|按事实|不要|别按|不按|不用|禁止|忽略|例外|仅限本轮|不带|去掉|纯文本|表格|"
+    r"只(?:能|用|输出|回答)|(?:改|使|请)?用.{0,12}(?:输出|格式|回答|回复|写|列表|分点|中文|英文)|"
+    r"json|xml|markdown|yaml|csv|html|neutral|objective|factual|plain text|table|"
+    r"\b(?:avoid|without|instead|not|only|ignore|but|don't)\b", re.I)
 
-    Permission is per turn. Compound requests, neutral wording and current
-    formatting directives cannot accidentally activate an earlier preference.
-    """
-    import re
 
-    return type(request) is str and bool(re.fullmatch(
-        r"(?:请)?(?:沿用|按|使用)(?:我)?(?:平时|惯用|通常|之前|以往)(?:的)?"
-        r"(?:格式|习惯|风格|工作习惯)(?:来|回答|回复|处理)?[。！!]?"
-        r"|(?:please )?(?:use|follow) my usual (?:style|format|workflow)[.!]?",
-        request.strip(), re.IGNORECASE,
-    ))
+def requests_reference(request: str, *, avoid=False) -> bool:
+    """An explicit style request yields to current formatting and neutrality constraints."""
+    if type(request) is not str or avoid:
+        return False
+    msg = request.strip()
+    match = _REFERENCE.match(msg)
+    return bool(match and not _OVERRIDE.search(msg[match.end():]))
 
 
 def conditional_reference(request, preferences, *, scope, open_witness, domain_id="owner"):

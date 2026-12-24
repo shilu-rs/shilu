@@ -9,30 +9,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PERIODS = {
-    "大前天": ("day", -3),
-    "前天": ("day", -2),
-    "昨天": ("day", -1),
-    "今天": ("day", 0),
-    "上周": ("week", -1),
-    "本周": ("week", 0),
-    "上个月": ("month", -1),
-    "本月": ("month", 0),
-    "上季度": ("quarter", -1),
-    "本季度": ("quarter", 0),
-    "去年": ("year", -1),
-    "今年": ("year", 0),
+    "大前天": ("day", -3), "前天": ("day", -2), "昨天": ("day", -1), "今天": ("day", 0), "上周": ("week", -1),
+    "本周": ("week", 0), "上个月": ("month", -1), "本月": ("month", 0), "上季度": ("quarter", -1), "本季度": ("quarter", 0),
+    "去年": ("year", -1), "今年": ("year", 0),
 }
 _ALIASES = {
-    "day before yesterday": "前天",
-    "yesterday": "昨天",
-    "today": "今天",
-    "last week": "上周",
-    "this week": "本周",
-    "last month": "上个月",
-    "this month": "本月",
-    "last quarter": "上季度",
-    "this quarter": "本季度",
-    "last year": "去年",
+    "day before yesterday": "前天", "yesterday": "昨天", "today": "今天", "last week": "上周", "this week": "本周",
+    "last month": "上个月", "this month": "本月", "last quarter": "上季度", "this quarter": "本季度", "last year": "去年",
     "this year": "今年",
 }
 _WEEKDAYS = "一二三四五六日"
@@ -65,14 +48,12 @@ _OPEN_START = re.compile(
 )
 _OPEN_END = re.compile(
     r"\s*(?:以来|之前|之后|以前|以后|之间|左右|前后|前|后|起(?:\W|$|算)|(?:到|至)(?:今|现在|\s*\d)|"
-    r"\b(?:ago|onwards?|through|until|of)\b)",
-    re.IGNORECASE,
+    r"\b(?:ago|onwards?|through|until|of)\b)", re.IGNORECASE,
 )
 _UNSUPPORTED_SUFFIX = re.compile(
     r"\s*(?:(?:的\s*)?[QＱ]\s*[\d一二三四]|周末|星期|[初末底中]|[上中下]旬|"
     r"上半年|下半年|年底|季度末|"
-    r"(?:的\s*)?(?:第\s*)?[\d零〇一二两三四五六七八九十廿卅]+\s*(?:年|季|月|周|日|天|号))",
-    re.IGNORECASE,
+    r"(?:的\s*)?(?:第\s*)?[\d零〇一二两三四五六七八九十廿卅]+\s*(?:年|季|月|周|日|天|号))", re.IGNORECASE,
 )
 
 
@@ -178,8 +159,7 @@ _BUSINESS_NUMBER_GUARD = re.compile(
     r"|\d{3,4}\s*(?:沟通会|会议|会|签批|文件|附件)(?:\.[A-Za-z0-9]+)?"
     r"|\d{3,4}(?:\.[A-Za-z0-9]{1,8})\b"
     r"|(?<!\d)\d+(?:天|件|元|g|kg|毫升|ml|斤|盒|箱)(?!\w)"
-    r")",
-    re.IGNORECASE,
+    r")", re.IGNORECASE,
 )
 _DATE_SCOPE_GUARD = re.compile(
     r"(?:截至|截止|不是|排除|除了|之前|之后|以前|以后|以来|起|春节前|\b(?:before|after|until|since|except|excluding|ago|onwards?)\b)",
@@ -187,8 +167,7 @@ _DATE_SCOPE_GUARD = re.compile(
 )
 _MODEL_CANDIDATE = re.compile(
     r"(?:上半年|下半年|第[一二三四1-4]季度|季度末|年底|前(?:一|两|[0-9一二三四五六七八九十]+)周|近半年|"
-    r"[一二三四五六七八九十两0-9]+个月前|前年|大前年|春节|中秋|国庆|元旦|双十一|\bQ[1-4]\b)",
-    re.IGNORECASE,
+    r"[一二三四五六七八九十两0-9]+个月前|前年|大前年|春节|中秋|国庆|元旦|双十一|\bQ[1-4]\b)", re.IGNORECASE,
 )
 _INVALID_QUARTER = re.compile(r"(?:Q\s*(?:0|[5-9]|[1-9][0-9]+)|第\s*[0-9])", re.IGNORECASE)
 
@@ -244,9 +223,7 @@ def _guarded_model_window(query: str, now: datetime) -> RelativeTimeWindow | Non
     return RelativeTimeWindow(query, start_us, end_us, tz_name, 0.85, "hs-date-1")
 
 
-def parse_relative_time(
-    query: str, now: datetime, *, use_model: bool = True
-) -> RelativeTimeWindow | None:
+def parse_relative_time(query: str, now: datetime, *, use_model: bool = True) -> RelativeTimeWindow | None:
     """Resolve one supported phrase, returning ``None`` when it is ambiguous.
 
     Calendar periods use local midnight, with Monday as the first day of the

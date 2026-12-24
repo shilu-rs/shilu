@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.1] · 2026-12-25
+
+Cross-platform reliability, daily memory ergonomics, and deep `shilu-rightbrain` subtraction on top of `v0.3.0`, keeping schema 7, the four public read primitives (`locate`, `resolve`, `collect`, `open`), and zero text vectors unchanged.
+
+### Reliability & Cross-Platform Fixes
+
+- **Windows stdio MCP lock ownership (`crates/shilu`)**: Only unlock the store gate after it was acquired, fixing Windows `ERROR_NOT_LOCKED (os error 158)` on invalid JSON-RPC frames and adding cross-frame recovery assertions.
+- **Overlapping neighbor-window proofs (`shilu-rightbrain`)**: Accept legitimate prefix-length differences across overlapping 8-byte neighbor probes when immutable metadata, `quote_sha256`, `offset`, `total_bytes`, `range_sha256`, and exact byte-prefix checks all match; retain the longer verified proof and continue rejecting any tampering with `EvidenceChanged`.
+
+### Daily Memory Experience & Upstream Unification
+
+- **Explicit remember & refusal receipts**: Allow ordinary quotes and book titles inside remembered content, support direct phrasing without separators, and emit an explicit one-line refusal whenever a remember command is blocked by safety or scope rules instead of silently falling through.
+- **Unified numbered view, scoped corrections & two-step confirm erasure**: Combine active L1 explicit records and verified sealed memos into one numbered view with duplicate-summary folding, project-qualified preference keys (`project:<cwd_root>:<key>`), targeted `SUPERSEDE` corrections, one-turn exceptions, and fail-closed two-step delete confirmation bound to exact logical record and `plan_hash`.
+- **Compound style reference & notification controls**: Recognize natural spoken compound preference requests while yielding 100% to explicit current-turn formatting or neutrality directives; add mute status inspection, explicit restore (clearing both permanent mute and passive backoff), and skip-once feedback.
+- **On-demand daily briefing & upstream scheduler**: Add opt-in `daily_read` with verified weekly rollups, entity coordinates, non-engineering meta-dialogue filtering, and cited decision output; move the generic stateless experience router (`experience.py`) and cross-tick `PersistentHttpBudget` incremental memo scheduler (`scheduler.py`) into `shilu-rightbrain`.
+
+### Architecture Subtraction
+
+- Reduced `shilu-rightbrain` source from `9,160` to `6,991` LOC (net `-2,169` LOC even after adding the unified experience router, daily briefing, and incremental scheduler) by retiring superseded planner shells (`agentic.py`, `evidence_set.py`), standalone timeline engines (`shilu_timeline.py`, `_timeline_read.py`), and unused legacy modules (`episode_map.py`, `handoff_worker.py`, `s3_rules.py`, `profile_focus.py`), while preserving `read_full`, `execute_query`, and `region.py` (`render_region`) behavior intact.
+
 ## [0.3.0] · 2026-12-24
 
 First unified release continuing directly from `v0.2.1` with two clear editions (**Shilu Core** and **Shilu Full**), combining all offline milestones built after `v0.2.1` (retrieval, cryptographically sealed memos, read-first dialogue, multimodal parsers, encrypted sync, and proactive signals) into one clean, cross-platform release.

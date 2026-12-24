@@ -1,12 +1,10 @@
 """D23 read-first regressions with local, scripted decisions only."""
 
-import json
 from copy import deepcopy
 from hashlib import sha256
 
 import pytest
-from shilu_rightbrain._investigation import action
-from shilu_rightbrain.agentic import Direct
+from shilu_rightbrain._working_set import Direct, action
 from shilu_rightbrain.query import EvidenceChanged
 from test_agentic import PNG, Host, document, read, script, seed, state
 
@@ -32,28 +30,6 @@ def assert_receipt(receipt, original, view):
     assert receipt["raw_sha256"] == sha256(raw).hexdigest()
 
 
-@pytest.mark.parametrize("index", [3, 6, 8])
-def test_confirmation_beyond_leading_hits_preserves_all_view_receipts(index):
-    host = Host(*(f"record {i}" for i in range(1, 10)))
-    ref = f"w{index}"
-    shown = {}
-
-    def decide(system, content):
-        ctx = state(system, content)
-        if ctx["step"] == 1:
-            return '{"op":"search","query":"record"}'
-        shown.update((r["id"], r["text"]) for r in ctx["evidence"])
-        return json.dumps({"op": "stop", "evidence": [ref]})
-
-    result = read(host, decide, initial=seed())
-    trace = result["trace"]
-    assert result["witnesses"] == [index] and trace["decisions"][ref] == "explicit"
-    assert trace["confirmed"] == [ref] and f"record {index}" in result["text"]
-    assert trace["visible"].keys() == shown.keys() == {f"w{i}" for i in range(1, 9)}
-    for handle, view in shown.items():
-        assert_receipt(trace["visible"][handle], host.rows[int(handle[1:])], view)
-
-
 def test_zero_action_direct_keeps_empty_seed_untouched_and_browse_body_private():
     host = Host("unopened body")
     initial = seed(browse_ids=[1])
@@ -65,7 +41,7 @@ def test_zero_action_direct_keeps_empty_seed_untouched_and_browse_body_private()
         assert "unopened body" not in str(content)
         return Direct("insufficient evidence")
 
-    result = read(host, decide, initial=initial, attest=True)
+    result = read(host, decide, initial=initial)
     assert initial == before
     assert result["answer"] == "insufficient evidence"
     assert result["text"] == "" and result["images"] == () and not result["witnesses"]
@@ -79,7 +55,7 @@ def test_attested_direct_binds_each_seed_frame_and_excludes_browse_only():
     doc = document()
     frames = [seed(1)["text"], doc["text"]]
     initial = seed(1, text="\n".join(frames), docs={"d1": doc}, included_docs=["d1"], browse_ids=[2])
-    result = read(Host("launch", "unopened"), script(Direct("done")), initial=initial, attest=True)
+    result = read(Host("launch", "unopened"), script(Direct("done")), initial=initial)
     assert result["answer"] == "done" and result["text"] == initial["text"]
     trace = result["trace"]
     assert not trace["visible"] and trace["first_proof"].keys() == {"w1", "d1"}
@@ -96,7 +72,7 @@ def test_attested_direct_binds_each_seed_frame_and_excludes_browse_only():
 ])
 def test_missing_forged_or_duplicate_seed_frame_blocks_first_decision(text):
     with pytest.raises(EvidenceChanged):
-        read(Host("launch", "forged"), script(), initial=seed(1, text=text, browse_ids=[2]), attest=True)
+        read(Host("launch", "forged"), script(), initial=seed(1, text=text, browse_ids=[2]))
 
 
 @pytest.mark.parametrize("op, limit", [("open", 8192), ("search", 4096)])
@@ -160,7 +136,6 @@ def test_all_document_titles_survive_menu_limit():
 
 def test_supplied_image_is_invalid_before_render():
     initial = seed(text="physical page 1",images=(PNG,), pages=[1])
-    result = read(Host(), script({"op": "page", "page": 1}), initial=initial, pdf=b"x",
-                  page_count=2, render=lambda *a, **kw: pytest.fail("re-rendered seed page"))
-    assert result["trace"]["actions"] == 0 and result["images"] == (PNG,)
-    assert result["trace"]["stop_reason"] == "invalid_action"
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(Host(), script({"op": "page", "page": 1}), initial=initial, pdf=b"x",
+             page_count=2, render=lambda *a, **kw: pytest.fail("re-rendered seed page"))

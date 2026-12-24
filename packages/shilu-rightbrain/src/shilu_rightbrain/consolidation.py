@@ -33,28 +33,9 @@ def compile_with_bisection(
         return result, bad_left + bad_right
 
 
-def dedup_recall(rows: Iterable[Mapping[str, Any]], *, key: str = "state_key") -> list[dict[str, Any]]:
-    """Deduplicate the full interleaved stream without truncating it."""
-    chosen: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
-    for raw in rows:
-        row = dict(raw)
-        identity = str(row.get(key, row.get("event_id", "")))
-        if identity not in chosen:
-            order.append(identity)
-        chosen[identity] = row
-    return [chosen[item] for item in order]
-
-
 def should_run_consolidation(
-    *,
-    last_run_us: int,
-    now_us: int,
-    unread_sessions: int,
-    unread_witnesses: int,
-    min_interval_seconds: int = 3600,
-    min_unread_sessions: int = 2,
-    min_unread_witnesses: int = 10,
+    *, last_run_us: int, now_us: int, unread_sessions: int, unread_witnesses: int,
+    min_interval_seconds: int = 3600, min_unread_sessions: int = 2, min_unread_witnesses: int = 10,
     max_silence_seconds: int = 86_400,
 ) -> tuple[bool, str]:
     """Hybrid time-window x unread-volume watermark gate with zero-delta fast exit."""
@@ -147,8 +128,7 @@ class ConsolidationRunner:
         self.max_calls = max_calls
 
     def run(
-        self, rows: Iterable[Mapping[str, Any]], *, current_count: int,
-        periods: Sequence[str] = GRANULARITIES,
+        self, rows: Iterable[Mapping[str, Any]], *, current_count: int, periods: Sequence[str] = GRANULARITIES,
         last_run_us: int | None = None, now_us: int | None = None,
     ) -> RunReport:
         if type(current_count) is not int or current_count < 0:
@@ -222,8 +202,7 @@ class ConsolidationRunner:
         if pending and last_run_us is not None:
             ready, reason = should_run_consolidation(
                 last_run_us=last_run_us, now_us=time.time_ns() // 1000 if now_us is None else now_us,
-                unread_sessions=len({s.session for s in pending if s.session}),
-                unread_witnesses=len(pending),
+                unread_sessions=len({s.session for s in pending if s.session}), unread_witnesses=len(pending),
                 min_interval_seconds=cfg.weekly_interval_seconds if "week" in periods else cfg.monthly_interval_seconds,
                 min_unread_sessions=cfg.min_unread_sessions, min_unread_witnesses=cfg.min_unread_witnesses,
                 max_silence_seconds=cfg.max_silence_seconds,

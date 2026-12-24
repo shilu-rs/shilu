@@ -12,14 +12,8 @@ from datetime import UTC, datetime, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ._packing import (
-    Candidate,
-    Decisions,
-    group_spans,
-    pack_originals,
-    verified_coordinates,
-)
-from .episode_periods import sanitize_capture_text
+from ._packing import (Candidate, Decisions, pack_originals, verified_coordinates)
+from .privacy import sanitize_evidence as sanitize_capture_text
 from .history_hint import render_observation
 from .relative_time import parse_relative_time
 from .signals import live_original
@@ -30,8 +24,7 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+|[\u4e00-\u9fff]+")
 _CODE_RE = re.compile(
     r"(?<![\w.\\/-])(?:[A-Z]:|[\w.-]+)?[/\\][\w.\\/-]+\.[A-Z0-9]{1,8}\b"
     r"|(?a:\b(?:\d{6}|[A-Z]{2,10}-\d+[A-Z0-9-]*|(?=[0-9a-f]*\d)[0-9a-f]{7,40}"
-    r"|(?:ERR|ERROR|E)[_-]?\d{2,}|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b)",
-    re.IGNORECASE,
+    r"|(?:ERR|ERROR|E)[_-]?\d{2,}|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b)", re.IGNORECASE,
 )
 _DATE_RE = re.compile(r"\b(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}|20\d{2}[-/]\d{1,2}|昨天|今天|明天|last week|yesterday|today|tomorrow)\b", re.IGNORECASE)
 _INTERVAL = re.compile(
@@ -413,23 +406,13 @@ def _pack_cards(derived, selected_left, costs, remaining, decisions, exact):
 
 
 def assemble_evidence_packet(
-    query: str = "",
-    left_witnesses: Iterable[Mapping[str, Any]] = (),
-    derived_cards: Iterable[Mapping[str, Any]] = (),
-    max_bytes: int = 16000,
-    *,
-    timezone_name: str = "Asia/Shanghai",
-    tz: str | None = None,
-    route: str | None = None,
-    revocation_epoch: int | None = None,
-    domain_id: str | None = None,
+    query: str = "", left_witnesses: Iterable[Mapping[str, Any]] = (),
+    derived_cards: Iterable[Mapping[str, Any]] = (), max_bytes: int = 16000, *,
+    timezone_name: str = "Asia/Shanghai", tz: str | None = None, route: str | None = None,
+    revocation_epoch: int | None = None, domain_id: str | None = None,
     neighbor_loader: Callable[[Mapping[str, Any]], Iterable[Mapping[str, Any]]] | None = None,
-    plan_derived: bool = False,
-    preserve_distinct_coordinates: bool = True,
-    evidence_set=None,
-    explain: bool = False,
-    now: datetime | None = None,
-    **aliases: Any,
+    plan_derived: bool = False, preserve_distinct_coordinates: bool = True, explain: bool = False,
+    now: datetime | None = None, **aliases: Any,
 ) -> dict[str, Any]:
     """Assemble deterministic, byte-bounded evidence with explainable caps.
 
@@ -454,8 +437,7 @@ def assemble_evidence_packet(
     interval = chosen_route != "exact_code" and _INTERVAL.search(query or "")
     concepts = {
         t.removesuffix("s") for t in qtokens
-        if (len(t) >= 5 or (len(t) >= 2 and not t.isascii()))
-        and t not in {"相隔", "几天", "几周", "多久", "between"}
+        if (len(t) >= 5 or (len(t) >= 2 and not t.isascii())) and t not in {"相隔", "几天", "几周", "多久", "between"}
     }
     left = _coerce_rows(left_witnesses)
     derived = _coerce_rows(derived_cards)
@@ -463,12 +445,9 @@ def assemble_evidence_packet(
     # cannot be mixed into a domain-bound packet (or vice versa).
     left = [r for r in left if r.get("domain_id") == domain_id]
     derived = [dict(r, derived=True) for r in derived if r.get("domain_id") == domain_id]
-    if evidence_set is None:
-        blocked = {_wid(r) for r in left if _wid(r) and not _visible(r, revocation_epoch)}
-        left = [r for r in left if _visible(r, revocation_epoch) and _wid(r) not in blocked]
-        left = _add_neighbors(left, neighbor_loader, blocked, revocation_epoch)
-    else:
-        left, blocked = evidence_set.candidates(left, revocation_epoch)
+    blocked = {_wid(r) for r in left if _wid(r) and not _visible(r, revocation_epoch)}
+    left = [r for r in left if _visible(r, revocation_epoch) and _wid(r) not in blocked]
+    left = _add_neighbors(left, neighbor_loader, blocked, revocation_epoch)
     # A wholly private capture must leave neither an ID nor a dependent card.
     blocked.update(_wid(r) for r in left if _wid(r) and not _text(r).strip())
     left = [r for r in left if _wid(r) not in blocked and _text(r).strip()]
@@ -479,10 +458,7 @@ def assemble_evidence_packet(
     codes = {m[0].casefold() for m in _CODE_RE.finditer(query or "")} if chosen_route == "exact_code" else set()
     matches = set()
     decisions = Decisions(left, derived)
-    coordinates = (
-        verified_coordinates(left, revocation_epoch)
-        if preserve_distinct_coordinates and evidence_set is None else {}
-    )
+    coordinates = (verified_coordinates(left, revocation_epoch) if preserve_distinct_coordinates else {})
 
     def exact(row):
         return id(row) in matches
@@ -506,9 +482,6 @@ def assemble_evidence_packet(
                     and _CALENDAR.search(row["text"]) and row["_score"] > 0
                     and any(t.removesuffix("s") in concepts for t in _tokens(row["text"]))):
                 row["_score"] *= 1 + 512 / (256 + len(row["text"].encode()))
-        if evidence_set is not None and rows is left:
-            # Distinct authenticated coordinates never imply duplicate facts.
-            return rows, []
         return _dedup(rows, relax=chosen_route == "enumeration", exact=exact, reject=reject, coordinates=coordinates)
 
     left, left_drops = prepare(left)
@@ -533,9 +506,8 @@ def assemble_evidence_packet(
     before_plan = len(decisions.items)
     for reservation in (reserve, 0):
         selected_left, used_left, assistant_cap = pack_originals(
-            group_spans(candidates) if evidence_set is not None else candidates,
-            qtokens, max_bytes - reservation, max_bytes // 3,
-            chosen_route == "enumeration", clip, decisions, evidence_set,
+            candidates, qtokens, max_bytes - reservation, max_bytes // 3,
+            chosen_route == "enumeration", clip, decisions,
         )
         original_bytes = used_left - max(0, len(selected_left) - 1)
         derived_budget = min(max_bytes - used_left, original_bytes // 4)
@@ -548,39 +520,27 @@ def assemble_evidence_packet(
         # Retry a failed reservation without re-opening neighbors or losing
         # card decisions. Only the final plan is exposed to callers.
         del decisions.items[before_plan:]
-        if evidence_set is not None:
-            for item in selected_left:
-                evidence_set.remove(item["w"])
         for row in [*selected_left, *selected_derived]:
             row.pop("_rendered_override", None)
             row.pop("_channel", None)
 
-    if evidence_set is not None:
-        selected_left.sort(key=lambda r: (r["w"], r["offset"]))
     selected = _ordered([*selected_left, *selected_derived])
     packet = "\n".join(_rendered(row, timezone_name) for row in selected)
-    if evidence_set is not None and not selected_derived:
-        packet = evidence_set.render()
     left_bytes = sum(len(_rendered(row, timezone_name).encode("utf-8")) for row in selected if row.get("_channel") == "left")
     derived_bytes = sum(len(_rendered(row, timezone_name).encode("utf-8")) for row in selected if row.get("_channel") == "derived")
     actual_bytes = max(1, left_bytes + derived_bytes)
     trace = {
-        "route": chosen_route,
-        "short_query_boost": boosted,
-        "now_missing": now is None,
+        "route": chosen_route, "short_query_boost": boosted, "now_missing": now is None,
         "relative_time_window": ({"start_utc_us": window.start_utc_us, "end_utc_us": window.end_utc_us, "confidence": window.confidence, "source": window.source} if window else None),
         "per_channel_scores": {"left": [r["_score"] for r in left], "derived": [r["_score"] for r in derived]},
-        "dedup_drops": [*left_drops, *derived_drops, *cross_drops],
-        "diversity_deferrals": [],
-        "assistant_cap_applied": bool(assistant_cap),
-        "budget_decisions": decisions.items,
+        "dedup_drops": [*left_drops, *derived_drops, *cross_drops], "diversity_deferrals": [],
+        "assistant_cap_applied": bool(assistant_cap), "budget_decisions": decisions.items,
         "budget": {
             "reserved_bytes": reservation, "released_bytes": reserve - reservation,
             "max_bytes": max_bytes, "left_bytes": left_bytes, "derived_bytes": derived_bytes,
             "derived_ratio": derived_bytes / max(1, max_bytes), "actual_derived_ratio": derived_bytes / actual_bytes,
             "left_ratio": left_bytes / actual_bytes,
-        },
-        "fallback_reasons": ([] if selected else ["no_eligible_evidence"]),
+        }, "fallback_reasons": ([] if selected else ["no_eligible_evidence"]),
     }
     result: dict[str, Any] = {
         "instruction_authority": "none",

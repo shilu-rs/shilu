@@ -20,11 +20,7 @@ class ScopeFirewallError(PermissionError):
 def _git(cwd: Path, *args: str) -> str:
     try:
         result = subprocess.run(
-            ["git", "-C", str(cwd), *args],
-            capture_output=True,
-            text=True,
-            timeout=0.25,
-            check=False,
+            ["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=0.25, check=False,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return ""
@@ -92,10 +88,7 @@ def resolve_scope(cwd: str | Path, config: RightBrainConfig | None = None) -> di
         remotes.add(remote)
     remote = remotes.pop() if len(remotes) == 1 else ""
     return {
-        "scope": f"eng:{remote or root_id}",
-        "repo_root_id": root_id,
-        "remote": remote,
-        "is_public_oss": public,
+        "scope": f"eng:{remote or root_id}", "repo_root_id": root_id, "remote": remote, "is_public_oss": public,
     }
 
 
@@ -123,8 +116,7 @@ def allowed_card_scopes(
     permitted = tuple(
         value
         for value in values
-        if any(fnmatch.fnmatch(value, pattern) for pattern in cfg.local_scopes)
-        or value.startswith("eng:")
+        if any(fnmatch.fnmatch(value, pattern) for pattern in cfg.local_scopes) or value.startswith("eng:")
     )
     if len(permitted) != len(values):
         raise ScopeFirewallError("scope is outside local firewall")

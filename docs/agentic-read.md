@@ -16,8 +16,7 @@ Seed text consists of framed originals, titled attachments or page captions. The
 
 Search returns whole authorized originals within a 16 KiB per-step allowance. Long originals return a centered section and an eligible handle for a focused open. Use open for titled attachments and specific sections, neighbors for verified adjacent turns, and page for unseen pages. These actions use the existing scoped read interface. The first two requests may answer directly. Following a second action, the final request retains text and native tool exchanges with tool choice none and no tools. Previously sent images are never resent. Actual provider cache hits and continued visual availability depend on the transport.
 
-The lower-level read_agentic callback interface remains available for scripted investigation. Seed attestation defaults on. A caller using that interface owns its presentation and terminal transport. Use read_full when verifying model-visible material. Never reuse a result after permission, epoch, scope or original verification fails.
-
+For scripted investigations, pass a local transport to `read_full`. Never reuse a result after permission, epoch, scope or original verification fails.
 
 Supply `snapshot` as a three-element sequence containing the cursor string, nonnegative integer revocation epoch and nonnegative integer searchable sequence, in that order. The reader rejects an absent or inconsistent snapshot before model disclosure.
 

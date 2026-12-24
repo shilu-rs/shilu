@@ -3,8 +3,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
+from shilu_rightbrain._query_session import _Scoped
 from shilu_rightbrain._read_boundary import EvidenceChanged, as_of, prepare
-from shilu_rightbrain.agentic import _Scoped
 from shilu_rightbrain.read_first import read_full
 
 NOW = datetime(2026, 6, 1, tzinfo=timezone(timedelta(hours=8)))

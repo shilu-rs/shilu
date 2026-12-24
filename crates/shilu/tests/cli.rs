@@ -125,6 +125,8 @@ fn stdio_tool_policy_and_frame_recovery() {
                 rpc("open", json!({"witnesses":[1],"query":"M2"})),
                 rpc("open", json!({"ranges":[{"w":1,"offset":6,"length":2}]})),
                 rpc("spans", json!({"witness":1,"query":"M2"})),
+                json!({"id":4,"method":"tools/list","jsonrpc":"1.0"}),
+                json!({"id":5,"method":"tools/list","jsonrpc":"2.0"}),
             ] {
                 writeln!(pipe, "{msg}").unwrap();
             }
@@ -139,7 +141,11 @@ fn stdio_tool_policy_and_frame_recovery() {
                     serde_json::from_slice(b).unwrap()
                 })
                 .collect();
-            assert_eq!(resp.len(), 7);
+            assert_eq!(resp.len(), 9);
+            assert_eq!(resp[7]["id"], 4);
+            assert_eq!(resp[7]["error"]["code"], -32602);
+            assert_eq!(resp[8]["id"], 5);
+            assert_eq!(resp[8]["result"]["tools"], resp[1]["result"]["tools"]);
             let tools = resp[1]["result"]["tools"].as_array().unwrap();
             let open = tools.iter().find(|tool| tool["name"] == "open").unwrap();
             for key in ["query", "ranges", "page_token"] {

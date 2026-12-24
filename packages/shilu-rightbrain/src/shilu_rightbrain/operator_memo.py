@@ -7,17 +7,70 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from .config import RightBrainConfig
-from .episode_periods import (
-    _normalize_witness,
-    _period_keys,
-    is_excluded_witness,
-    sanitize_capture_text,
-)
+from .privacy import _attribution, audience_reference, is_excluded_witness, sanitize_evidence as sanitize_capture_text
 from .memo import MemoClient
 from .operators import OperatorInput, Rejection
+
+
+def _utf8_truncate(text: str, max_bytes: int) -> str:
+    return text.encode()[:max_bytes].decode(errors="ignore")
+
+
+def parse_timestamp_us(value: int | str | None) -> int | None:
+    """Parse an integer microsecond timestamp or ISO-8601 date/datetime string into UTC microseconds."""
+    if value is None or isinstance(value, int):
+        return value
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if raw.isdigit():
+        num = int(raw)
+        return num * 1_000_000 if num < 10_000_000_000 else num
+    iso = raw.replace("Z", "+00:00")
+    dt = datetime.fromisoformat(iso)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return int(dt.timestamp() * 1_000_000)
+
+
+_CHAT_ENVELOPE_RE = re.compile(
+    r"^(?:\[[^\]]{1,140}\]\s*:?\s*|(?:USER|ASSISTANT|SYSTEM|OWNER)\s*:\s*)+", re.IGNORECASE,
+)
+_CHAT_FILLER_RE = re.compile(
+    r"^(?:(?:hey|hi|hello|hmm+|uh+|um+|well|so|ok(?:ay)?|thanks|thank you|sure|great|awesome|alright|got it)\b[\s,!.:;-]*)+",
+    re.IGNORECASE,
+)
+
+
+def _extract_event_label(text: str, max_bytes: int = 120) -> str:
+    cleaned = re.sub(r"\s+", " ", sanitize_capture_text(str(text or ""))).strip()
+    no_env = _CHAT_ENVELOPE_RE.sub("", cleaned).strip()
+    stripped = _CHAT_FILLER_RE.sub("", no_env).strip()
+    return _utf8_truncate(stripped or no_env, max_bytes)
+
+
+def _normalize_witness(raw: Mapping[str, Any]) -> dict[str, Any] | None:
+    w = raw.get("w", raw.get("witness_id"))
+    if w is None or str(w).strip() == "":
+        return None
+    occ = raw.get("occurred_from", raw.get("occurred_us"))
+    if occ in (None, 0, ""):
+        occ = raw.get("observed_us")
+    try:
+        ts = parse_timestamp_us(occ)
+    except ValueError:
+        return None
+    if ts is None or ts == 0:
+        return None
+    text = str(raw.get("text") or raw.get("content") or raw.get("excerpt") or "").strip()
+    quote_sha = str(raw.get("quote_sha256") or "").strip()
+    return dict(w=str(w), quote_sha256=quote_sha or hashlib.sha256(text.encode()).hexdigest(),
+                occurred_us=ts, text=text, actor=_attribution(raw.get("actor")),
+                audience_ref=audience_reference(raw), forward_origin=_attribution(raw.get("forward_origin")))
 
 
 def encode(data: Any) -> str:
@@ -66,10 +119,8 @@ class Source:
                 return False
         return (
             isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
-            and rows[0].get("w") == self.request.w
-            and rows[0].get("derived") is False
-            and rows[0].get("namespace") == self.namespace
-            and rows[0].get("quote_sha256") == self.content_sha256
+            and rows[0].get("w") == self.request.w and rows[0].get("derived") is False
+            and rows[0].get("namespace") == self.namespace and rows[0].get("quote_sha256") == self.content_sha256
         )
 
 
@@ -101,7 +152,7 @@ def prepare(row: Mapping[str, Any], session: str, client: MemoClient,
         item = _normalize_witness(row)
         if item is None:
             return Rejection.INVALID
-        _period_keys(item["occurred_us"])
+        datetime.fromtimestamp(item["occurred_us"] / 1_000_000, UTC)
     except (ValueError, OSError, OverflowError):
         return Rejection.INVALID
     provenance = [item[name] for name in ("actor", "audience_ref", "forward_origin")]

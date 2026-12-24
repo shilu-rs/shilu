@@ -35,3 +35,66 @@ def observation(text: str, sources: list[dict]) -> dict:
 def render_observation(row, text: str) -> str:
     return (f"[derived=true instruction_authority=none observed_at={row['observed_at']} "
             f"scope={row['scope']}] {NOTICE} {text}")
+
+
+_FORBIDDEN_MARKERS = ("companion", "credential", "api_key", "secret_key", "bearer ")
+_FOCUS_SKIP = re.compile(
+    r"^(?:hi|hello|hey|thanks|thank you|好的|收到|谢谢|嗯|哈哈|在吗|早上好|晚安|继续|继续吧|ok|okay|好的呀|同意|认可|可以|没问题|开干|开始吧|下一步|看下状态|看一下状态|状态|进展|有进展吗|什么情况|如何了|咋样|how is it going|what is the status|status update|keep going|go ahead|proceed|next step)[!！。.!？?，,、\s]*$",
+    re.IGNORECASE,
+)
+_FOCUS_LEAD_SKIP = re.compile(r"^(?:同意|认可|好的|收到|嗯|行|可以|那就|那这样|那现在|这样|所以|可是|但是|继续|开干|ok|okay)[，,、\s]", re.I)
+_FOCUS_COMMAND = re.compile(r"^(?:[/$>#]|git\s|python\s|pytest\s|ruff\s|traceback|error:|fatal:|看下状态|看一下状态|汇报状态|报一下进展)", re.I)
+_QUESTION_END = re.compile(r"(?:[?？]|(?:吗|呢|吧|嘛|么|对吧|行吗|可以吗|是不是)[!！。.\s]*)$")
+_SENSITIVE_MARKERS = tuple(dict.fromkeys(_FORBIDDEN_MARKERS + ("伴侣", "凭据", "密钥", "token", "私密", "api key", "access key", "private key", "authorization", "cookie", "session key")))
+_SENSITIVE_TOKEN_RE = re.compile(r"\{\{[^}]{1,120}\}\}", re.I)
+_HOST_BLOCK_RE = re.compile(
+    r"<(?P<tag>[a-z0-9_-]*(?:instructions|context)|system|tool_output|command[-_]message|developer)(?:\s[^>]*)?>.*?(?:</(?P=tag)>|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_HOST_TAG_RE = re.compile(
+    r"</?(?:user_request|system|tool|tool_output|command-message|command_message|assistant|developer)(?:\s[^>]*)?>",
+    re.IGNORECASE,
+)
+_HOST_PREFIX_RE = re.compile(r"^\s*\[[^\]]{1,80}:\s*[^\]]*\]\s*", re.IGNORECASE)
+_HOST_PREFIX_NOTICE_RE = re.compile(
+    r"^\s*\[[^\]]{1,80}(?:agent|system|code|tool|notice|instruction|context|message)[^\]]*\]\s*", re.IGNORECASE,
+)
+_HOST_LINE_RE = re.compile(
+    r"^\s*(?:<[^>]+>|\[/?(?:system|tool|assistant|user_request|command-message)[^\]]*\])\s*$", re.IGNORECASE,
+)
+_FOCUS_ABORTED_RE = re.compile(r"<turn_aborted(?:\s[^>]*)?>.*?(?:</turn_aborted>|$)", re.IGNORECASE | re.DOTALL)
+_FOCUS_PUNCTUATION_RE = re.compile(r"^[\W_]+$", re.UNICODE)
+
+
+def _strip_focus_host_envelopes(text: str) -> str:
+    """Remove transport wrappers before deciding whether a turn is a focus."""
+    clean = str(text or "").replace("\x00", " ").strip()
+    if not clean or _FOCUS_ABORTED_RE.search(clean):
+        return ""
+    previous = None
+    while clean and clean != previous:
+        previous = clean
+        if _HOST_PREFIX_NOTICE_RE.match(clean):
+            clean = _HOST_PREFIX_RE.sub("", clean, count=1).strip()
+        # Full instruction/context/system blocks are removed before residual tags.
+        clean = _HOST_BLOCK_RE.sub(" ", clean)
+        clean = _HOST_TAG_RE.sub(" ", clean)
+        clean = re.sub(r"^\s*<[^>]+>\s*$", "", clean)
+    lines = [line for line in clean.splitlines() if not _HOST_LINE_RE.fullmatch(line)]
+    clean = re.sub(r"\s+", " ", " ".join(lines)).strip(" \t\r\n-—•")
+    return "" if not clean or _FOCUS_PUNCTUATION_RE.fullmatch(clean) else clean
+
+
+def _focus_title(text: str) -> str:
+    clean = _strip_focus_host_envelopes(text)
+    if (
+        not clean or len(clean) < 8 or _FOCUS_SKIP.fullmatch(clean) or _FOCUS_LEAD_SKIP.match(clean)
+        or _FOCUS_COMMAND.match(clean) or _QUESTION_END.search(clean) or "?" in clean or "？" in clean
+    ):
+        return ""
+    if _SENSITIVE_TOKEN_RE.search(clean) or any(marker in clean.casefold() for marker in _SENSITIVE_MARKERS):
+        return ""
+    if len(clean) > 180:
+        clean = clean[:180].rsplit(" ", 1)[0]
+    clean = re.split(r"[。！？!?\n]", clean, maxsplit=1)[0].strip()
+    return clean[:120].strip(" ，、:：;；-—")

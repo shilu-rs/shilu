@@ -6,17 +6,13 @@ import re
 from datetime import datetime
 from hashlib import sha256
 
-from .episode_periods import audience_reference
+from .privacy import audience_reference
 from .explicit import authority_key
 from .signals import EventSignal, live_original
 
 _DUE = re.compile(r"(?<!\d)(20\d\d)[-/年](\d\d?)[-/月](\d\d?)日?[ T]+(\d\d?):(\d\d)(?![\d:+-]|Z)")
-_COMMIT = re.compile(
-    r"我(?:会|要|负责|承诺)|截止|会前|开会|会议|交付|提醒|\b(?:due|deadline|meeting|I will)\b", re.I
-)
-_CANCEL = re.compile(
-    r"取消|暂缓|延期|改期|无需|不要|不用|\b(?:cancel\w*|postpon\w*|rescheduled)\b", re.I
-)
+_COMMIT = re.compile(r"我(?:会|要|负责|承诺)|截止|会前|开会|会议|交付|提醒|\b(?:due|deadline|meeting|I will)\b", re.I)
+_CANCEL = re.compile(r"取消|暂缓|延期|改期|无需|不要|不用|\b(?:cancel\w*|postpon\w*|rescheduled)\b", re.I)
 
 
 def due_time(text, zone):
@@ -50,17 +46,10 @@ def nominate(row, *, source, scope, topic, session_id, cwd_root, now_us, zone, w
     origin are checked against the original. No chat is bound to a repo by default.
     """
     if (
-        source not in ("host", "chat", "confirmed")
-        or not live_original(row)
-        or row.get("kind") != 1
-        or row.get("derived") is not False
-        or scope not in ("work", "personal")
-        or row.get("scope") != scope
-        or row.get("actor") != "owner"
-        or row.get("forward_origin") != "direct"
-        or not isinstance(topic, str)
-        or not topic.strip()
-        or not session_id
+        source not in ("host", "chat", "confirmed") or not live_original(row) or row.get("kind") != 1
+        or row.get("derived") is not False or scope not in ("work", "personal") or row.get("scope") != scope
+        or row.get("actor") != "owner" or row.get("forward_origin") != "direct" or not isinstance(topic, str)
+        or not topic.strip() or not session_id
     ):
         return None
     session = row.get("session_tag")
@@ -68,19 +57,12 @@ def nominate(row, *, source, scope, topic, session_id, cwd_root, now_us, zone, w
     stamp = row.get("observed_us")
     text = row.get("text")
     if (
-        not isinstance(session, str)
-        or not re.fullmatch("[0-9a-f]{64}", session)
-        or session == _tag(session_id)
-        or type(stamp) is not int
-        or not 0 < stamp <= now_us
-        or not isinstance(text, str)
-        or _tag(text) != row.get("quote_sha256")
-        or audience_reference(row) == "unknown"
+        not isinstance(session, str) or not re.fullmatch("[0-9a-f]{64}", session) or session == _tag(session_id)
+        or type(stamp) is not int or not 0 < stamp <= now_us or not isinstance(text, str)
+        or _tag(text) != row.get("quote_sha256") or audience_reference(row) == "unknown"
     ):
         return None
-    if (source == "host" or (source == "confirmed" and scope == "work")) and (
-        not root or root != cwd_root
-    ):
+    if (source == "host" or (source == "confirmed" and scope == "work")) and (not root or root != cwd_root):
         return None
     if root and root != cwd_root:
         return None
@@ -108,28 +90,11 @@ def nominate(row, *, source, scope, topic, session_id, cwd_root, now_us, zone, w
     else:
         return None
     event = EventSignal(
-        kind,
-        "owner",
-        scope,
-        topic,
-        session,
-        stamp,
-        row["w"],
-        row["quote_sha256"],
-        "owner",
-        audience_reference(row),
-        "direct",
-        waterline,
-        due,
-        cwd_root=root,
+        kind, "owner", scope, topic, session, stamp, row["w"], row["quote_sha256"], "owner",
+        audience_reference(row), "direct", waterline, due, cwd_root=root,
     )
     tag = dict(
-        domain_id="owner",
-        scope=scope,
-        topic=topic,
-        session_id=session,
-        cwd_root=root,
-        due_us=due,
+        domain_id="owner", scope=scope, topic=topic, session_id=session, cwd_root=root, due_us=due,
         waterline=waterline,
     )
     if source == "confirmed":

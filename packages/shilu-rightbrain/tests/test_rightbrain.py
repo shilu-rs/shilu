@@ -3,12 +3,9 @@ from datetime import datetime, timezone
 import pytest
 
 from shilu_rightbrain.config import load_config
-from shilu_rightbrain.consolidation import compile_with_bisection, dedup_recall
-from shilu_rightbrain.handoff_worker import _clean_text, build_deterministic_handoff
+from shilu_rightbrain.consolidation import compile_with_bisection
 from shilu_rightbrain.privacy import sanitize_capture_text
-from shilu_rightbrain.s3_rules import classify_short_reply
 from shilu_rightbrain.relative_time import parse_relative_time
-from shilu_rightbrain.shilu_timeline import _display_key, details
 
 
 def test_disabled_external_config_and_env_override(tmp_path, monkeypatch):
@@ -26,21 +23,6 @@ def test_privacy_private_blocks_and_credentials_are_fail_closed():
     assert 'Bearer abc.def.ghi' not in masked and 'AKIA' not in masked and 'secret-value' not in masked
 
 
-def test_deterministic_handoff_compresses_failures():
-    result = build_deterministic_handoff([{'w': 'w1', 'author_class': 'owner', 'text': '决定采用 src/app.py，下一步待补测试', 'occurred_us': 1}], git_branch='main')
-    assert result['provider'] == 'deterministic-0llm' and 'src/app.py' in result['files_touched']
-    assert '[tool-error] pytest exit=1' in _clean_text({'text': '<tool_output tool="pytest" exit_code="1">PermissionError: denied /src/a.py</tool_output>'})
-
-
-def test_short_reply_exact_match_and_ambiguous_sentence_rejection():
-    for text in ('记录', '记一下。', '好呀', '行', 'ok', 'yes', '没问题', '批准', '同意'):
-        assert classify_short_reply(text) == 'accept'
-    for text in ('不用', '不记', '算了', '取消', '拒绝', '不要', 'no', 'dismiss', 'ignore', '跳过'):
-        assert classify_short_reply(text) == 'reject'
-    assert classify_short_reply('帮我查一下记录') is None
-    assert classify_short_reply('今天ok但是价格要改') is None
-
-
 def test_public_scope_rejects_mixed_private_requests():
     from shilu_rightbrain.scope import allowed_card_scopes, ScopeFirewallError
     from shilu_rightbrain.config import RightBrainConfig
@@ -51,23 +33,15 @@ def test_public_scope_rejects_mixed_private_requests():
         allowed_card_scopes(["eng:repo", "work:repo"], True, config)
 
 
-def test_bisection_and_deduplication():
+def test_bisection():
     result, bad = compile_with_bisection([1, 2, 3], lambda xs: (_ for _ in ()).throw(ValueError()) if 2 in xs else xs)
     assert bad == [2] and result
-    assert dedup_recall([{"state_key": "x", "n": 1}, {"state_key": "x", "n": 2}])[0]["n"] == 2
 
 
-def test_relative_time_and_timeline_details_batch_fallback():
+def test_relative_time_window():
     now = datetime(2026, 12, 22, 12, tzinfo=timezone.utc)
     window = parse_relative_time('昨天', now, use_model=False)
     assert window and window.start_utc_us < window.end_utc_us
-    class Host:
-        def internal(self, tool, **kwargs):
-            if tool == 'open' and 'witnesses' in kwargs:
-                return {'reason': 'budget_truncated', 'evidence': [{'w': 'a', 'text': 'a'}]}
-            return {'evidence': [{'w': kwargs['witness'], 'text': 'x'}]}
-    assert details(Host(), ['a', 'b'])['count'] == 2
-    assert _display_key({'occurred_from': 2}) > _display_key({'observed_us': 0})
 
 
 def test_seal_and_view_have_no_plaintext_projection_or_authority(store, tmp_path):
@@ -104,30 +78,3 @@ def test_seal_commits_proof_mark_and_decision_together(store):
     assert store.rows(query, receipt["memo_id"]) == expected
     for table in ("sealed_memo", "memo_read_mark", "memo_decision"):
         assert store.rows(f"SELECT count(*) FROM {table}") == [(1,)]
-
-
-def test_idle_handoff_excludes_active_and_preserves_forwarded_sources(tmp_path):
-    import sqlite3
-    from contextlib import closing
-    from shilu_rightbrain.handoff_worker import _recent_idle_conversations
-
-    dialogue = tmp_path / "synthetic.db"
-    now = 1_800_000_000
-    with closing(sqlite3.connect(dialogue)) as db, db:
-        db.execute("""CREATE TABLE messages (
-            conversation_id, role, occurred_at, text, message_id, author_class, audience_ref, forward_origin
-        )""")
-        db.executemany("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?)", [
-            ("active", "user", now - 2, "latest", "1", "owner", "self", "direct"),
-            ("idle", "user", now - 900, "request", "2", "owner", "self", "direct"),
-            ("idle", "user", now - 800, "quoted", "3", "third_party", "group", "forwarded"),
-            ("unowned", "user", now - 800, "quoted", "4", "third_party", "group", "forwarded"),
-        ])
-    (session, _, rows), = _recent_idle_conversations(
-        dialogue, now_us=now * 1_000_000, idle_minutes=5, lookback_hours=1,
-    )
-    assert session == "idle"
-    assert [row["w"] for row in rows] == ["2", "3"]
-    assert [rows[-1][key] for key in ("author_class", "audience_ref", "forward_origin")] == [
-        "third_party", "group", "forwarded",
-    ]

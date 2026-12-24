@@ -4,7 +4,7 @@
 
 Suppose you approved A, retired it and adopted B. After you erase B, a new session should report that the current answer is unknown. A must stay retired. Run the [ten offline checks](scripts/litmus_10q.py) to see the decision history, provenance and erasure behavior in a disposable store.
 
-## Two ways to run v0.3.0
+## Two ways to run v0.3.1
 
 | Edition | What runs | When to use it |
 | --- | --- | --- |

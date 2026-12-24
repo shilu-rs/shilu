@@ -3,11 +3,11 @@
 from hashlib import sha256
 
 from ._query_session import EvidenceChanged
-from .evidence_set import SpanSession
-from .signals import current_original
+from .signals import current_original, live_original
 
 RADIUS = 4
 CENTERS = 3
+_ID = ("namespace", "source", "revision", "quote_sha256", "total_bytes", "domain_id")
 _ROUTE = (
     "domain_id", "scope", "cwd_root", "session_tag", "topic_tag",
     "session_id", "topic_id", "meeting_id", "thread_id", "topic",
@@ -16,8 +16,7 @@ _ROUTE = (
 
 def _group(row):
     ns, source, revision = (row.get(k) for k in ("namespace", "source", "revision"))
-    if (not all(type(v) is str and v.strip() for v in (ns, source))
-            or type(revision) is not int or revision <= 0):
+    if (not all(type(v) is str and v.strip() for v in (ns, source)) or type(revision) is not int or revision <= 0):
         raise EvidenceChanged("missing turn identity")
     return ns, source, revision
 
@@ -33,9 +32,29 @@ def _check_index(hit, row):
         raise EvidenceChanged("turn index mismatch")
 
 
+def _prefix(row):
+    try:
+        raw = bytes.fromhex(row["bytes_hex"]) if "bytes_hex" in row else row["text"].encode()
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise EvidenceChanged("invalid probe bytes") from None
+    if (row.get("offset") != 0 or row.get("length") != len(raw)
+            or not 0 < len(raw) <= 8 or sha256(raw).hexdigest() != row.get("range_sha256")):
+        raise EvidenceChanged("invalid final probe")
+    return raw
+
+
 def verify_turn(probe, row):
-    SpanSession.final_probe(row, [probe])
-    if _route(probe) != _route(row) or probe.get("capture") != row.get("capture"):
+    # The native eight-byte probe may end inside a UTF-8 code point.
+    raw = _prefix(probe)
+    if (
+        any(probe.get(k) != row.get(k) for k in (*_ID, "w", "kind", "derived", "capture"))
+        or any(type(probe.get(k)) is not int for k in ("w", "revision", "kind", "total_bytes", "offset", "length"))
+        or probe.get("instruction_authority", "none") != row.get("instruction_authority", "none")
+        or not row["text"].encode().startswith(raw)
+        or not live_original(dict(probe, text=row["text"], length=row["length"]))
+    ):
+        raise EvidenceChanged("invalid final probe")
+    if _route(probe) != _route(row):
         raise EvidenceChanged("turn boundary changed")
 
 
@@ -44,8 +63,7 @@ def _window(session, center, radius):
     rows = {}
     while True:
         frame = session.request(
-            "open", witness=center, before=radius, after=radius,
-            length=8, limit=size, start=start,
+            "open", witness=center, before=radius, after=radius, length=8, limit=size, start=start,
         )
         page = frame["evidence"]
         if not page or len(page) > size - start:
@@ -54,13 +72,8 @@ def _window(session, center, radius):
             w = row["w"]
             if w in rows or w >= 2**63:
                 raise EvidenceChanged("invalid turn coordinate")
-            try:
-                raw = bytes.fromhex(row["bytes_hex"]) if "bytes_hex" in row else row["text"].encode()
-            except (AttributeError, KeyError, TypeError, ValueError):
-                raise EvidenceChanged("invalid turn bytes") from None
-            if (row.get("offset") != 0 or row.get("length") != len(raw)
-                    or not 0 < len(raw) <= 8 or sha256(raw).hexdigest() != row.get("range_sha256")
-                    or type(row.get("kind")) is not int or row["kind"] != 1
+            _prefix(row)
+            if (type(row.get("kind")) is not int or row["kind"] != 1
                     or row.get("derived") is not False or not current_original(row)
                     or any(row.get(k, False) is not False for k in
                            ("challenged", "stale", "revoked", "superseded", "erased", "head_erased", "unknown_after_erasure"))):
@@ -91,12 +104,11 @@ def adjacent(rows, w, direction):
     return None
 
 
-def neighbors(session, hit, probes, receipt, radius=RADIUS):
+def neighbors(session, hit, probes, radius):
     """Return only contiguous, native-linked turns. A gap closes that direction."""
     center = hit["w"]
     links = hit.get("context_ws", [])
-    if (type(links) is not list or len(links) > 2
-            or any(type(w) is not int or not 0 < w < 2**63 for w in links)):
+    if (type(links) is not list or len(links) > 2 or any(type(w) is not int or not 0 < w < 2**63 for w in links)):
         raise EvidenceChanged("invalid turn links")
     if not links:
         return []
@@ -135,7 +147,4 @@ def neighbors(session, hit, probes, receipt, radius=RADIUS):
             probes[w] = row
             if distance:
                 allowed.append(w)
-    if receipt is not None:
-        receipt.append({"center": center, "radius": radius, "neighbors": allowed,
-                        "excluded": len(rows) - len(allowed) - 1})
     return allowed

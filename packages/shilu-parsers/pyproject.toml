@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shilu-parsers"
-version = "0.3.0"
+version = "0.3.1"
 description = "Deterministic PDF and PowerPoint parsers with pluggable OCR and visual page slots"
 requires-python = ">=3.10"
 license = "AGPL-3.0-only"

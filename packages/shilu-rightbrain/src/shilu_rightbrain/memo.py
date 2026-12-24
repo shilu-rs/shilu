@@ -30,9 +30,7 @@ def _identifier(value: Any) -> bool:
 
 def _derived(row: Any, keys: set[str]) -> bool:
     return (
-        isinstance(row, dict)
-        and row.keys() == keys
-        and row["derived"] is True
+        isinstance(row, dict) and row.keys() == keys and row["derived"] is True
         and row["instruction_authority"] == "none"
     )
 
@@ -40,9 +38,7 @@ def _derived(row: Any, keys: set[str]) -> bool:
 def _receipt(row: Any, *, item: bool = False) -> bool:
     keys = _RECEIPT | {"result_kind", "text", "proof"} if item else _RECEIPT
     return (
-        _derived(row, keys)
-        and _identifier(row["memo_id"])
-        and _digest(row["theta"])
+        _derived(row, keys) and _identifier(row["memo_id"]) and _digest(row["theta"])
         and _digest(row["merkle_root"])
     )
 
@@ -89,35 +85,23 @@ class MemoClient:
     namespaces: tuple[str, ...]
 
     def __init__(
-        self,
-        binary: str | os.PathLike,
-        db: str | os.PathLike,
-        trust: str | os.PathLike,
+        self, binary: str | os.PathLike, db: str | os.PathLike, trust: str | os.PathLike,
         namespaces: Iterable[str],
     ):
         if isinstance(namespaces, (str, bytes, bytearray, Mapping)) or not isinstance(namespaces, Iterable):
             raise ValueError("expected an explicit list of namespaces")
         grants = tuple(namespaces)
         if not grants or any(
-            not isinstance(ns, str)
-            or not ns
-            or ns.startswith("-")
-            or not ns.isprintable()
+            not isinstance(ns, str) or not ns or ns.startswith("-") or not ns.isprintable()
             or any(c.isspace() or c in ",*?[]" for c in ns)
             for ns in grants
         ):
             raise ValueError("invalid memo namespace")
         object.__setattr__(self, "namespaces", grants)
         object.__setattr__(
-            self,
-            "_prefix",
+            self, "_prefix",
             (
-                _path(binary),
-                "--db",
-                _path(db),
-                "--trust",
-                _path(trust),
-                "--allow=" + ",".join(grants),
+                _path(binary), "--db", _path(db), "--trust", _path(trust), "--allow=" + ",".join(grants),
             ),
         )
 
@@ -128,12 +112,7 @@ class MemoClient:
             env["SystemRoot"] = os.environ["SystemRoot"]
         try:
             result = subprocess.run(
-                [*self._prefix, *args],
-                env=env,
-                capture_output=True,
-                check=False,
-                encoding="utf-8",
-                timeout=30,
+                [*self._prefix, *args], env=env, capture_output=True, check=False, encoding="utf-8", timeout=30,
                 input=json.dumps(payload, ensure_ascii=False) if payload is not None else "",
             )
             if not result.returncode:
@@ -167,15 +146,9 @@ class MemoClient:
         if not 1 <= len(ids) <= 32 or not all(map(_identifier, ids)) or len(set(ids)) != len(ids):
             raise ValueError("expected 1 to 32 distinct positive witness IDs")
         result = self._run(
-            "memo",
-            "seal",
-            "--json",
-            "-",
+            "memo", "seal", "--json", "-",
             payload={
-                "theta": theta,
-                "result_kind": result_kind,
-                "witnesses": ids,
-                "text": text,
+                "theta": theta, "result_kind": result_kind, "witnesses": ids, "text": text,
             },
         )
         if not _receipt(result) or result["theta"].lower() != theta.lower():

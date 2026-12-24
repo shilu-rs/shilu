@@ -195,10 +195,10 @@ def test_fail_closed_intent_authorization_and_privacy(host):
                 "她说记住 这条", "“记住 这条”", "> 记住 这条", "请解释：记住 layout=table",
                 "提到 记住 layout=table", "以后都用表格", "layout=table", "记住", "记住  "):
         assert say(memory, msg) is None
-    for text in ('"layout=table"', "“内容”", "转发：内容", "不确定？", "样例，算了",
+    for text in ("转发：内容", "不确定？", "样例，算了",
                  "第一行\n第二行", "x\u202ey", "<private>内容", "令牌=example",
                  "access_token=sample", "Bearer abc", "api_key=sample", "字" * 342):
-        assert say(memory, "记住 " + text) is None
+        assert say(memory, "记住 " + text)["action"] == "rejected"
         with pytest.raises(ValueError):
             memory.propose(text, owner_direct=True)
     assert not host.imports

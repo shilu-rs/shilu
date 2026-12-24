@@ -8,7 +8,7 @@ contact channel without disclosing the vulnerability in public. Include the
 version, platform, expected behavior, observed impact and a minimal reproduction
 using synthetic input. Never attach a real store, trust files or private evidence.
 
-## Trust boundary in 0.3.0
+## Trust boundary in 0.3.1
 
 - Restrict the database, SQLite side files, trust directory, projections,
   import files and vector feeds to the intended account. Use a private parent

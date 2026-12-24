@@ -6,12 +6,13 @@ from datetime import UTC, datetime
 from hashlib import sha256
 
 import pytest
-from shilu_rightbrain.agentic import Direct, preview, read_agentic
-from shilu_rightbrain.query import EvidenceChanged
+from shilu_rightbrain._working_set import Direct, preview
+from shilu_rightbrain.query import EvidenceChanged, execute_query
+from shilu_rightbrain.read_first import _read, image_parts
 from shilu_rightbrain.region import render_region
 
 NOW = datetime(2026, 1, 2, tzinfo=UTC)
-STOP = {"op": "stop"}
+STOP = Direct("done")
 PNG = b"\x89PNG\r\n\x1a\nsynthetic"
 
 
@@ -22,8 +23,24 @@ def seed(*ids, text=None, images=(), **kwargs):
                 snapshot=["root", 2, 99], **kwargs)
 
 
-def read(host, reader, question="launch", **kwargs):
-    return read_agentic(host, question, decide=reader, namespaces=["work"], now=NOW, **kwargs)
+def read(host, reader, question="launch", *, initial=None, namespaces=("work",), **kwargs):
+    if initial is None:
+        result = execute_query(host, question, namespaces=namespaces, now=NOW)
+        tr = result["trace"]
+        snap = tr["snapshot"]
+        initial = seed(*(r["w"] for r in result["left_witnesses"]), text=result["packet"])
+        initial.update(snapshot=[snap[k] for k in ("cursor", "revocation_epoch", "searchable_s")],
+                       direct=tr["lexical_round_ws"][0], conflict=tr["conflict"],
+                       unknown_after_erasure=result["unknown_after_erasure"])
+        host.log.clear()
+
+    def ask(data, images):
+        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        if data["step"] == 3:
+            return Direct("done")
+        return reader("", [{"type": "text", "text": text}, *image_parts(images)])
+
+    return _read(host, question, initial, ask, namespaces=namespaces, now=NOW, **kwargs)
 
 
 def script(*actions):
@@ -234,15 +251,15 @@ def test_no_action_passes_through_seed_without_reframing_or_rendering():
     def inspect(system, content):
         ctx = state(system, content)
         assert ctx["pages"] == [2] and ctx["page_count"] == 3
-        return json.dumps(STOP)
+        return STOP
 
     result = read(Host("line one"), inspect, initial=initial, pdf=b"doc", page_count=3,
                   render=lambda *a, **kw: pytest.fail("unexpected render"))
     assert result["text"] == text and result["images"] == (PNG,)
     assert result["pages"] == [2] and result["witnesses"] == [1]
     trace = result["trace"]
-    assert trace["actions"] == 0 and len(trace["steps"]) == 1
-    assert trace["stop_reason"] == "stop" and not trace["visible"]
+    assert trace["actions"] == 0 and not trace["steps"]
+    assert trace["stop_reason"] == "direct" and not trace["visible"]
 
 
 @pytest.mark.parametrize(
@@ -273,23 +290,18 @@ def test_no_action_passes_through_seed_without_reframing_or_rendering():
         "x" * 2049,
     ],
 )
-def test_bad_action_keeps_only_verified_evidence(raw):
+def test_bad_action_aborts_before_delivery(raw):
     initial = seed(1, text='data="[undated] w=1 (user) seed"\nphysical page 1', images=(PNG,), pages=[1])
-    result = read(Host("seed"), lambda *_: raw, initial=initial)
-    trace = result["trace"]
-    assert result["witnesses"] == [1] and result["text"] == initial["text"]
-    assert result["images"] == (PNG,)
-    assert len(trace["steps"]) == 1 and trace["actions"] == 0
-    assert trace["stop_reason"] == "invalid_action" and "leak" not in str(trace)
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(Host("seed"), lambda *_: raw, initial=initial)
 
 
 def test_handles_do_not_survive_a_read():
     action = {"op": "open", "ids": ["w1"]}
     first = read(Host("launch"), script(action, Direct("launch")), initial=seed(browse_ids=[1]))
     assert first["trace"]["actions"] == 1 and first["witnesses"] == [1]
-    empty = read(Host(), script(action), initial=seed())
-    assert empty["trace"]["stop_reason"] == "invalid_action"
-    assert not empty["text"] and not empty["witnesses"]
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(Host(), script(action), initial=seed())
 
 
 @pytest.mark.parametrize(
@@ -321,7 +333,7 @@ def test_unverified_native_never_reaches_reader(change):
 @pytest.mark.parametrize("scope", [None, [], [""], [1]])
 def test_requires_explicit_grant_before_reader(scope):
     with pytest.raises(ValueError):
-        read_agentic(Host("launch"), "launch", decide=script(), namespaces=scope, now=NOW)
+        read(Host("launch"), script(), initial=seed(), namespaces=scope)
 
 
 @pytest.mark.parametrize("change", [{"cursor": "other"}, {"revocation_epoch": 3},
@@ -429,8 +441,8 @@ def test_attachment_tamper_fails_before_callback(change):
 def test_document_handles_do_not_grant_witness_access_or_duplicate_seed():
     doc = document()
     initial = seed(docs={"d1": doc})
-    invalid = read(Host(), script({"op": "neighbors", "id": "d1"}), initial=initial)
-    assert invalid["trace"]["stop_reason"] == "invalid_action" and not invalid["text"]
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(Host(), script({"op": "neighbors", "id": "d1"}), initial=initial)
 
     def decide(system, content):
         ctx = state(system, content)
@@ -458,14 +470,17 @@ def test_document_handles_do_not_grant_witness_access_or_duplicate_seed():
 
 def test_delivery_budget_keeps_seed_and_explicit_before_automatic_leads():
     host = Host(*[str(i) + "风" * 10000 for i in range(3)])
-    initial = seed(text="seed " * 3000)
+    body = "seed " * 3000
+    doc = dict(document(), raw=body, text=body, length=len(body))
+    doc.update(dict.fromkeys(["quote_sha256", "range_sha256", "rendered_sha256"], sha256(body.encode()).hexdigest()))
+    initial = seed(text=body, docs={"d1":doc}, included_docs=["d1"])
     result = read(host, script({"op": "search", "query": "wind"}, {"op": "open", "ids": ["w3"], "focus": "wind"}),
-                  initial=initial, attest=False)
+                  initial=initial)
     trace = result["trace"]
     assert result["text"].startswith(initial["text"] + "\n")
     assert trace["text_bytes"] == len(result["text"].encode()) <= 65536
     assert result["witnesses"] == [3] and host.rows[3] in result["text"]
-    assert trace["decisions"] == {"w1": "budget", "w2": "budget", "w3": "explicit"}
+    assert trace["decisions"] == {"d1": "first_pass", "w1": "budget", "w2": "budget", "w3": "explicit"}
     assert trace["delivery_sha256"] == sha256(result["text"].encode()).hexdigest()
 
 
@@ -537,24 +552,23 @@ def test_page_with_identical_png_does_not_replay_seed_image():
     {"op": "crop", "page": 1, "box": [0, 0, 1, 1]},
 ])
 def test_invalid_image_request_never_renders(action):
-    result = read(Host(), script(action), pdf=b"doc", page_count=2, initial=seed(),
-                  render=lambda *a, **kw: pytest.fail("unexpected render"))
-    assert result["trace"]["stop_reason"] == "invalid_action"
-    assert result["images"] == () and not result["pages"]
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(Host(), script(action), pdf=b"doc", page_count=2, initial=seed(),
+             render=lambda *a, **kw: pytest.fail("unexpected render"))
 
 
 @pytest.mark.parametrize("full", ["count", "bytes"])
 def test_image_budget_cannot_earn_page_credit(full):
     images = (PNG,) * 16 if full == "count" else (PNG,)
-    initial = seed(images=images)
+    initial = seed(images=images, text="\n".join(f"physical page {i+1}" for i in range(len(images))))
 
     def render(*args, **kwargs):
         assert full == "bytes"
         return PNG + bytes(24 << 20)
 
     result = read(Host(), script({"op": "page", "page": 1}, STOP), pdf=b"doc",
-                  page_count=2, initial=initial, render=render, attest=False)
-    assert result["images"] == images and not result["pages"] and not result["text"]
+                  page_count=2, initial=initial, render=render)
+    assert result["images"] == images and not result["pages"] and result["text"] == initial["text"]
     assert result["trace"]["image_bytes"] == sum(map(len, images))
     assert "page" not in result["trace"]["steps"][0]
 

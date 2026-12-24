@@ -8,7 +8,6 @@ from copy import copy
 
 import pytest
 
-from shilu_rightbrain.episode_map import assemble_episode_evidence_packet, verify_episode_facts
 from shilu_rightbrain.memo import MemoClient
 from shilu_rightbrain.packetizer import assemble_evidence_packet
 from shilu_rightbrain.query import execute_query
@@ -64,8 +63,6 @@ def test_erased_head_cannot_restore_a_predecessor_directly_or_through_a_memo(sto
         indirect = catalog()
         assert indirect["left_witnesses"] and not indirect["derived_cards"]
         assert indirect["unknown_after_erasure"] and "100" not in indirect["packet"]
-        checked = verify_episode_facts(host, [{"witnesses": [first]}])
-        assert not checked["evidence"] and checked["unknown_after_erasure"]
         store.run("index", "--rebuild")
 
 
@@ -151,10 +148,6 @@ def test_external_data_is_quoted_inert_and_erased_across_restore(store, tmp_path
     assert selected["text"] == body and selected["quote_sha256"] == digest
     line, = packet["packet"].splitlines()
     assert decode(line).endswith(body)
-    episode = assemble_episode_evidence_packet([original], episodes=[{"title": source, "summary": body}])
-    assert episode["instruction_authority"] == episode["selected_rows"][0]["instruction_authority"] == "none"
-    assert body.strip() in decode(episode["nav_text"])
-    assert decode(episode["packet_text"].splitlines()[-1]) == body
 
     store.client.seal("09" * 32, "summary", [w], "language external summary")
     assert store.client.view("language")["items"]
@@ -189,11 +182,6 @@ def test_invalid_neighbor_cannot_supply_a_duplicate_or_dependent_card(invalid):
     result = assemble_evidence_packet("anchor", [dict(anchor, neighbors=[bad]), duplicate], [card])
     assert [row["w"] for row in result["witnesses"]] == [1]
 
-    episode = assemble_episode_evidence_packet(
-        [anchor, duplicate], episode_evidence_rows=[bad],
-        episodes=[{"summary": "dependent", "witnesses": ["1", "2"]}],
-    )
-    assert episode["retained_ws"] == [1] and not episode["nav_text"]
 
 
 def test_framing_survives_utf8_and_escape_boundaries_without_changing_evidence():
@@ -213,9 +201,6 @@ def test_framing_survives_utf8_and_escape_boundaries_without_changing_evidence()
         if lines:
             assert result["left_witnesses"][0]["text"] == text
     assert result["derived_cards"] and row["instruction_authority"] == "explicit"
-    episode = assemble_episode_evidence_packet([row], max_bytes=95, max_single_witness_bytes=95)
-    assert episode["packet_bytes"] <= 95 and decode(episode["packet_text"]).endswith("…")
-    assert episode["selected_rows"][0]["text"] == text
 
 
 def test_open_rejects_stale_probe_and_neighbor_even_when_index_omits_flags(store):

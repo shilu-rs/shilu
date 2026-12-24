@@ -4,13 +4,8 @@ from __future__ import annotations
 import pytest
 from shilu_rightbrain.config import EpisodeMapConfig, RightBrainConfig, load_config
 from shilu_rightbrain.consolidation import should_run_consolidation
-from shilu_rightbrain.episode_map import (
-    assemble_episode_evidence_packet,
-    parse_timestamp_us,
-    render_episode_navigation,
-    verify_episode_facts,
-)
 from shilu_rightbrain.episode_periods import _group_by_period
+from shilu_rightbrain.operator_memo import parse_timestamp_us
 
 
 SYNTHETIC_KEY = "sk-" + "example" * 4
@@ -84,21 +79,6 @@ def test_episode_map_rollup_provenance_masking_and_verification(tmp_path, monkey
     assert set(yr["forward_origins"]) == {"direct", "forwarded"}
     assert SYNTHETIC_KEY not in yr["summary"]
 
-    nav = render_episode_navigation(levels["year"], max_bytes=1200)
-    assert len(nav.encode("utf-8")) <= 1200 and "2026" in nav
-
-    class Host:
-        def __init__(self):
-            self.calls = []
-
-        def internal(self, tool, **kwargs):
-            self.calls.append((tool, kwargs))
-            return {"evidence": [{"w": w, "text": f"verified-{w}"} for w in kwargs["witnesses"]]}
-
-    host = Host()
-    verified = verify_episode_facts(host, levels["year"], max_witnesses=10)
-    assert verified["count"] == 3
-    assert host.calls[0][0] == "open" and set(host.calls[0][1]["witnesses"]) == {101, 102, 103}
 
 
 def test_isolated_roots_and_credentials_excluded_before_grouping():
@@ -204,192 +184,8 @@ def test_episode_map_event_provenance_structured_navigation_and_balanced_verify(
             assert "audience_ref" in ev and "forward_origin" in ev
             assert ev["w"] and ev["quote_sha256"]
 
-    # Blocker #4: render_episode_navigation outputs structured dated events + w + quote_sha256 across ALL periods
-    nav = render_episode_navigation(weeks, max_bytes=2800)
-    assert len(nav.encode("utf-8")) <= 2800
-    assert "Timeline events" in nav
-    assert "2026-01-05" in nav and "2026-01-19" in nav and "2026-02-02" in nav
-    assert "w=100" in nav and "w=304" in nav and "sha=" in nav
-
-    # Blocker #5: verify_episode_facts balances across ALL periods + prioritizes query-relevant late events
-    class Host:
-        def __init__(self):
-            self.opened = []
-
-        def internal(self, tool, **kwargs):
-            self.opened = list(kwargs["witnesses"])
-            return {"evidence": [{"w": w, "text": f"ev-{w}"} for w in self.opened]}
-
-    h1 = Host()
-    verify_episode_facts(h1, weeks, max_witnesses=9)
-    assert any(100 <= w < 200 for w in h1.opened)
-    assert any(200 <= w < 300 for w in h1.opened)
-    assert any(300 <= w < 400 for w in h1.opened)
-
-    h2 = Host()
-    verify_episode_facts(h2, weeks, query="Render deployment security audit", max_witnesses=6)
-    assert any(300 <= w < 400 for w in h2.opened)
-    assert any(100 <= w < 200 for w in h2.opened)
-
-
-def test_summary_first_full_span_navigation_and_priority_first_packet_assembly(tmp_path):
-    cfg = RightBrainConfig(llm_mode="openai_compatible", model="auto/gpt-6.2-sol", tier_2_group="auto/gpt-6.2-sol")
-    rows = [
-        {
-            "w": 5,
-            "occurred_from": "2024-03-15T10:00:00Z",
-            "text": "[Batch 1 | March-15-2024 | chat_id=0 | USER]: hmm, hey I want to build a Flask budget tracker with SQLite.",
-            "actor": "owner",
-        },
-        {
-            "w": 76,
-            "occurred_from": "2024-04-05T10:00:00Z",
-            "text": "[Batch 2 | April-05-2024 | chat_id=75 | USER]: well, let's add transaction CRUD error handling and Chart.js analytics.",
-            "actor": "owner",
-        },
-        {
-            "w": 152,
-            "occurred_from": "2024-04-26T10:00:00Z",
-            "text": "[Batch 3 | April-26-2024 | chat_id=151 | USER]: so, deploying to Render with Gunicorn, HTTPS, CSRF and Redis lockout.",
-            "actor": "owner",
-        },
-    ]
-
-    weeks = _group_by_period(rows, scope="eng:r3", config=cfg)["week"]
-    assert len(weeks) == 3
-
-    # (a) Summary-first period-balanced render preserves ALL 3 summaries AND Week 3 (2024-04-26), zero chat-prefix junk!
-    nav = render_episode_navigation(weeks, max_bytes=1600, max_events_per_card=4)
-    assert len(nav.encode("utf-8")) <= 1600
-    for wk in weeks:
-        assert wk["provider"] == "deterministic"
-        assert wk["summary"] in nav
-    assert "2024-04-26" in nav
-    assert "[Batch 1" not in nav and "hmm," not in nav
-
-    # (b) Select by priority FIRST, sort chronologically SECOND:
-    # 25 early noisy witnesses exceed max_bytes, yet high-priority late gold witnesses w=152 & w=237 MUST survive!
-    primary_rows = []
-    for i in range(1, 26):
-        primary_rows.append(
-            {
-                "w": i,
-                "occurred_from": 1_710_460_800_000_000 + i * 1_000_000,
-                "score": 0.1,
-                "is_neighbor": True,
-                "text": f"Early noise turn {i} " + ("padding " * 70),
-            }
-        )
-    primary_rows.extend(
-        [
-            {
-                "w": 5,
-                "occurred_from": 1_710_460_800_000_000,
-                "score": 9.5,
-                "is_neighbor": False,
-                "text": "Gold early: Flask core setup",
-            },
-            {
-                "w": 152,
-                "occurred_from": 1_714_125_600_000_000,
-                "score": 9.2,
-                "is_neighbor": False,
-                "text": "Gold late: Render deployment and security",
-            },
-            {
-                "w": 237,
-                "occurred_from": 1_714_130_000_000_000,
-                "score": 9.8,
-                "is_neighbor": False,
-                "text": "Gold latest: 165 commits merged to main",
-            },
-        ]
-    )
-    ep_evidence = [
-        {
-            "w": 76,
-            "occurred_from": 1_712_311_200_000_000,
-            "text": "Episode anchor mid: transaction CRUD error handling",
-        }
-    ]
-    assembled = assemble_episode_evidence_packet(
-        primary_rows,
-        episodes=weeks,
-        episode_evidence_rows=ep_evidence,
-        max_bytes=4000,
-        nav_max_bytes=1200,
-    )
-    assert assembled["packet_bytes"] <= 4000
-    assert {5, 76, 152, 237}.issubset(set(assembled["retained_ws"]))
-    # Retained witnesses MUST be strictly sorted chronologically after priority selection!
-    retained_order = [w for w in assembled["retained_ws"] if w in {5, 76, 152, 237}]
-    assert retained_order == [5, 76, 152, 237]
-    assert "165 commits merged to main" in assembled["packet_text"]
-    assert "Render deployment and security" in assembled["packet_text"]
-
-    # (c) Tight max_bytes=200 across 4 cards MUST NOT drop Card 4 or exceed max_bytes
-    four_cards = [
-        {"title": f"Card {i}", "granularity": "week", "period_key": f"2024-W0{i}", "summary": f"S{i} " + ("x" * 120)}
-        for i in range(1, 5)
-    ]
-    tight_nav = render_episode_navigation(four_cards, max_bytes=200)
-    assert len(tight_nav.encode("utf-8")) <= 200
-    for i in range(1, 5):
-        assert f"Card {i}" in tight_nav
-
-    # (d) Tight max_bytes=300 with large nav guarantees exact UTF-8 cap AND retained_ws == witnesses present in packet_text
-    tight_pkt = assemble_episode_evidence_packet(
-        [
-            {"w": 11, "occurred_from": 1_710_460_800_000_000, "score": 9.0, "text": "ALPHA_WITNESS_TEXT"},
-            {"w": 12, "occurred_from": 1_710_560_800_000_000, "score": 8.0, "text": "BETA_WITNESS_" + ("y" * 400)},
-        ],
-        episodes=weeks,
-        max_bytes=300,
-        nav_max_bytes=200,
-    )
-    assert tight_pkt["packet_bytes"] <= 300
-    assert len(tight_pkt["packet_text"].encode("utf-8")) <= 300
-    for wid in tight_pkt["retained_ws"]:
-        if wid == 11:
-            assert "ALPHA_WITNESS_TEXT" in tight_pkt["packet_text"]
-        if wid == 12:
-            assert "BETA_WITNESS_" in tight_pkt["packet_text"]
-
-    # (e) Period-balanced round-robin over episode_evidence_rows prevents early period from monopolizing budget
-    ep_multi = [
-        {"w": 5, "occurred_from": 1_710_460_800_000_000, "text": "W1_A " + ("a" * 350)},
-        {"w": 6, "occurred_from": 1_710_460_900_000_000, "text": "W1_B " + ("b" * 350)},
-        {"w": 7, "occurred_from": 1_710_461_000_000_000, "text": "W1_C " + ("c" * 350)},
-        {"w": 152, "occurred_from": 1_714_125_600_000_000, "text": "W3_LATE_ANCHOR"},
-    ]
-    bal_pkt = assemble_episode_evidence_packet(
-        [],
-        episodes=weeks,
-        episode_evidence_rows=ep_multi,
-        max_bytes=950,
-        nav_max_bytes=0,
-    )
-    assert 5 in bal_pkt["retained_ws"] and 152 in bal_pkt["retained_ws"]
-    assert "W3_LATE_ANCHOR" in bal_pkt["packet_text"]
-
-    # (f) _format_witness_block redacts <private> & API keys via sanitize_capture_text
-    sec_pkt = assemble_episode_evidence_packet(
-        [
-            {
-                "w": 99,
-                "occurred_from": 1_710_460_800_000_000,
-                "score": 10.0,
-                "text": f"Visible <private>TOP_SECRET_BLOCK</private> key {SYNTHETIC_KEY}",
-            }
-        ],
-        max_bytes=1000,
-        nav_max_bytes=0,
-    )
-    assert "TOP_SECRET_BLOCK" not in sec_pkt["packet_text"]
-    assert SYNTHETIC_KEY not in sec_pkt["packet_text"]
-
     # (g) Pure filler turn after chat envelope MUST NOT fall back to restoring [Batch 1] prefix
-    from shilu_rightbrain.episode_map import _extract_event_label
+    from shilu_rightbrain.operator_memo import _extract_event_label
     lbl = _extract_event_label("[Batch 1 | March-15-2024 | chat_id=2 | USER]: hmm, hey")
     assert "[Batch 1" not in lbl
 
@@ -456,11 +252,3 @@ def test_rollup_does_not_attach_other_speakers_to_first_witness():
         assert new["events"][1]["audience_ref"] == "team"
         assert new["events"][1]["forward_origin"] == "forwarded"
         assert all(ev["label"] != "old" for ev in new["events"])
-
-
-def test_nested_privacy_does_not_reappear_in_packet_selection():
-    row = {"w": 1, "text": "public <private>a<private>b</private>hidden</private> shown"}
-    out = assemble_episode_evidence_packet([row])
-    assert out["selected_rows"][0]["text"] == "public  shown"
-    assert out["packet_text"] == 'data="public  shown"'
-    assert "hidden" in row["text"]

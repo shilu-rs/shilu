@@ -4,8 +4,8 @@ import codecs
 import re
 
 from ._query_session import EvidenceChanged
-from ._turn_window import CENTERS, RADIUS, _group, _route, _window, adjacent, verify_turn
-from .episode_periods import sanitize_capture_text
+from ._turn_window import CENTERS, RADIUS, _group, _prefix, _route, _window, adjacent, verify_turn
+from .privacy import sanitize_evidence as sanitize_capture_text
 from .signals import live_original
 
 
@@ -97,6 +97,36 @@ def _unread(session, rows, center, delivered):
     return [w for w in rows if w in found]
 
 
+_PREVIEW = {"length", "text", "bytes_hex", "range_sha256"}
+
+
+def _merge_window_proof(existing, incoming):
+    """Overlapping windows may spend different byte budgets on the same original."""
+    def exact(value):
+        if isinstance(value, dict):
+            return {k: exact(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [exact(v) for v in value]
+        return type(value), value
+
+    def metadata(row):
+        return {k: exact(v) for k, v in row.items() if k not in _PREVIEW}
+
+    try:
+        if (metadata(existing) != metadata(incoming)
+                or any(type(r.get("length")) is not int or type(r.get("offset")) is not int
+                       or ("text" in r) == ("bytes_hex" in r) for r in (existing, incoming))):
+            raise ValueError
+        left, right = _prefix(existing), _prefix(incoming)
+        if len(left) < len(right):
+            existing, left, right = incoming, right, left
+        if not left.startswith(right):
+            raise ValueError
+        return existing
+    except (EvidenceChanged, TypeError, ValueError, AttributeError, RecursionError):
+        raise EvidenceChanged("changed window proof") from None
+
+
 def eligible(session, ids: list[int], delivered: set[int], *, proofs=None) -> dict[int, list[int]]:
     """Probe at most three centers and six native pages in directory order.
 
@@ -122,7 +152,6 @@ def eligible(session, ids: list[int], delivered: set[int], *, proofs=None) -> di
         if unseen:
             if proofs is not None:
                 for i in unseen:
-                    if proofs.setdefault(i,rows[i]) != rows[i]:
-                        raise EvidenceChanged("changed window proof")
+                    proofs[i] = _merge_window_proof(proofs[i], rows[i]) if i in proofs else rows[i]
             result[w] = unseen
     return result

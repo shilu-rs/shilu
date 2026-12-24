@@ -1,6 +1,6 @@
 """Regression checks for per-step search budgets and native handles."""
 import pytest
-from shilu_rightbrain.agentic import Direct, preview
+from shilu_rightbrain._working_set import Direct, preview
 from shilu_rightbrain.query import EvidenceChanged
 from test_agentic import Host, read, script, seed, state
 
@@ -15,13 +15,11 @@ def test_search_paginates_natively_but_only_shown_handles_can_be_opened():
         assert [r["id"] for r in ctx["directory"]] == [f"w{w}" for w in range(1, 9)]
         return '{"op":"open","ids":["w9"]}'
 
-    result = read(host, decide, initial=seed())
+    with pytest.raises(ValueError, match="invalid native action sequence"):
+        read(host, decide, initial=seed())
     assert [kw["start"] for op, kw in host.log
             if op == "locate" and kw["query"] == "record"] == [0, 17]
-    trace = result["trace"]
-    assert trace["stop_reason"] == "invalid_action" and trace["actions"] == 1
-    assert trace["decisions"]["w9"] == "index_only" and 9 not in trace["opened_ws"]
-    assert result["witnesses"] == list(range(1,9)) and "record 9" not in result["text"]
+    assert not any(9 in kw.get("witnesses", []) for op, kw in host.log if op == "open")
 
 
 def test_chunked_search_obeys_native_call_ceiling():

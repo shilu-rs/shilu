@@ -32,7 +32,7 @@ class Host:
     ],
 )
 def test_overview_cannot_stop_on_a_single_exact_hit(question):
-    assert nav.global_intent(question)
+    assert query.global_intent(question)
     assert not query.should_early_stop(question, [{"text": question}])
 
 
@@ -50,7 +50,7 @@ def test_topic_and_temporal_scope():
         "最早的会议",
     ):
         assert not query.should_early_stop(question, [{"text": question}])
-    assert not nav.global_intent("What was the order number?")
+    assert not query.global_intent("What was the order number?")
 
 
 def test_quoted_prose_expands_without_turning_apostrophes_into_options():
@@ -150,11 +150,11 @@ def item(i, ws, **fields):
 
 def test_equal_relevance_spans_both_ends_even_with_duplicate_periods():
     items = [item(i, [i]) for i in range(1, 13)]
-    cards = nav.select_cards(items[::-1] + [item(13, [12])], None, True, {"orchid"})
+    cards = query.select_cards(items[::-1] + [item(13, [12])], None, True, {"orchid"})
     assert len(cards) == 4
     ids = [c["proof"][0]["w"] for c in cards]
     assert ids[0] == 1 and ids[-1] == 12 and ids == sorted(set(ids))
-    assert nav.select_cards(items, None, True, {"cedar"}) == []
+    assert query.select_cards(items, None, True, {"cedar"}) == []
     window = {"from_us": 1790000000000002, "until_us": 1790000000000005}
     assert [c["memo_id"] for c in nav.ordered_cards(items, window)] == [2, 3, 4]
 
@@ -229,7 +229,7 @@ def test_bounded_representatives_compete_with_bm25_without_accumulating_votes():
         "supporting_ws": list(sources),
         "_timeline": True,
     }
-    selected = nav.include_originals([card], session, originals, {"orchid"})
+    selected = query.include_originals([card], session, originals, {"orchid"})
     assert len(selected) == 4 and 19 in selected
     assert len(originals) == 5 and originals[1]["relevance"] == 7.0
     assert sources[19].get("relevance") is None

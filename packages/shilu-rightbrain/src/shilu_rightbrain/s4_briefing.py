@@ -1,136 +1,78 @@
-"""Pull-first entity pages from live timeline evidence."""
-
-from __future__ import annotations
+"""On-demand entity coordinates. The daily reader reopens each proof under its pinned head."""
 
 import re
 import time
-from pathlib import Path
-from typing import Any, Protocol
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from .config import RightBrainConfig
-from .shilu_timeline import progressive_read
-
-
-class PageContext(Protocol):
-    config: RightBrainConfig
-    revocation_epoch: int
+from .relative_time import parse_relative_time
 
 
-def _check_epoch(store: PageContext, epoch: int | None) -> None:
-    if epoch is not None and store.revocation_epoch != int(epoch):
-        raise PermissionError("revocation epoch does not match requested page")
+def progressive_read(host, entity):
+    """Bound each relevance channel independently. Keep chain heads when the pool fills."""
+    span = parse_relative_time(entity, datetime.now(ZoneInfo("Asia/Shanghai")), use_model=False)
+    args = dict(query=entity, order="relevance", fields="index")
+    if span:
+        args.update(time_from=span.start_utc_us, time_to=span.end_utc_us, strict_time=False)
+    rows, ranked = {}, {}
+    for collapse in ("none", "revision_chain"):
+        page, count = {}, 0
+        for _ in range(3):
+            frame = host.internal("locate", collapse=collapse, limit=24-count, **args, **page)
+            for row in frame["evidence"]:
+                w = row["w"]
+                rows.setdefault(w, row)
+                if collapse == "revision_chain" and row.get("source") and (
+                        row.get("occurred_from") or row.get("observed_us")):
+                    ranked.setdefault(w, count)
+                count += 1
+            if count >= 24 or frame.get("next_start") is None:
+                break
+            args.setdefault("cursor", frame["cursor"])
+            page = dict(start=frame["next_start"])
+
+    def order(w):
+        r = rows[w]
+        occurred = r.get("occurred_from")
+        observed = r.get("observed_us") or 0
+        return (2 if occurred is not None else int(bool(observed)),
+                occurred if occurred is not None else observed, r.get("revision") or 0, w)
+
+    ids = list(rows)
+    if len(ids) > 24:
+        chains = {}
+        for w in ids:
+            if source := rows[w].get("source"):
+                chains.setdefault(source, []).append(w)
+        ends = {pick(ws, key=lambda w: (order(w)[2:], order(w)))
+                for ws in chains.values() for pick in (min, max)}
+        ids.sort(key=lambda w: (w in ends, -ranked.get(w, 1000000), order(w)[2:], order(w)), reverse=True)
+    return {"timeline": [rows[w] for w in sorted(ids[:24], key=order)]}
 
 
-def _point(row: dict[str, Any]) -> dict[str, Any]:
-    text = str(row.get("text", row.get("content", row.get("title", ""))))
-    quote = str(row.get("quote_sha256") or "").strip()
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", quote):
-        return {}
-    return {
-        "text": text,
-        "w": str(row.get("w", "")),
-        "namespace": str(row.get("namespace", "")),
-        "quote_sha256": quote,
-        "derived": True,
-        "instruction_authority": "none",
-    }
-
-
-def build_entity_page(
-    store: PageContext,
-    host: Any,
-    entity: str,
-    *,
-    scope: str,
-    public_oss: bool = False,
-    v7_revocation_epoch: int | None = None,
-    freshness_path: str | Path | None = None,
-    now_us: int | None = None,
-    config: RightBrainConfig | None = None,
-) -> dict[str, Any]:
-    config = config or store.config
-    if not config.plugins.s4_pages_briefing:
-        return {"entity": entity, "disabled": True, "derived": True, "instruction_authority": "none"}
+def build_entity_page(store, host, entity, *, scope, public_oss=False, v7_revocation_epoch=None, now_us=None):
+    meta = dict(entity=entity, derived=True, instruction_authority="none")
+    if not store.config.plugins.s4_pages_briefing:
+        return dict(meta, disabled=True)
     if public_oss:
-        return {
-            "entity": entity,
-            "blocked": bool(public_oss),
-            "derived": True,
-            "instruction_authority": "none",
-        }
-    page_epoch = store.revocation_epoch if v7_revocation_epoch is None else int(v7_revocation_epoch)
-    _check_epoch(store, page_epoch)
-    packet = progressive_read(host, entity, freshness_path=freshness_path)
-    evidence = []
-    dropped_unverified_count = 0
-    for row in packet.get("timeline", packet.get("evidence", [])):
-        point = _point(row)
-        if point:
-            evidence.append(point)
-        else:
-            dropped_unverified_count += 1
-    created = int(now_us or time.time_ns() // 1000)
-    _check_epoch(store, page_epoch)
-    return {
-        "entity": entity,
-        "scope": scope,
-        "created_us": created,
-        "expires_us": created + config.s4_briefing.ttl_minutes * 60 * 1_000_000,
-        "v7_revocation_epoch": page_epoch,
-        "waterline": packet.get("waterline", packet.get("freshness")),
-        "evidence": evidence,
-        "dropped_unverified_count": dropped_unverified_count,
-        "derived": True,
-        "instruction_authority": "none",
-        "unobserved_channels": "未观测通道不作结论",
-    }
+        return dict(meta, blocked=True)
+    epoch = store.revocation_epoch if v7_revocation_epoch is None else int(v7_revocation_epoch)
+    if epoch != store.revocation_epoch:
+        raise PermissionError("revocation epoch changed")
+    packet = progressive_read(host, entity)
+    rows = packet["timeline"]
+    evidence = [dict(w=str(row["w"]), namespace=row.get("namespace", ""), text=row.get("text", ""),
+                     quote_sha256=row["quote_sha256"], derived=True, instruction_authority="none")
+                for row in rows if re.fullmatch("[0-9a-fA-F]{64}", row.get("quote_sha256") or "")]
+    if epoch != store.revocation_epoch:
+        raise PermissionError("revocation epoch changed")
+    created = now_us or time.time_ns() // 1000
+    return dict(meta, scope=scope, created_us=created, v7_revocation_epoch=epoch, evidence=evidence,
+                expires_us=created + store.config.s4_briefing.ttl_minutes * 60_000_000,
+                waterline=packet.get("waterline"), dropped_unverified_count=len(rows)-len(evidence))
 
 
-def page_is_current(
-    store: PageContext,
-    page: dict[str, Any],
-    *,
-    now_us: int | None = None,
-    v7_revocation_epoch: int | None = None,
-) -> bool:
-    """Validate a previously built page before it is shown to a caller."""
-    expected = store.revocation_epoch if v7_revocation_epoch is None else int(v7_revocation_epoch)
-    if store.revocation_epoch != expected:
-        return False
-    return int(page.get("v7_revocation_epoch", -1)) == expected and int(
-        now_us or time.time_ns() // 1000
-    ) <= int(page.get("expires_us", 0))
-
-
-def build_pre_meeting_brief(
-    store: PageContext,
-    host: Any,
-    participants_or_topics: list[str] | tuple[str, ...] | str,
-    *,
-    scope: str,
-    public_oss: bool = False,
-    v7_revocation_epoch: int | None = None,
-    freshness_path: str | Path | None = None,
-) -> dict[str, Any]:
-    topics = (
-        [participants_or_topics] if isinstance(participants_or_topics, str) else list(participants_or_topics)
-    )
-    pages = [
-        build_entity_page(
-            store,
-            host,
-            item,
-            scope=scope,
-            public_oss=public_oss,
-            v7_revocation_epoch=v7_revocation_epoch,
-            freshness_path=freshness_path,
-        )
-        for item in topics
-    ]
-    return {
-        "topics": topics,
-        "pages": pages,
-        "derived": True,
-        "instruction_authority": "none",
-        "unobserved_channels": "未观测通道不作结论",
-    }
+def page_is_current(store, page, *, now_us=None, v7_revocation_epoch=None):
+    epoch = store.revocation_epoch if v7_revocation_epoch is None else v7_revocation_epoch
+    return (store.revocation_epoch == epoch == page.get("v7_revocation_epoch")
+            and (now_us or time.time_ns() // 1000) <= page.get("expires_us", 0))

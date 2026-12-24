@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
-RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.3.0"
+RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.3.1"
 MIRROR = "https://mirror.invalid"
 TARGETS = [
     ("Darwin", "arm64", "aarch64-apple-darwin"),
@@ -25,7 +25,7 @@ HELPERS = ("scripts/connect.py", "scripts/import_sessions.py", "scripts/litmus_b
 
 
 def check(root, system, arch, target, binary):
-    name = f"shilu-v0.3.0-{target}"
+    name = f"shilu-v0.3.1-{target}"
     exe = "shilu.exe" if "windows" in target else "shilu"
     files = [(binary, exe), *((SCRIPTS.parent / file, file) for file in HELPERS)]
     if exe.endswith(".exe"):

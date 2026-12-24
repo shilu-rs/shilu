@@ -32,7 +32,7 @@ def upgrade(old, new):
         run(old, "index", "--rebuild")
         before = run(old, "verify")[0]
         assert before.startswith("PASS ")
-        assert run(new, "--version")[0].strip() == "shilu 0.3.0"
+        assert run(new, "--version")[0].strip() == "shilu 0.3.1"
         assert run(new, "verify")[0] == before
         _, guidance = run(new, "index", "--rebuild")
         assert "read.db v2" in guidance and "index --rebuild" in guidance

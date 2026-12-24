@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from .episode_periods import sanitize_capture_text
+from .privacy import sanitize_evidence as sanitize_capture_text
 from .history_hint import NOTICE, navigation_only
 from .memo import _identifier, _unique_object
 from .operator_memo import digest, has_visible_text
@@ -38,8 +38,7 @@ _KINDS = ("handoff", "commitment")
 _UNAWARE = re.compile(
     r"不知情|不知道|不知晓|没(?:有)?(?:听说|得知)|尚未(?:获悉|得知)|未被告知"
     r"|\b(?:unaware|uninformed|does(?:n['’]t| not) know|do(?:n['’]t| not) know|"
-    r"(?:has|have) not been (?:told|informed))\b",
-    re.IGNORECASE,
+    r"(?:has|have) not been (?:told|informed))\b", re.IGNORECASE,
 )
 _HEX = re.compile("[a-f0-9]{64}")
 _FIELDS = ("w", "quote_sha256", "domain_id", "scope", "topic", "observed_us",
@@ -120,8 +119,7 @@ def _waterline(value, depth=0) -> bool:
 
 
 def _pointer_only(e):
-    return (e.kind == "handoff" and e.actor == "owner"
-            and e.audience_ref == e.forward_origin == "unknown")
+    return (e.kind == "handoff" and e.actor == "owner" and e.audience_ref == e.forward_origin == "unknown")
 
 
 def _provenance(e):
@@ -136,16 +134,13 @@ def _candidates(events, now, scope, topic, session, cwd_root):
     due = []
     for e in events:
         if not (type(e) is EventSignal and type(e.domain_id) is str and e.domain_id == "owner"
-                and type(e.scope) is str and e.scope == scope
-                and type(e.topic) is str and e.topic == topic
+                and type(e.scope) is str and e.scope == scope and type(e.topic) is str and e.topic == topic
                 and _label(e.session_id) and _clock(e.observed_us) and e.observed_us <= now
-                and type(e.quote_sha256) is str and _HEX.fullmatch(e.quote_sha256)
-                and _waterline(e.waterline)
+                and type(e.quote_sha256) is str and _HEX.fullmatch(e.quote_sha256) and _waterline(e.waterline)
                 and _identifier(e.w) and type(e.kind) is str and type(e.cwd_root) is str
                 and (e.cwd_root == cwd_root or e.cwd_root == "") and _provenance(e)):
             continue
-        if (e.kind == "handoff" and e.cwd_root and e.session_id != session
-                and now - e.observed_us < 14 * _DAY):
+        if (e.kind == "handoff" and e.cwd_root and e.session_id != session and now - e.observed_us < 14 * _DAY):
             # Select before opening or filtering the quote. A rejected, erased or
             # already delivered head must not authorize a superseded observation.
             if focus is None or (e.observed_us, e.w) > (focus.observed_us, focus.w):
@@ -178,8 +173,7 @@ def _matches(e, row):
 
 
 def _open(e, now, open_witness):
-    if not (type(e.quote_sha256) is str and _HEX.fullmatch(e.quote_sha256)
-            and _waterline(e.waterline)):
+    if not (type(e.quote_sha256) is str and _HEX.fullmatch(e.quote_sha256) and _waterline(e.waterline)):
         return None
     pointer_only = _pointer_only(e)
     try:
@@ -339,8 +333,7 @@ class SignalEngine:
         require just the first check and never create a feedback file.
         """
         if not (_clock(now_us) and type(turn_index) is int and turn_index == 0
-                and type(scope) is str and scope in ("work", "personal")
-                and _label(topic) and _label(session_id)
+                and type(scope) is str and scope in ("work", "personal") and _label(topic) and _label(session_id)
                 and type(cwd_root) is str and (not cwd_root or _root(cwd_root))):
             return []
         candidates = list(_candidates(events, now_us, scope, topic, session_id, cwd_root))
@@ -373,10 +366,31 @@ class SignalEngine:
             return []
         return []
 
+    def status(self, *, now_us=None):
+        from time import time_ns
+        now = time_ns() // 1000 if now_us is None else now_us
+        if not _clock(now):
+            raise ValueError("invalid clock")
+        with _locked(self._path) as state:
+            feedback = state["feedback"]
+            return dict(muted=sorted(k for k, (n, _) in feedback.items() if n < 0),
+                        backed_off=sorted(k for k, (n, last) in feedback.items()
+                                          if n >= 2 and now - last < min(_DAY, _HOUR << (n - 2))))
+
+    def unmute(self, kind, *, now_us):
+        if kind not in (*_KINDS, "all") or not _clock(now_us):
+            raise ValueError("invalid restore request")
+        with _locked(self._path) as state:
+            for key in _KINDS if kind == "all" else (kind,):
+                count, last = state["feedback"].get(key, (0, 0))
+                if count != 0 and now_us >= last:
+                    state["feedback"][key] = [0, now_us]
+            _save(self._path, state)
+
     def feedback(self, kind: str, action: str, *, now_us: int) -> None:
         """Two ignores start a one-hour interval, doubling to one day.
 
-        Acceptance resets passive throttling only. Dismissal is terminal.
+        Acceptance resets passive throttling only. Only unmute reverses dismissal.
         Persistence errors propagate so the host cannot acknowledge a lost mute.
         """
         if not (type(kind) is str and kind in _KINDS and type(action) is str

@@ -19,8 +19,6 @@ class RateLimit:
 
 @dataclass(frozen=True, slots=True)
 class PluginConfig:
-    profile_focus: bool = True
-    s3_rules: bool = True
     s4_pages_briefing: bool = True
     episode_map: bool = False
 
@@ -36,31 +34,8 @@ class EpisodeMapConfig:
     excluded_roots: tuple[str, ...] = ()
 
 @dataclass(frozen=True, slots=True)
-class ProfileFocusConfig:
-    max_tokens: int = 500
-    max_bytes: int = 1200
-    focus_ttl_days: int = 14
-    max_focus_items: int = 5
-
-@dataclass(frozen=True, slots=True)
-class S3RulesConfig:
-    tier1_min_sessions: int = 3
-    tier1_min_span_days: int = 2
-    tier1_ttl_days: int = 30
-    tier1_max_bytes: int = 300
-    tier2_base_threshold: float = 0.75
-    tier2_backoff_base_turns: int = 2
-    tier2_backoff_multiplier: float = 2.0
-    tier2_backoff_threshold_step: float = 0.08
-    tier2_max_threshold: float = 0.95
-    tier2_accept_decay: float = 0.04
-
-@dataclass(frozen=True, slots=True)
 class S4BriefingConfig:
     ttl_minutes: int = 60
-    short_turn_max_chars: int = 18
-    max_push_bytes: int = 240
-    outdated_permanent_suppress: bool = True
 
 @dataclass(frozen=True, slots=True)
 class RightBrainConfig:
@@ -73,10 +48,7 @@ class RightBrainConfig:
     tier_1_group: str = ""
     tier_2_group: str = ""
     rate_limit: RateLimit = field(default_factory=RateLimit)
-    handoff_ttl_hours: int = 72
     plugins: PluginConfig = field(default_factory=PluginConfig)
-    profile_focus: ProfileFocusConfig = field(default_factory=ProfileFocusConfig)
-    s3_rules: S3RulesConfig = field(default_factory=S3RulesConfig)
     s4_briefing: S4BriefingConfig = field(default_factory=S4BriefingConfig)
     episode_map: EpisodeMapConfig = field(default_factory=EpisodeMapConfig)
     llm_mode: str = "disabled"
@@ -140,20 +112,14 @@ def load_config(path: str | Path | None = None) -> RightBrainConfig:
     data = _read(selected)
     storage, scope, gateway = data.get("storage", {}), data.get("scope", {}), data.get("gateway", {})
     rate, plugins = data.get("rate_limit", {}), data.get("plugins", {})
-    focus, s3, s4 = data.get("profile_focus", {}), data.get("s3_rules", {}), data.get("s4_briefing", {})
+    s4 = data.get("s4_briefing", {})
     ep_map = data.get("episode_map", {})
-    handoff = data.get("handoff", {})
     env = os.environ
     mode = env.get("SHILU_RIGHTBRAIN_LLM_MODE", gateway.get("mode", "disabled")).casefold()
     if mode not in {"disabled", "ollama", "lmstudio", "openai_compatible"}:
         raise ValueError("llm mode must be disabled, ollama, lmstudio, or openai_compatible")
     endpoint = env.get("SHILU_RIGHTBRAIN_ENDPOINT", gateway.get("url", ""))
     model = env.get("SHILU_RIGHTBRAIN_MODEL", gateway.get("model", ""))
-    defaults = S3RulesConfig()
-    s3_values: dict[str, Any] = {}
-    for key in defaults.__dataclass_fields__:
-        value = s3.get(key, getattr(defaults, key))
-        s3_values[key] = int(value) if key in {"tier1_min_sessions", "tier1_min_span_days", "tier1_ttl_days", "tier1_max_bytes", "tier2_backoff_base_turns"} else float(value)
     return RightBrainConfig(
         allowed_namespaces=_strings(storage.get("allowed_namespaces", ["public", "project", "docs"]), "allowed_namespaces"),
         public_oss_remotes=_strings(scope.get("public_oss_remotes", []), "public_oss_remotes", required=False),
@@ -164,11 +130,8 @@ def load_config(path: str | Path | None = None) -> RightBrainConfig:
         tier_1_group=env.get("SHILU_RIGHTBRAIN_TIER1_MODEL", gateway.get("tier_1_group", model)),
         tier_2_group=env.get("SHILU_RIGHTBRAIN_TIER2_MODEL", gateway.get("tier_2_group", model)),
         rate_limit=RateLimit(float(rate.get("capacity", 2)), float(rate.get("refill_per_second", .5)), int(rate.get("foreground_yield_ms", 0))),
-        handoff_ttl_hours=_positive(handoff.get("ttl_hours"), "handoff.ttl_hours", 72),
         plugins=PluginConfig(**{key: bool(plugins.get(key, getattr(PluginConfig(), key))) for key in PluginConfig.__dataclass_fields__}),
-        profile_focus=ProfileFocusConfig(**{key: _positive(focus.get(key), key, getattr(ProfileFocusConfig(), key)) for key in ProfileFocusConfig.__dataclass_fields__}),
-        s3_rules=S3RulesConfig(**s3_values),
-        s4_briefing=S4BriefingConfig(ttl_minutes=_positive(s4.get("ttl_minutes"), "ttl_minutes", 60), short_turn_max_chars=_positive(s4.get("short_turn_max_chars"), "short_turn_max_chars", 18), max_push_bytes=_positive(s4.get("max_push_bytes"), "max_push_bytes", 240), outdated_permanent_suppress=bool(s4.get("outdated_permanent_suppress", True))),
+        s4_briefing=S4BriefingConfig(_positive(s4.get("ttl_minutes"), "ttl_minutes", 60)),
         episode_map=EpisodeMapConfig(
             weekly_interval_seconds=_positive(ep_map.get("weekly_interval_seconds"), "weekly_interval_seconds", 7 * 86_400),
             monthly_interval_seconds=_positive(ep_map.get("monthly_interval_seconds"), "monthly_interval_seconds", 30 * 86_400),

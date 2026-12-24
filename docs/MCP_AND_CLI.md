@@ -1,4 +1,4 @@
-# CLI and MCP reference · v0.3.0
+# CLI and MCP reference · v0.3.1
 
 Shilu provides **Evidence-First AI Memory** across Codex, Claude Code, Cursor,
 WorkBuddy, Claude Desktop, and Windsurf. Use the [installed connector](../README.md#connect-other-mcp-hosts)

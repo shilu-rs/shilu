@@ -2,9 +2,9 @@
 import json
 import re
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 
-from .agentic import EvidenceChanged, _Pinned, _Scoped, _same
+from ._query_session import EvidenceChanged, _Pinned, _Scoped, _same
+from ._turn_window import _prefix
 
 _MONTHS = "january february march april may june july august september october november december".split()
 _MONTH = r"(" + "|".join(f"{m[:3]}(?:{m[3:]})?" for m in _MONTHS) + r"|sept)\.?"
@@ -105,10 +105,8 @@ class _View:
             for k in flags:
                 flags[k] |= bool(frame.get(k) or any(r.get(k) for r in rows))
             for r in rows:
-                raw = bytes.fromhex(r["bytes_hex"]) if "bytes_hex" in r else r["text"].encode()
-                if (r["offset"] != 0 or not 0 < len(raw) == r["length"] <= 8
-                        or sha256(raw).hexdigest() != r["range_sha256"]
-                        or (len(raw) == r["total_bytes"] and r["range_sha256"] != r["quote_sha256"])):
+                raw = _prefix(r)
+                if len(raw) == r["total_bytes"] and r["range_sha256"] != r["quote_sha256"]:
                     raise EvidenceChanged("invalid timestamp probe")
                 self._visible(r)
             del pending[:len(rows)]

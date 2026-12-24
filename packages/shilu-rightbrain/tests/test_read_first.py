@@ -4,7 +4,6 @@ import json
 from hashlib import sha256
 
 import pytest
-from shilu_rightbrain.agentic import read_agentic
 from shilu_rightbrain.query import EvidenceChanged
 from shilu_rightbrain.read_first import read_full
 from shilu_rightbrain.signals import live_original
@@ -72,14 +71,8 @@ def test_default_attestation_and_hard_revocation():
         h.mutate = mutate
         bad = seed(1) if change else seed(1, text="invented")
         with pytest.raises(EvidenceChanged):
-            read_agentic(
-                h,
-                "q",
-                decide=lambda *_: pytest.fail(),
-                initial=bad,
-                namespaces=["work"],
-                now=NOW,
-            )
+            read_full(h, reader=("system","q"), seed=bad, call=lambda *_: pytest.fail(),
+                      namespaces=["work"], now=NOW)
 
 
 def test_terminal_request_extends_tool_history_only():

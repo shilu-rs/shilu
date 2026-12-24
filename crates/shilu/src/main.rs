@@ -598,20 +598,24 @@ impl App {
             if !valid {
                 id = Value::Null;
             }
-            let request = || -> Result<()> {
-                ensure!(valid && input["jsonrpc"] == "2.0", "invalid request");
-                // Release between messages. Reopening also follows atomic index replacement.
+            // Invalid frames never acquire the gate. Release a successful lock
+            // even if reopening the index or processing the request fails.
+            let result = if valid && input["jsonrpc"] == "2.0" {
                 if write && input["params"]["name"] == "remember" {
                     gate.lock()?;
                 } else {
                     gate.lock_shared()?;
                 }
-                self.index = Index::open(self.index.path())?;
-                self.vectors = None;
-                self.rpc(input, write)
+                let result = Index::open(self.index.path()).and_then(|index| {
+                    self.index = index;
+                    self.vectors = None;
+                    self.rpc(input, write)
+                });
+                gate.unlock()?;
+                result
+            } else {
+                Err(anyhow::anyhow!("invalid request"))
             };
-            let result = request();
-            gate.unlock()?;
             if result.is_err() {
                 // No evidence on this path. Availability of the head cannot be a
                 // prerequisite for reporting that it is currently unavailable.

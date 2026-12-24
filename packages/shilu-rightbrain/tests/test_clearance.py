@@ -10,8 +10,7 @@ from test_query_switches import Window
 
 
 @pytest.mark.parametrize("split", [0, 4093])
-@pytest.mark.parametrize("spans", [False, True])
-def test_private_middle_is_not_an_independent_capture(store, split, spans):
+def test_private_middle_is_not_an_independent_capture(store, split):
     text = (
         "x" * split
         + "<PrIvAtE>"
@@ -22,7 +21,7 @@ def test_private_middle_is_not_an_independent_capture(store, split, spans):
     )
     store.run("clip", text, "--namespace", "work", "--source", "capture")
     packet = execute_query(
-        Native(store), "canary", namespaces=["work"], span_selection=spans
+        Native(store), "canary", namespaces=["work"]
     )
     assert not packet["packet"] and not packet["left_witnesses"]
 
@@ -78,11 +77,11 @@ def test_native_link_can_cross_only_attested_layout_gap():
             if op == "locate":
                 frame["evidence"][0]["context_ws"] = [1, 4]
             if kw.get("start") == 2:
-                frame["evidence"].pop(0)
+                frame["evidence"] = [self.row(4, op, 0, 8)]
             return frame
 
     result = execute_query(
-        Layout({}), "launch", namespaces=["work"], expand_neighbors=True
+        Layout({}), "launch", namespaces=["work"]
     )
     assert set(result["trace"]["candidate_ws"]) == {1, 2, 4}
 
@@ -145,3 +144,120 @@ def test_split_capture_limit_is_explicit_and_never_reveals_a_suffix(store):
     result = execute_query(Native(store), "canary", namespaces=["work"])
     assert not result["packet"]
     assert "capture_limit" in result["trace"]["excluded"].values()
+
+
+def clip(store, text, source="orchid"):
+    store.run("clip", text, "--namespace", "work", "--source", source)
+
+
+def run(host, query="Orchid", **options):
+    return execute_query(host, query, namespaces=["work"], **options)
+
+
+def test_final_probe_is_verified_even_if_whole_quote_hash_survives(store):
+    clip(store, "Orchid statement.")
+
+    class Corrupt(Native):
+        def internal(self, op, **args):
+            frame = super().internal(op, **args)
+            if op == "open" and args.get("length") == 8:
+                row = frame["evidence"][0]
+                row["text"] = "X" * 8
+                row["range_sha256"] = sha256(b"X" * 8).hexdigest()
+            return frame
+
+    with pytest.raises(EvidenceChanged, match="final probe"):
+        run(Corrupt(store))
+
+
+def test_no_private_term_can_escape_its_capture_or_erasure(store):
+    clip(store, "<private>" + "hidden " * 75 + ". Orchid hidden.</private>")
+    assert not run(Native(store))["packet"]
+    assert not run(Native(store), "synthetic", max_bytes=1)["packet"]
+    store.forget(2)
+    assert not run(Native(store), "synthetic")["packet"]
+
+
+def test_append_restart_is_bounded_and_requires_stable_host_authority(store):
+    clip(store, "Orchid original.", "first")
+
+    class Moving(Native):
+        writes = 0
+        def internal(self, op, **args):
+            if op == "open" and not self.writes:
+                self.writes += 1
+                clip(store, "Orchid second.", "second")
+            return super().internal(op, **args)
+    host=Moving(store)
+    result=run(host,binding=lambda:"store/domain/grant-1")
+    assert result["trace"]["restarts"]==1 and "second" in result["text"]
+    changed=iter(("grant-1","grant-2"))
+    with pytest.raises(EvidenceChanged):
+        run(Native(store),binding=lambda:next(changed))
+
+
+def _capture_row(w, text, *, kind=1, capture="10:2", revision=7, source="s" * 64, derived=False):
+    raw = text.encode()
+    digest = sha256(raw).hexdigest()
+    row = dict(
+        w=w, kind=kind, derived=derived, source=source, revision=revision, namespace="work",
+        domain_id=None, offset=0, length=len(raw), total_bytes=len(raw),
+        quote_sha256=digest, range_sha256=digest, text=text,
+    )
+    if capture is not None:
+        row["capture"] = capture
+    return row
+
+
+class _CaptureHost:
+    def __init__(self, rows):
+        self.rows = {r["w"]: dict(r) for r in rows}
+
+    def internal(self, op, **kw):
+        assert op == "open"
+        ids = kw.get("witnesses") or [kw["witness"]]
+        return dict(
+            cursor="head-1", revocation_epoch=0, searchable_s=10,
+            evidence=[dict(self.rows[w]) for w in ids],
+        )
+
+
+def test_structured_primary_companion_capture_allowed_and_screened_for_privacy():
+    from shilu_rightbrain._query_session import _Session
+
+    ok_host = _CaptureHost([
+        _capture_row(10, "Quarterly budget note", kind=1, capture="10:2"),
+        _capture_row(11, '{"type":"doc","title":"budget"}', kind=3, capture=None),
+    ])
+    opened = _Session(ok_host, ["work"], None).open([10])
+    assert [r["w"] for r in opened] == [10] and opened[0]["text"] == "Quarterly budget note"
+
+    # Privacy screening must still inspect kind=3 sibling text and exclude the whole capture.
+    priv_host = _CaptureHost([
+        _capture_row(10, "Public prefix <pri", kind=1, capture="10:2"),
+        _capture_row(11, "vate>secret</private>", kind=3, capture=None),
+    ])
+    sess = _Session(priv_host, ["work"], None)
+    assert sess.open([10]) == [] and sess.excluded == {10: "private", 11: "private"}
+
+
+@pytest.mark.parametrize(
+    "bad_kwargs",
+    [
+        dict(kind=3, capture="99:2"),          # mismatched capture id
+        dict(kind=3, derived=True, capture=None),  # derived cannot act as primary companion
+        dict(kind=3, revision=8, capture=None),    # different revision
+        dict(kind=3, source="x" * 64, capture=None),  # different source
+        dict(kind=1, capture=None),            # kind=1 sibling still requires matching capture
+        dict(kind=2, capture=None),            # derived kind=2 rejected
+    ],
+)
+def test_capture_rejects_unbound_or_forged_companion(bad_kwargs):
+    from shilu_rightbrain._query_session import _Session
+
+    host = _CaptureHost([
+        _capture_row(10, "Primary text", kind=1, capture="10:2"),
+        _capture_row(11, "Companion", **bad_kwargs),
+    ])
+    with pytest.raises(EvidenceChanged, match="unbound capture"):
+        _Session(host, ["work"], None).open([10])

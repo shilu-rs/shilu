@@ -15,6 +15,7 @@ use std::{
 };
 mod lexical;
 pub mod media;
+mod scan;
 mod state;
 
 pub const VERSION: u32 = 4;
@@ -43,7 +44,40 @@ fn lock_projections(dir: &Path) -> Result<fs::File> {
 pub fn location(db: &Path) -> PathBuf {
     db.with_added_extension("read")
 }
+// One bounded block per access path. Keys contain only digests and a stamp.
+// Rehydrate metadata, text, dependencies and the frame on every call.
+#[derive(PartialEq, Eq, Copy, Clone)]
+struct PageKey(ProjectionManifest, Hash);
+impl PageKey {
+    fn new(stamp: ProjectionManifest, r: &Request, p: &ReadPlan) -> Result<Self> {
+        let mut filters = r.clone();
+        filters.start = 0;
+        filters.cursor = None;
+        Ok(Self(
+            stamp,
+            hash(serde_json::to_vec(&(
+                filters,
+                p.physical_domain,
+                &p.allowed_ownership_set,
+                &p.namespaces,
+                &p.capability,
+                p.known_at,
+                p.valid_at,
+                p.byte_budget,
+                &p.external_coverage,
+            ))?),
+        ))
+    }
+}
+type Slot<T> = std::cell::RefCell<Option<(PageKey, T)>>;
+#[derive(Default)]
+struct Candidates {
+    ranked: Slot<query::Matches>,
+    scan: Slot<scan::Block<Id>>,
+    outline: Slot<scan::Block<scan::OutlineEntry>>,
+}
 pub struct Index {
+    candidates: Candidates,
     db: Connection,
     stamp: ProjectionManifest,
     dir: PathBuf,
@@ -104,6 +138,7 @@ impl Index {
             db.execute_batch(lexical::INDEXES)?;
             db.execute_batch(state::SCHEMA)?;
             return Ok(Self {
+                candidates: Default::default(),
                 db,
                 stamp: ProjectionManifest::default(),
                 dir: dir.into(),
@@ -115,12 +150,33 @@ impl Index {
         let schema_v3 = schema_is_v3(&db)?;
         let needs_rebuild = stamp.builder_version != VERSION || !schema_v3;
         Ok(Self {
+            candidates: Default::default(),
             db,
             stamp,
             dir: dir.into(),
             needs_rebuild,
             schema_v3,
         })
+    }
+    pub fn open_reader(dir: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(
+            dir.join("read.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        configure(&db)?;
+        let stamp = manifest(&db)?;
+        let schema_v3 = schema_is_v3(&db)?;
+        Ok(Self {
+            db,
+            stamp,
+            dir: dir.into(),
+            schema_v3,
+            needs_rebuild: !schema_v3 || stamp.builder_version != VERSION,
+            candidates: Default::default(),
+        })
+    }
+    pub fn current_reader(&self, s: &Store) -> Result<bool> {
+        Ok(self.stamp == manifest(&self.db)? && self.stamp == s.manifest(VERSION)?)
     }
     pub fn path(&self) -> &Path {
         &self.dir
@@ -251,7 +307,8 @@ impl Index {
 }
 fn manifest(db: &Connection) -> Result<ProjectionManifest> {
     Ok(db
-        .query_row("SELECT * FROM manifest", [], |r| {
+        .prepare_cached("SELECT * FROM manifest")?
+        .query_row([], |r| {
             Ok(ProjectionManifest {
                 store_id: r.get(0)?,
                 input_seq: r.get(1)?,
@@ -369,6 +426,7 @@ impl Projection for Index {
         &self.stamp
     }
     fn sync(&mut self, src: &Store) -> Result<()> {
+        self.candidates = Default::default();
         if self.needs_rebuild || self.stamp.builder_version != VERSION || !self.schema_v3 {
             self.rebuild_shadow(src)
         } else {
@@ -376,9 +434,11 @@ impl Projection for Index {
         }
     }
     fn rebuild(&mut self, src: &Store) -> Result<()> {
+        self.candidates = Default::default();
         self.rebuild_shadow(src)
     }
     fn purge(&mut self, plan: &ErasurePlan) -> Result<Hash> {
+        self.candidates = Default::default();
         let tx = self.db.transaction()?;
         purge_sql(&tx, plan)?;
         tx.commit()?;

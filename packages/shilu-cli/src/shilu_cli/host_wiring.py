@@ -278,3 +278,41 @@ def wire_hosts(home: pathlib.Path, hosts: list[str], binary: str, db: pathlib.Pa
             backups = _install(path, original, updated)
         results.append(WiringResult(host, [str(path)], backups))
     return results
+
+
+def wire_stop(path,host,*,cli,binary,db,trust,workspace,grants,transcripts=None,dry_run=True):
+    """Merge a Stop registration into an explicit host file. Never auto-enable."""
+    import shlex
+    import subprocess
+
+    if host not in ("agy","codex","claude") or not grants or isinstance(grants,str):
+        raise ValueError("invalid hook grant")
+    targets=[path,cli,binary,db,trust,workspace]+([transcripts] if transcripts else [])
+    if any(not pathlib.Path(p).is_absolute() or ".." in pathlib.Path(p).parts for p in targets):
+        raise ValueError("absolute hook paths required")
+    if path in targets[1:]:
+        raise ValueError("overlapping hook paths")
+    argv=[str(cli),"hook","stop","--host",host,"--binary",str(binary),"--db",str(db),
+          "--trust",str(trust),"--workspace",str(workspace),"--allow",",".join(grants)]
+    if transcripts:
+        argv.extend(["--transcripts",str(transcripts)])
+    if any(not value or any(ord(c)<32 or c in "$%!`&|;<>" for c in value) for value in argv):
+        raise ValueError("unsafe hook argument")
+    command=subprocess.list2cmdline(argv) if os.name=="nt" else shlex.join(argv)
+    try:
+        with _parent(path,create=False) as (fd,name):
+            original=_read(fd,name)
+    except FileNotFoundError:
+        original=None
+    data=json.loads(original,object_pairs_hook=_unique_object) if original is not None else {}
+    group=_servers(data,"shilu" if host=="agy" else "hooks")
+    hooks=group.setdefault("Stop",[])
+    if not isinstance(hooks,list):
+        raise ValueError("invalid Stop configuration")
+    hook=dict(type="command",command=command,timeout=3)
+    entry=hook if host=="agy" else dict(hooks=[hook])
+    if entry not in hooks:
+        hooks.append(entry)
+        if not dry_run:
+            _install(path,original,(json.dumps(data,indent=2)+"\n").encode())
+    return data

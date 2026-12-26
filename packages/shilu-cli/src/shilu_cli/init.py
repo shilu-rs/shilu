@@ -8,7 +8,7 @@ import pathlib
 import urllib.request
 
 from .host_wiring import wire_hosts
-from .importers import import_decisions, import_obsidian, import_sessions
+from .importers import import_chatgpt, import_claude, import_decisions, import_obsidian, import_sessions
 from .process import atomic_write, discover_binary, require_success, run_shilu
 
 
@@ -48,9 +48,17 @@ def render_rightbrain_toml(backends: list[dict[str, str]]) -> str:
 
 
 def init_store(binary: str, db: pathlib.Path, trust: pathlib.Path, rightbrain: pathlib.Path, custom_backend: str | None = None) -> dict:
-    output = require_success(run_shilu(binary, db, trust, ["init"]))
+    if db.exists() or trust.exists():
+        if not db.is_file() or not trust.is_dir():
+            raise ValueError("incomplete store or trust directory")
+        output = require_success(run_shilu(binary, db, trust, ["verify"]))
+        if not output.startswith("PASS"):
+            raise ValueError("unverified existing store")
+    else:
+        output = require_success(run_shilu(binary, db, trust, ["init"]))
     backends = probe_backends(custom_backend)
-    atomic_write(rightbrain, render_rightbrain_toml(backends))
+    if not rightbrain.exists():
+        atomic_write(rightbrain, render_rightbrain_toml(backends))
     return {"output": output, "rightbrain": str(rightbrain), "backends": backends}
 
 
@@ -67,10 +75,19 @@ def bootstrap(args) -> dict:
     wiring = wire_hosts(home, args.hosts.split(",") if args.hosts else [], binary, db, trust, dry_run=args.dry_run)
     result["wiring"] = [w.__dict__ for w in wiring]
     if not args.dry_run and args.import_kind:
-        if args.import_kind in {"obsidian", "all"} and args.obsidian:
-            result["obsidian"] = import_obsidian(binary, db, trust, pathlib.Path(args.obsidian))
-        if args.import_kind in {"sessions", "all"} and args.sessions:
-            result["sessions"] = import_sessions(binary, db, trust, [pathlib.Path(p) for p in args.sessions])
-        if args.import_kind in {"decisions", "all"} and args.decisions:
-            result["decisions"] = import_decisions(binary, db, trust, [pathlib.Path(p) for p in args.decisions])
+        result.update(import_assets(args, binary, db, trust))
+    return result
+
+
+IMPORTERS = dict(chatgpt=import_chatgpt, claude=import_claude, obsidian=import_obsidian,
+                 sessions=import_sessions, decisions=import_decisions)
+
+
+def import_assets(args, binary, db, trust):
+    result = {}
+    for kind, importer in IMPORTERS.items():
+        raw = getattr(args, kind, None)
+        if raw and args.import_kind in (kind, "all"):
+            paths = [pathlib.Path(p).expanduser() for p in raw] if isinstance(raw, list) else pathlib.Path(raw).expanduser()
+            result[kind] = importer(binary, db, trust, paths)
     return result

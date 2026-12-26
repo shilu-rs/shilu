@@ -61,7 +61,7 @@ impl Request {
         ensure!(
             self.order
                 .as_deref()
-                .is_none_or(|v| matches!(v, "relevance" | "recent")),
+                .is_none_or(|v| matches!(v, "relevance" | "recent" | "scan")),
             "invalid order"
         );
         ensure!(
@@ -73,8 +73,12 @@ impl Request {
         ensure!(
             self.fields
                 .as_deref()
-                .is_none_or(|v| matches!(v, "excerpt" | "index")),
+                .is_none_or(|v| matches!(v, "excerpt" | "index" | "outline")),
             "invalid fields"
+        );
+        ensure!(
+            self.order.as_deref() != Some("scan") || self.fields.as_deref() == Some("index"),
+            "scan order requires fields=index"
         );
         ensure!(
             self.max_per_family.is_none_or(|v| (1..=32).contains(&v)),
@@ -120,17 +124,25 @@ pub enum Host {
     McpTextOnly(Value),
 }
 impl Host {
-    fn planned_size(&self, body: &Value) -> Result<usize> {
-        // Reserve the largest valid transport ID so raw and JSON-RPC calls
-        // choose the same evidence group at every budget boundary.
-        let id = Value::String("x".repeat(126));
-        let host = match self {
-            Self::McpTextOnly(_) => Self::McpTextOnly(id),
-            Self::Raw | Self::Mcp(_) => Self::Mcp(id),
-        };
-        Ok(host.frame(body)?.len())
+    pub(super) fn planned_size(&self, body: &Value) -> Result<usize> {
+        // The largest legal ID and handle have fixed serialized widths.
+        // Measure the envelope once. Structured JSON replaces its null slot.
+        static OVERHEAD: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        if matches!(self, Self::McpTextOnly(_)) {
+            return Ok(Self::McpTextOnly(Value::String("x".repeat(126)))
+                .frame(body)?
+                .len());
+        }
+        let overhead = OVERHEAD.get_or_init(|| {
+            Self::Mcp(Value::String("x".repeat(126)))
+                .frame(&Value::Null)
+                .expect("fixed envelope")
+                .len()
+                - 4
+        });
+        Ok(serde_json::to_vec(body)?.len() + overhead)
     }
-    fn frame(&self, body: &Value) -> Result<Vec<u8>> {
+    pub(super) fn frame(&self, body: &Value) -> Result<Vec<u8>> {
         let mut bytes = match self {
             Self::Raw => serde_json::to_vec(body)?,
             Self::Mcp(id) => {
@@ -160,18 +172,46 @@ impl Host {
         Ok(bytes)
     }
 }
+// The full item is already known to overflow. JSON escaping and the decimal
+// length field are monotone on UTF-8 prefixes. The digest has constant width.
+fn fit_prefix(host: &Host, body: &mut Value, text: &str, max: usize) -> Result<bool> {
+    let mut lo = 0;
+    let mut hi = text.len();
+    while lo < hi {
+        let mid = text.ceil_char_boundary(lo + (hi - lo).div_ceil(2));
+        let item = body["evidence"].as_array_mut().unwrap().last_mut().unwrap();
+        item["length"] = json!(mid);
+        item["text"] = json!(&text[..mid]);
+        if host.planned_size(body)? <= max {
+            lo = mid;
+        } else {
+            hi = text.floor_char_boundary(mid - 1);
+        }
+    }
+    if lo == 0 {
+        return Ok(false);
+    }
+    let item = body["evidence"].as_array_mut().unwrap().last_mut().unwrap();
+    item["length"] = json!(lo);
+    item["text"] = json!(&text[..lo]);
+    item["range_sha256"] = json!(hex::encode(hash(&text.as_bytes()[..lo])));
+    Ok(host.planned_size(body)? <= max)
+}
 /// The prepared bytes cannot be inspected or released outside the last gate.
 pub struct Pending {
     stamp: ProjectionManifest,
     deps: Vec<Id>,
     frame: Vec<u8>,
 }
+pub(super) fn pending(stamp: ProjectionManifest, deps: Vec<Id>, frame: Vec<u8>) -> Pending {
+    Pending { stamp, deps, frame }
+}
 impl Pending {
     pub fn emit(self, s: &Store, out: &mut impl Write) -> Result<()> {
         s.final_disclosure(&self.stamp, &self.deps, &self.frame, out)
     }
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Candidate {
     w: Id,
     action: Option<Id>,
@@ -179,8 +219,8 @@ struct Candidate {
     challenged: bool,
     deps: Vec<Id>,
 }
-#[derive(Default)]
-struct Matches {
+#[derive(Default, Clone)]
+pub(super) struct Matches {
     hits: Vec<Candidate>,
     reason: Option<&'static str>,
     unknown: bool,
@@ -766,15 +806,38 @@ impl Index {
         host: Host,
         view: Option<&vector::View>,
     ) -> Result<Pending> {
+        self.prepare_with(s, op, r, p, host, view, fit_prefix)
+    }
+    fn prepare_with(
+        &self,
+        s: &Store,
+        op: &str,
+        r: &Request,
+        p: &ReadPlan,
+        host: Host,
+        view: Option<&vector::View>,
+        fit: fn(&Host, &mut Value, &str, usize) -> Result<bool>,
+    ) -> Result<Pending> {
         let spans = op == "open" && (r.ranges.is_some() || !r.query.is_empty());
+        let scan_mode = r.order.as_deref() == Some("scan");
+        let outline_mode = r.fields.as_deref() == Some("outline");
         ensure!(
             spans || (r.ranges.is_none() && r.page_token.is_none()),
             "unsupported read options"
         );
         ensure!(
+            !(scan_mode || outline_mode) || matches!(op, "locate" | "collect"),
+            "scan/outline supported only for locate/collect"
+        );
+        let max_start = if scan_mode || outline_mode {
+            scan::MAX_SCAN_START
+        } else {
+            1024
+        };
+        ensure!(
             r.before <= 16
                 && r.after <= 16
-                && (spans || r.start <= 1024)
+                && (spans || r.start <= max_start)
                 && (r.start == 0 || r.cursor.is_some()),
             "page bounds or missing cursor"
         );
@@ -797,6 +860,12 @@ impl Index {
         if spans {
             return self.prepare_spans(s, r, p, host, stamp);
         }
+        if outline_mode {
+            return scan::prepare_outline(&self.candidates.outline, &self.db, s, stamp, r, p, host);
+        }
+        if scan_mode {
+            return scan::prepare_scan(&self.candidates.scan, &self.db, s, stamp, r, p, host);
+        }
         let cursor = hex::encode(stamp.input_root);
         let mut batch_infos = BTreeMap::<Id, shilu_store::Info>::new();
         let mut m = if p.physical_domain != s.domain()?
@@ -807,6 +876,19 @@ impl Index {
             Matches::miss(BLOCKED)
         } else {
             match op {
+                "locate" if r.vector.is_none() && r.fields.as_deref() == Some("index") => {
+                    let key = PageKey::new(stamp, r, p)?;
+                    let mut slot = self.candidates.ranked.borrow_mut();
+                    if let Some((k, hits)) = slot.as_ref()
+                        && *k == key
+                    {
+                        hits.clone()
+                    } else {
+                        let hits = self.search(s, r, p, view)?;
+                        *slot = Some((key, hits.clone()));
+                        hits
+                    }
+                }
                 "locate" | "collect" => self.search(s, r, p, view)?,
                 "resolve" => self.resolve(s, r, p)?,
                 "open" => {
@@ -1003,8 +1085,8 @@ impl Index {
                 if meta.family_kind != "opaque" {
                     item["family_kind"] = json!(meta.family_kind);
                 }
-                if !meta.is_latest {
-                    item["is_latest"] = json!(false);
+                if !meta.is_latest || meta.family_kind == "revision_chain" {
+                    item["is_latest"] = json!(meta.is_latest);
                 }
                 if meta.head_erased {
                     item["head_erased"] = json!(true);
@@ -1079,7 +1161,7 @@ impl Index {
                 continue;
             }
             let derived = matches!(info.kind, 2 | 4..=8);
-            let mut item = json!({"w":hit.w,"revision":info.r,"namespace":info.ns,"source":hex::encode(info.source),"kind":info.kind,"action":hit.action,"authority":hit.authority,"challenged":hit.challenged,"derived":derived,"instruction_authority":if derived||hit.action.is_none(){"none"}else{"explicit"},"offset":offset,"length":part.bytes.len(),"total_bytes":info.len,"quote_sha256":hex::encode(part.quote),"range_sha256":hex::encode(hash(&part.bytes)),"observed_us":info.observed_us,"time_basis":time_basis(info.observed_us,info.occurred_from)});
+            let mut item = json!({"w":hit.w,"revision":info.r,"namespace":info.ns,"source":hex::encode(info.source),"kind":info.kind,"action":hit.action,"authority":hit.authority,"challenged":hit.challenged,"derived":derived,"instruction_authority":if derived||hit.action.is_none(){"none"}else{"explicit"},"offset":offset,"length":part.bytes.len(),"total_bytes":info.len,"quote_sha256":hex::encode(part.quote),"range_sha256":"0".repeat(64),"observed_us":info.observed_us,"time_basis":time_basis(info.observed_us,info.occurred_from)});
             if let Some(meta) = &meta {
                 if meta.family_kind != "opaque" {
                     item["family_kind"] = json!(meta.family_kind);
@@ -1128,19 +1210,13 @@ impl Index {
                 if op == "open"
                     && let Ok(text) = std::str::from_utf8(&part.bytes)
                 {
-                    let mut keep = part.bytes.len();
-                    while keep > 0 && host.planned_size(&body)? > max {
-                        keep = text[..keep]
-                            .char_indices()
-                            .next_back()
-                            .map_or(0, |(start, _)| start);
-                        let range = &part.bytes[..keep];
-                        let item = body["evidence"].as_array_mut().unwrap().last_mut().unwrap();
-                        item["length"] = json!(keep);
-                        item["range_sha256"] = json!(hex::encode(hash(range)));
-                        item["text"] = json!(std::str::from_utf8(range)?);
-                    }
-                    fitted = keep > 0 && host.planned_size(&body)? <= max;
+                    // The failed item has already charged its decrypt counters.
+                    // Even an empty item needs its two digests and source (192 bytes).
+                    let items = body["evidence"].as_array_mut().unwrap();
+                    let item = items.pop().unwrap();
+                    let room = host.planned_size(&body)? + 192 <= max;
+                    body["evidence"].as_array_mut().unwrap().push(item);
+                    fitted = room && fit(&host, &mut body, text, max)?;
                 }
                 if !fitted {
                     let a = body["evidence"].as_array_mut().unwrap();
@@ -1153,6 +1229,9 @@ impl Index {
                     break;
                 }
                 body["reason"] = json!(SHORT);
+            } else {
+                body["evidence"].as_array_mut().unwrap().last_mut().unwrap()["range_sha256"] =
+                    json!(hex::encode(hash(&part.bytes)));
             }
             if dedup_locate {
                 consumed += 1;
@@ -1192,4 +1271,64 @@ impl Index {
         ensure!(frame.len() <= max, "budget cannot carry required waterline");
         Ok(Pending { stamp, deps, frame })
     }
+}
+
+#[test]
+fn binary_prefix_matches_linear_frames() -> Result<()> {
+    fn linear(host: &Host, body: &mut Value, text: &str, max: usize) -> Result<bool> {
+        let mut keep = text.len();
+        while keep > 0 && host.planned_size(body)? > max {
+            keep = text.floor_char_boundary(keep - 1);
+            let item = body["evidence"].as_array_mut().unwrap().last_mut().unwrap();
+            item["text"] = json!(&text[..keep]);
+            item["length"] = json!(keep);
+            item["range_sha256"] = json!(hex::encode(hash(&text.as_bytes()[..keep])));
+        }
+        Ok(keep > 0)
+    }
+    let dir = std::env::temp_dir().join(format!("shilu-differential-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    {
+        let mut s = Store::init(&dir.join("canonical.db"), &dir.join("trust"), [0; 32])?;
+        let mut i = Index::open(&dir.join("index"))?;
+        let mixed = "a你😀\n\"\\\u{1}".repeat(300);
+        for n in 0..6 {
+            let key = format!("doc-{n}");
+            let text = if n == 0 {
+                mixed.clone()
+            } else {
+                "a".repeat(4096)
+            };
+            s.commit_revision(
+                &SourceRevision::text("ok", key.as_bytes(), "1", &text),
+                hash(key),
+            )?;
+        }
+        i.sync(&s)?;
+        for (ids, budget) in [
+            (vec![1], 1850),
+            (vec![2, 3], 6000),
+            (vec![2, 3, 4, 5, 6, 1], 6000),
+        ] {
+            let r = Request {
+                witnesses: Some(ids),
+                budget: Some(budget),
+                length: Some(4096),
+                ..Default::default()
+            };
+            let p = r.plan(&s, &["ok".into()].into())?;
+            for host in [
+                || Host::Raw,
+                || Host::Mcp(json!(42)),
+                || Host::McpTextOnly(json!("id")),
+            ] {
+                let fast = i.prepare(&s, "open", &r, &p, host(), None)?;
+                let reference = i.prepare_with(&s, "open", &r, &p, host(), None, linear)?;
+                assert_eq!(fast.frame, reference.frame);
+                assert_eq!(fast.deps, reference.deps);
+            }
+        }
+    }
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }

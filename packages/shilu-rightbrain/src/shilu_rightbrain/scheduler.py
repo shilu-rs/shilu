@@ -1,39 +1,28 @@
 """Incremental sealing policy. Storage, grants and model transport belong to the host."""
 
-import hashlib
+import inspect
 import math
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep, time_ns
-
 from .operators import RunReport, YieldRun
+from ._validation import invalid_if
+from ._query_session import EvidenceChanged, verified_bytes
 
 _MAX_MEMO_SOURCE_BYTES = 65536
-_YIELD_STATUSES = frozenset(
-    {
-        "zero_delta", "reindexed", "foreground", "outside_window", "mid_turn", "busy", "net_wipe",
-        "window_not_elapsed", "volume_below_threshold", "subscription_throttled", "subscription_unavailable",
-        "rejected",
-    }
-)
-
+_YIELD_STATUSES = frozenset({"zero_delta", "reindexed", "foreground", "outside_window", "mid_turn", "busy", "net_wipe",
+                            "window_not_elapsed", "volume_below_threshold", "subscription_throttled", "subscription_unavailable", "rejected"})
 
 def _int_param(params: dict, key: str, default: int, low: int, high: int) -> int:
     value = params.get(key, default)
-    if type(value) is not int or not low <= value <= high:
-        raise ValueError(f"{key} must be an integer between {low} and {high}")
+    invalid_if(type(value) is not int or not low <= value <= high, f"{key} must be an integer between {low} and {high}")
     return value
-
 
 def _week_bounds(now_us: int) -> tuple[str, int, int]:
     now_dt = datetime.fromtimestamp(now_us / 1_000_000, tz=UTC)
     iso = now_dt.isocalendar()
     week_start = datetime.fromisocalendar(iso.year, iso.week, 1).replace(tzinfo=UTC)
     week_end = week_start + timedelta(days=7)
-    return (
-        f"{iso.year}-W{iso.week:02d}", int(week_start.timestamp() * 1_000_000),
-        int(week_end.timestamp() * 1_000_000),
-    )
-
+    return (f"{iso.year}-W{iso.week:02d}", int(week_start.timestamp() * 1_000_000), int(week_end.timestamp() * 1_000_000))
 
 def _session_key(item: dict) -> str:
     for field in ("session_tag", "conversation_id", "source"):
@@ -42,41 +31,28 @@ def _session_key(item: dict) -> str:
             return val.strip().lower()
     return ""
 
-
 def _read_full_witness(host, w: int, first_frame: dict, item: dict) -> tuple[str | None, str]:
     """Read complete canonical text (paginating >4096 B) and verify quote_sha256."""
-    total = item.get("total_bytes")
-    quote_sha = item.get("quote_sha256")
+    total, quote_sha = item.get("total_bytes"), item.get("quote_sha256")
     if not isinstance(quote_sha, str) or not ("bytes_hex" in item or isinstance(item.get("text"), str)):
         return None, "gone"
     if type(total) is not int or total <= 0:
         return None, "failed"
-    buf, piece = bytearray(), item
-    while True:
-        raw = bytes.fromhex(piece["bytes_hex"]) if "bytes_hex" in piece else piece.get("text", "").encode()
-        if (not raw or piece.get("offset") != len(buf) or piece.get("length") != len(raw)
-                or piece.get("w") != w or piece.get("quote_sha256") != quote_sha
-                or piece.get("total_bytes") != total or hashlib.sha256(raw).hexdigest() != piece.get("range_sha256")):
-            return None, "failed"
-        if total > _MAX_MEMO_SOURCE_BYTES:
-            return None, "oversize"
-        buf.extend(raw)
-        if len(buf) >= total:
-            break
-        try:
-            frame = host.internal("open", witness=w, offset=len(buf), length=min(4000, total - len(buf)))
-            piece, = frame.get("evidence") or ()
-        except (OSError, RuntimeError, ValueError):
-            return None, "failed"
-        if any(frame.get(k) != first_frame.get(k) for k in ("revocation_epoch", "cursor")):
-            return None, "failed"
-    if len(buf) != total or hashlib.sha256(buf).hexdigest() != quote_sha:
+    if total > _MAX_MEMO_SOURCE_BYTES:
+        return None, "oversize"
+    def read_next(offset, length):
+        frame = host.internal("open", witness=w, offset=offset, length=length)
+        EvidenceChanged.when(any(frame.get(k) != first_frame.get(k) for k in ("revocation_epoch", "cursor")), "changed head")
+        piece, = frame.get("evidence") or ()
+        return piece
+    try:
+        raw = verified_bytes(item, read_next, chunk_size=4000, max_parts=total)
+    except (OSError, RuntimeError, ValueError):
         return None, "failed"
     try:
-        return buf.decode(), "ok"
+        return raw.decode(), "ok"
     except UnicodeDecodeError:
         return None, "gone"
-
 
 def _load_canonical_rows(host, ids: list[int], allowed_ns: set[str]) -> tuple[list[dict], set[int], set[int]]:
     rows, confirmed_gone, failed_open = [], set(), set()
@@ -110,7 +86,6 @@ def _load_canonical_rows(host, ids: list[int], allowed_ns: set[str]) -> tuple[li
         rows.append(row)
     return rows, confirmed_gone, failed_open
 
-
 def _active_grace_sessions(host, grace_ids: set[int]) -> set[str]:
     sessions: set[str] = set()
     for w in sorted(grace_ids)[:32]:
@@ -123,7 +98,6 @@ def _active_grace_sessions(host, grace_ids: set[int]) -> set[str]:
             sessions.add(sid)
     return sessions
 
-
 def _advance_cursor(ids: list[int], *, settled: set[int], blocked: set[int], prior_w: int, status: str) -> int:
     if status in {"window_not_elapsed", "volume_below_threshold", "net_wipe", "busy"}:
         return prior_w
@@ -134,29 +108,21 @@ def _advance_cursor(ids: list[int], *, settled: set[int], blocked: set[int], pri
         new_w = w
     return new_w
 
-
 def settings(params: dict) -> dict:
-    return dict(
-        batch_size=_int_param(params, "batch_size", 4, 1, 32),
-        max_witnesses=_int_param(params, "max_witnesses", 24, 1, 64),
-        max_calls=_int_param(params, "max_calls", 8, 1, 32),
-        budget_window_seconds=_int_param(params, "budget_window_seconds", 1800, 60, 86400),
-        lookback_days=_int_param(params, "lookback_days", 7, 1, 30),
-        grace_us=_int_param(params, "mid_turn_grace_seconds", 180, 30, 3600) * 1_000_000,
-        idle_seconds=_int_param(params, "foreground_idle_seconds", 15, 1, 300),
-    )
-
+    return dict(batch_size=_int_param(params, "batch_size", 4, 1, 32),
+                max_witnesses=_int_param(params, "max_witnesses", 24, 1, 64), max_calls=_int_param(params, "max_calls", 8, 1, 32),
+                budget_window_seconds=_int_param(params, "budget_window_seconds", 1800, 60, 86400),
+                lookback_days=_int_param(params, "lookback_days", 7, 1, 30),
+                grace_us=_int_param(params, "mid_turn_grace_seconds", 180, 30, 3600) * 1_000_000,
+                idle_seconds=_int_param(params, "foreground_idle_seconds", 15, 1, 300))
 
 class PersistentHttpBudget:
     """Share an atomic bucket across ticks and charge every actual request, including retries."""
 
-    def __init__(self, store, *, max_requests, window_seconds, capacity, refill_per_second,
-                 clock_us=None, sleep_fn=None):
-        if (max_requests < 1 or window_seconds <= 0 or not math.isfinite(capacity)
-                or not math.isfinite(refill_per_second) or capacity < 1 or refill_per_second <= 0):
-            raise ValueError("invalid budget")
-        self.store = store
-        self.max_requests = max_requests
+    def __init__(self, store, *, max_requests, window_seconds, capacity, refill_per_second, clock_us=None, sleep_fn=None):
+        invalid_if((max_requests < 1 or window_seconds <= 0 or not math.isfinite(capacity)
+                    or not math.isfinite(refill_per_second) or capacity < 1 or refill_per_second <= 0), "invalid budget")
+        self.store, self.max_requests = store, max_requests
         self.window_seconds = window_seconds
         self.window_us = window_seconds * 1_000_000
         self.capacity, self.refill_per_second = capacity, refill_per_second
@@ -169,12 +135,9 @@ class PersistentHttpBudget:
         if data is None:
             return dict(schema=1, window_start_us=now, window_seconds=self.window_seconds,
                         used_requests=0, tokens=self.capacity, updated_us=now)
-        if (not isinstance(data, dict) or data.get("schema") != 1
-                or any(type(data.get(k)) is not int or data[k] < 0
-                       for k in ("window_start_us", "used_requests", "updated_us"))
-                or type(data.get("tokens")) not in (float, int)
-                or not math.isfinite(data["tokens"]) or data["tokens"] < 0):
-            raise ValueError("invalid budget state")
+        invalid_if((not isinstance(data, dict) or data.get("schema") != 1 or any(type(data.get(k)) is not int or data[k] < 0
+                           for k in ("window_start_us", "used_requests", "updated_us"))
+                    or type(data.get("tokens")) not in (float, int) or not math.isfinite(data["tokens"]) or data["tokens"] < 0), "invalid budget state")
         if now - data["window_start_us"] >= self.window_us:
             data.update(window_start_us=now, used_requests=0)
         return data
@@ -211,31 +174,40 @@ class PersistentHttpBudget:
             self.sleep_fn(wait)
         raise YieldRun("subscription_throttled")
 
+def _accepts(fn, name):
+    params = inspect.signature(fn).parameters
+    return name in params or any(p.kind == p.VAR_KEYWORD for p in params.values())
 
 def seal_tick(binding, *, config, cfg, workspace, pending, weekly, store, load_cursor, save_cursor,
               reindex, make_runner, foreground_busy, runner_factory=None, now_us=None,
-              dry_run=False, budget_clock_us=None, budget_sleep=None):
+              dry_run=False, budget_clock_us=None, budget_sleep=None, excluded_session=None):
     """Schedule only fully observed inputs. Process recovery before charging the pool."""
     now_us = time_ns() // 1000 if now_us is None else int(now_us)
     grants = tuple(sorted(set(binding.namespaces).intersection(config.allowed_namespaces)))
     head = binding.host().coordinates()
-    epoch = head["revocation_epoch"]
-    memo = binding.root / "memo.db"
+    epoch, memo = head["revocation_epoch"], binding.root / "memo.db"
     ephemeral = binding.root / "canonical.db.read/ephemeral.db"
     memo_exists = memo.is_file()
     cursor = load_cursor(binding.root) if memo_exists else None
     after_w = int(cursor["last_witness_w"]) if cursor else 0
+
+    week_key, wk_start, wk_end = _week_bounds(now_us)
+    week = cursor if cursor and cursor.get("week_key") == week_key else {}
+    prior_wk_count, prior_wk_w = int(week.get("week_count", 0)), int(week.get("week_through_w", 0))
+    resume = "week_through_w" in week and prior_wk_w < after_w and _accepts(weekly, "after_w")
+
+    def save(w, epoch, count, through):
+        extra = {"week_through_w": through} if _accepts(save_cursor, "week_through_w") else {}
+        save_cursor(binding, w, now_us, epoch, week_key=week_key, week_count=count, **extra)
 
     def idle(status, count=0, *, used=0, indexed=None):
         return dict(**head, status="ok", memo_status=status, pending=count, calls=0, http_calls=0,
                     budget_used=used, budget_limit=cfg["max_calls"], sealed=0, reused=0,
                     new_episodes=0, reindexed=indexed, last_witness_w=after_w, known_limits=[])
 
-    if memo_exists and not dry_run and (not ephemeral.is_file() or not cursor
-                                       or cursor.get("revocation_epoch") != epoch):
+    if memo_exists and not dry_run and (not ephemeral.is_file() or not cursor or cursor.get("revocation_epoch") != epoch):
         indexed = reindex(binding, binding.host(writer=True, timeout=120))
-        save_cursor(binding, after_w, now_us, epoch, week_key=(cursor or {}).get("week_key", ""),
-                    week_count=(cursor or {}).get("week_count", 0))
+        save(after_w, epoch, prior_wk_count, prior_wk_w)
         return idle("reindexed", indexed=indexed)
 
     min_obs = 0 if cursor else max(0, now_us - cfg["lookback_days"] * 86_400_000_000)
@@ -243,21 +215,25 @@ def seal_tick(binding, *, config, cfg, workspace, pending, weekly, store, load_c
     all_ids = [w for w, _ in entries]
     grace_ids = {w for w, obs in entries if obs > now_us - cfg["grace_us"]}
     eligible_ids = [w for w in all_ids if w not in grace_ids]
-    if not eligible_ids and not dry_run:
+    if not eligible_ids and not dry_run and not resume:
         return idle("zero_delta", len(grace_ids))
     if dry_run:
         return idle("dry_run", len(eligible_ids))
     start = monotonic()
-    budget = PersistentHttpBudget(
-        store, max_requests=cfg["max_calls"], window_seconds=cfg["budget_window_seconds"],
-        capacity=config.rate_limit.capacity, refill_per_second=config.rate_limit.refill_per_second,
-        clock_us=budget_clock_us or (lambda: now_us + int((monotonic() - start) * 1e6)), sleep_fn=budget_sleep,
-    )
+    budget = PersistentHttpBudget(store, max_requests=cfg["max_calls"], window_seconds=cfg["budget_window_seconds"],
+                                  capacity=config.rate_limit.capacity, refill_per_second=config.rate_limit.refill_per_second,
+                                  clock_us=budget_clock_us or (lambda: now_us + int((monotonic() - start) * 1e6)), sleep_fn=budget_sleep)
     rem_calls, used_before = budget.remaining()
     if not rem_calls:
         return idle("call_limit", len(all_ids), used=used_before)
+    if foreground_busy() is not False:
+        return idle("foreground", len(all_ids), used=used_before)
     host = binding.host(writer=True, timeout=120)
     rows, confirmed_gone, failed_open = _load_canonical_rows(host, eligible_ids, set(grants))
+    if excluded_session:
+        hidden={r["w"] for r in rows if excluded_session(r.get("session_id"))}
+        confirmed_gone.update(hidden)
+        rows=[r for r in rows if r["w"] not in hidden]
     active_sessions = _active_grace_sessions(host, grace_ids)
     def mid_fn(session):
         return bool(session and str(session).lower() in active_sessions)
@@ -277,7 +253,7 @@ def seal_tick(binding, *, config, cfg, workspace, pending, weekly, store, load_c
 
         runner.pool.dispatch = metered_dispatch
     # Charge each actual HTTP request, including transport retries.
-    runner.batch_size = 1
+    runner.batch_size = min(cfg.get("batch_size", getattr(runner, "batch_size", 1)), rem_calls)
     runner.max_calls = rem_calls
 
     # Incremental delta seals individual summaries/no_signal only (periods=()).
@@ -290,45 +266,67 @@ def seal_tick(binding, *, config, cfg, workspace, pending, weekly, store, load_c
     blocked = set(report.failed) | set(report.skipped) | grace_ids | failed_open
     new_w = _advance_cursor(all_ids, settled=settled, blocked=blocked, prior_w=after_w, status=report.status)
 
-    # Complete weekly episode rollup ONLY when the entire ISO week fits without truncation
-    # and all witnesses in that week have already settled past mid-turn grace.
-    week_key, wk_start, wk_end = _week_bounds(now_us)
-    prior_wk_count = int(cursor.get("week_count", 0)) if (cursor and cursor.get("week_key") == week_key) else 0
-    new_episodes = 0
-    new_wk_count = prior_wk_count
-    if new_w > 0 and not grace_ids and not report.failed and (report.sealed or not memo_exists):
-        wk_ids, complete = weekly(binding.root, grants, start_us=wk_start, end_us=wk_end, through_w=new_w)
-        if complete and wk_ids:
-            wk_rows, _, wk_failed = _load_canonical_rows(host, wk_ids, set(grants))
-            if len(wk_rows) == len(wk_ids) and not wk_failed:
-                ep_report = runner.run(
-                    wk_rows, current_count=prior_wk_count, periods=("week",), last_run_us=None, now_us=now_us,
-                )
-                new_episodes = ep_report.new_episodes
-                if ep_report.status in {"completed", "zero_delta", "ok"} and not ep_report.failed:
-                    new_wk_count = len(ep_report.reused) + len(ep_report.sealed)
+    new_episodes, new_wk_count, through = 0, prior_wk_count, prior_wk_w
+    complete = None
+    if new_w > 0 and not grace_ids and not report.failed and (report.sealed or not memo_exists or resume):
+        incremental = _accepts(weekly, "after_w")
+        extra = {"after_w": prior_wk_w} if incremental else {}
+        wk_ids, complete = weekly(binding.root, grants, start_us=wk_start, end_us=wk_end, through_w=new_w, **extra)
+        if not wk_ids and complete:
+            through = new_w
+        if wk_ids:
+            wk_rows, wk_gone, wk_failed = _load_canonical_rows(host, wk_ids, set(grants))
+            failed_open.update(wk_failed)
+            wk_hidden = {r["w"] for r in wk_rows if excluded_session and excluded_session(r.get("session_id"))}
+            wk_rows = [r for r in wk_rows if r["w"] not in wk_hidden]
+            if len(wk_rows) + len(wk_gone) + len(wk_hidden) == len(wk_ids) and not wk_failed:
+                if not wk_rows:
+                    through = max(wk_ids)
+                else:
+                    ep_report = runner.run(wk_rows, current_count=0 if incremental and prior_wk_w else prior_wk_count, periods=("week",), last_run_us=None, now_us=now_us)
+                    new_episodes = ep_report.new_episodes
+                    if ep_report.status in {"completed", "zero_delta", "ok", "rejected"} and not ep_report.failed and not getattr(ep_report, "skipped", ()):
+                        through, new_wk_count = max(wk_ids), len(ep_report.reused) + len(ep_report.sealed) + (prior_wk_count if incremental and prior_wk_w else 0)
+                    else:
+                        complete = False
+            else:
+                complete = False
 
     reindexed = None
     if memo.is_file() and (report.sealed or new_episodes or not ephemeral.is_file()):
         reindexed = reindex(binding, host)
 
     final_head = binding.host().coordinates()
-    if new_w != after_w or report.sealed or new_episodes:
-        save_cursor(
-            binding, new_w, now_us, final_head["revocation_epoch"], week_key=week_key, week_count=new_wk_count,
-        )
-    limits = (
-        [dict(code=report.status, label="后台订阅池暂时让路或限流", actionable=False, count=1)]
-        if report.status in {"subscription_throttled", "subscription_unavailable"}
-        else []
-    )
+    if new_w != after_w or report.sealed or new_episodes or through != prior_wk_w:
+        save(new_w, final_head["revocation_epoch"], new_wk_count, through)
+    limits = ([dict(code=report.status, label="后台订阅池暂时让路或限流", actionable=False, count=1)]
+              if report.status in {"subscription_throttled", "subscription_unavailable"} else [])
+    if complete is False:
+        limits.append(dict(code="week_incomplete", count=1, actionable=False, label=f"周摘要仅覆盖至 w={through}，后续原件尚未汇总"))
     _, used_after = budget.remaining()
-    ok = report.status in ({"ok", "completed", "call_limit"} | _YIELD_STATUSES) and not report.failed
+    if failed_open:
+        limits.append(dict(code="failed_open",count=len(failed_open),actionable=True,label="证据打开失败，待重试"))
+    ok = not failed_open and report.status in ({"ok", "completed", "call_limit"} | _YIELD_STATUSES) and not report.failed
     return dict(
-        **final_head, status="ok" if ok else "degraded", memo_status=report.status, pending=len(all_ids),
+        **final_head, status="ok" if ok else "degraded", memo_status="failed_open" if failed_open else report.status, pending=len(all_ids),
+        failed_open_count=len(failed_open),oldest_pending_age_seconds=max(
+            (max(0,(now_us-obs)//1_000_000) for w,obs in entries if w>new_w),default=0),
         calls=budget.tick_calls, http_calls=budget.tick_calls, budget_used=used_after,
         budget_limit=cfg["max_calls"], sealed=len(report.sealed), reused=len(report.reused),
         rejected=len(report.rejected), failed=len(report.failed), skipped=len(report.skipped),
         new_episodes=new_episodes, reindexed=reindexed, last_witness_w=new_w, known_limits=limits,
-        coverage_limitations=limits,
-    )
+        coverage_limitations=limits, week_complete=complete, week_covered_through_w=through)
+
+def track_progress(receipt, prior, now, threshold=24):
+    """Measure foreground deferrals separately from completion and empty deltas."""
+    progress=(receipt.get("sealed",0)>0 or receipt.get("new_episodes",0)>0 or
+              receipt.get("last_witness_w",0)>prior.get("last_witness_w",0))
+    count=prior.get("foreground_deferrals",0)+1 if receipt.get("memo_status")=="foreground" and not progress else 0
+    receipt.update(last_progress_at=now if progress else prior.get("last_progress_at"), foreground_deferrals=count)
+    receipt.setdefault("oldest_pending_age_seconds",0)
+    receipt.setdefault("failed_open_count",0)
+    if count>=threshold:
+        receipt.update(status="degraded",has_actionable_data_gaps=True)
+        receipt.setdefault("coverage_limitations",[]).append(dict(code="memo_stalled",count=count,
+                            label="连续前台让路，后台摘要未推进",actionable=True))
+    return receipt

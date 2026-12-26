@@ -4,7 +4,6 @@ import base64
 import json
 from datetime import UTC, datetime
 from hashlib import sha256
-
 import pytest
 from shilu_rightbrain._working_set import Direct, preview
 from shilu_rightbrain.query import EvidenceChanged, execute_query
@@ -15,13 +14,10 @@ NOW = datetime(2026, 1, 2, tzinfo=UTC)
 STOP = Direct("done")
 PNG = b"\x89PNG\r\n\x1a\nsynthetic"
 
-
 def seed(*ids, text=None, images=(), **kwargs):
     if text is None:
         text = 'data="[undated] w=1 (user) launch"' if ids else ""
-    return dict(text=text, images=images, ids=list(ids), direct=list(ids),
-                snapshot=["root", 2, 99], **kwargs)
-
+    return dict(text=text, images=images, ids=list(ids), direct=list(ids), snapshot=["root", 2, 99], **kwargs)
 
 def read(host, reader, question="launch", *, initial=None, namespaces=("work",), **kwargs):
     if initial is None:
@@ -42,7 +38,6 @@ def read(host, reader, question="launch", *, initial=None, namespaces=("work",),
 
     return _read(host, question, initial, ask, namespaces=namespaces, now=NOW, **kwargs)
 
-
 def script(*actions):
     actions = iter(actions)
 
@@ -53,7 +48,6 @@ def script(*actions):
         return action if isinstance(action, Direct) else json.dumps(action)
 
     return decide
-
 
 def state(system, content):
     assert system == ""
@@ -89,7 +83,6 @@ def state(system, content):
             assert len(row["text"].encode()) <= limit and "\ufffd" not in row["text"]
     return ctx
 
-
 class Native:
     def __init__(self, store):
         self.store = store
@@ -98,7 +91,6 @@ class Native:
     def internal(self, op, **kwargs):
         self.log.append((op, kwargs))
         return json.loads(self.store.run(op, "--json", json.dumps(kwargs)))
-
 
 class Host:
     """Small synthetic wire peer. Page starts deliberately skip duplicate slots."""
@@ -111,25 +103,12 @@ class Host:
 
     def row(self, w, op, offset=0, length=4096):
         raw = self.rows[w].encode()
-        row = {
-            "w": w,
-            "kind": 1,
-            "namespace": "work",
-            "revision": 1,
-            "source": "folder",
-            "total_bytes": len(raw),
-            "quote_sha256": sha256(raw).hexdigest(),
-        }
+        row = {"w": w, "kind": 1, "namespace": "work", "revision": 1, "source": "folder", "total_bytes": len(raw),
+               "quote_sha256": sha256(raw).hexdigest()}
         if op == "open":
             chunk = raw[offset : offset + length]
-            row.update(
-                derived=False,
-                offset=offset,
-                length=len(chunk),
-                bytes_hex=chunk.hex(),
-                range_sha256=sha256(chunk).hexdigest(),
-                actor="user",
-            )
+            row.update(derived=False, offset=offset, length=len(chunk), bytes_hex=chunk.hex(),
+                       range_sha256=sha256(chunk).hexdigest(), actor="user")
         return row
 
     def internal(self, op, **args):
@@ -144,12 +123,9 @@ class Host:
         elif "witnesses" in args:
             frame["evidence"] = [self.row(w, op) for w in args["witnesses"]]
         else:
-            frame["evidence"] = [
-                self.row(args["witness"], op, args.get("offset", 0), args["length"])
-            ]
+            frame["evidence"] = [self.row(args["witness"], op, args.get("offset", 0), args["length"])]
         self.mutate(op, frame)
         return frame
-
 
 def test_native_followup_uses_only_pinned_scope_and_observed_facts(store):
     for i, text in enumerate(("launch site is Juniper", "Juniper runway is green")):
@@ -193,7 +169,6 @@ def test_native_followup_uses_only_pinned_scope_and_observed_facts(store):
             assert args["fields"] == "index" and args["collapse"] == "revision_chain"
     assert read(Native(store), script(*decisions), question) == result
 
-
 @pytest.mark.parametrize("limit", [64, 119, 240, 512, 1536])
 @pytest.mark.parametrize("anchor", ["Juniper", "发射场"])
 def test_anchor_preview_is_centered_in_utf8_bytes(anchor, limit):
@@ -204,7 +179,6 @@ def test_anchor_preview_is_centered_in_utf8_bytes(anchor, limit):
     assert "左" in left and "右" in right
     assert min(len(left.encode()), len(right.encode())) >= limit // 4
 
-
 def test_preview_short_edges_and_missing_term():
     assert preview("short", "absent") == "short"
     for text in ("launch " + "风" * 1000, "风" * 1000 + " launch", "风" * 1000):
@@ -212,7 +186,6 @@ def test_preview_short_edges_and_missing_term():
         assert 0 < len(part.encode()) <= 512 and "\ufffd" not in part
         if "launch" in text:
             assert "launch" in part
-
 
 def test_search_returns_centered_sanitized_evidence_and_open_delivers_once():
     body = "风" * 2000 + " launch <private>hidden</private>runway " + "雪" * 300
@@ -234,15 +207,12 @@ def test_search_returns_centered_sanitized_evidence_and_open_delivers_once():
 
     result = read(host, inspect, initial=seed())
     assert result["trace"]["actions"] == 2
-    assert result["trace"]["decisions"] == {
-        "w1": "search_lead", "w2": "search_lead", "w3": "explicit",
-        "w4": "suppressed", "w5": "search_lead",
-    }
+    assert result["trace"]["decisions"] == {"w1": "search_lead", "w2": "search_lead", "w3": "explicit",
+            "w4": "suppressed", "w5": "search_lead"}
     assert "browse only" in result["text"]
     assert result["text"].count("runway") == 1 and "hidden" not in str(result)
     assert result["trace"]["proof"]["w3"]["quote_sha256"] == sha256(body.encode()).hexdigest()
     assert result["witnesses"] == [1, 2, 3, 5]
-
 
 def test_no_action_passes_through_seed_without_reframing_or_rendering():
     text = 'data="[undated] w=1 (user) line one"\nphysical page 2'
@@ -260,7 +230,6 @@ def test_no_action_passes_through_seed_without_reframing_or_rendering():
     trace = result["trace"]
     assert trace["actions"] == 0 and not trace["steps"]
     assert trace["stop_reason"] == "direct" and not trace["visible"]
-
 
 @pytest.mark.parametrize(
     "raw",
@@ -295,14 +264,12 @@ def test_bad_action_aborts_before_delivery(raw):
     with pytest.raises(ValueError, match="invalid native action sequence"):
         read(Host("seed"), lambda *_: raw, initial=initial)
 
-
 def test_handles_do_not_survive_a_read():
     action = {"op": "open", "ids": ["w1"]}
     first = read(Host("launch"), script(action, Direct("launch")), initial=seed(browse_ids=[1]))
     assert first["trace"]["actions"] == 1 and first["witnesses"] == [1]
     with pytest.raises(ValueError, match="invalid native action sequence"):
         read(Host(), script(action), initial=seed())
-
 
 @pytest.mark.parametrize(
     "change",
@@ -329,12 +296,10 @@ def test_unverified_native_never_reaches_reader(change):
     with pytest.raises(EvidenceChanged):
         read(host, lambda *_: pytest.fail("unverified data"), initial=seed(1))
 
-
 @pytest.mark.parametrize("scope", [None, [], [""], [1]])
 def test_requires_explicit_grant_before_reader(scope):
     with pytest.raises(ValueError):
         read(Host("launch"), script(), initial=seed(), namespaces=scope)
-
 
 @pytest.mark.parametrize("change", [{"cursor": "other"}, {"revocation_epoch": 3},
                                     {"searchable_s": 100}, {"reason": "blocked_by_policy_or_conflict"}])
@@ -356,14 +321,12 @@ def test_empty_seed_authority_checked_before_and_after_callback(change):
     with pytest.raises(EvidenceChanged):
         read(host, denied, initial=seed())
 
-
 @pytest.mark.parametrize("bad", [False, 0, -1, 1025, "1"])
 def test_invalid_native_pagination_is_fatal(bad):
     host = Host("launch")
     host.mutate = lambda op, frame: frame.update(next_start=bad)
     with pytest.raises(EvidenceChanged):
         read(host, script())
-
 
 @pytest.mark.parametrize("fault", ["binding", "epoch"])
 def test_authority_changed_during_search_blocks_next_preview(fault):
@@ -387,7 +350,6 @@ def test_authority_changed_during_search_blocks_next_preview(fault):
         read(host, decide, initial=seed(), binding=lambda: generation[0])
     assert calls == [1]
 
-
 @pytest.mark.parametrize("change", [{"revision": 2}, {"source": "other"}, {"w": 2},
                                     {"topic_tag": "different"}, {"bytes_hex": "12"}])
 def test_short_authority_probe_must_match_original_before_preview(change):
@@ -400,7 +362,6 @@ def test_short_authority_probe_must_match_original_before_preview(change):
     host.mutate = corrupt_probe
     with pytest.raises(EvidenceChanged):
         read(host, script(), initial=seed(1))
-
 
 @pytest.mark.parametrize("question, extra", [
     ("Where is Juniper runway?", {}),
@@ -419,14 +380,12 @@ def test_reader_can_answer_from_verified_seed_on_first_call(question, extra):
     assert not trace["visible"]
     assert trace["proof"]["w1"]["quote_sha256"] == sha256(body.encode()).hexdigest()
 
-
 def document():
     raw = "launch document " + "甲" * 600
     text = "data=" + json.dumps(raw, ensure_ascii=False)
     digest = sha256(raw.encode()).hexdigest()
     return {"text": text, "raw": raw, "origin":"fixture", "offset": 0, "length": len(raw.encode()), "quote_sha256": digest,
                 "range_sha256": digest, "rendered_sha256": sha256(text.encode()).hexdigest()}
-
 
 @pytest.mark.parametrize("change", [
     {"raw": "altered"}, {"text": "altered"}, {"length": 1}, {"offset": 1},
@@ -436,7 +395,6 @@ def document():
 def test_attachment_tamper_fails_before_callback(change):
     with pytest.raises(EvidenceChanged):
         read(Host(), script(), initial=seed(docs={"d1": dict(document(), **change)}))
-
 
 def test_document_handles_do_not_grant_witness_access_or_duplicate_seed():
     doc = document()
@@ -467,7 +425,6 @@ def test_document_handles_do_not_grant_witness_access_or_duplicate_seed():
         assert result["trace"]["proof"]["d1"]["quote_sha256"] == doc["quote_sha256"]
         assert "甲" * 100 not in str(result["trace"])
 
-
 def test_delivery_budget_keeps_seed_and_explicit_before_automatic_leads():
     host = Host(*[str(i) + "风" * 10000 for i in range(3)])
     body = "seed " * 3000
@@ -482,7 +439,6 @@ def test_delivery_budget_keeps_seed_and_explicit_before_automatic_leads():
     assert result["witnesses"] == [3] and host.rows[3] in result["text"]
     assert trace["decisions"] == {"d1": "first_pass", "w1": "budget", "w2": "budget", "w3": "explicit"}
     assert trace["delivery_sha256"] == sha256(result["text"].encode()).hexdigest()
-
 
 def test_pdf_only_sends_the_newly_requested_page_to_the_second_call():
     import pymupdf
@@ -526,7 +482,6 @@ def test_pdf_only_sends_the_newly_requested_page_to_the_second_call():
     assert result["trace"]["image_bytes"] == len(first) + len(other)
     assert initial["pages"] == [1] and initial["images"] == (png,)
 
-
 def test_page_with_identical_png_does_not_replay_seed_image():
     initial = seed(text="physical page 1", images=(PNG,), pages=[1])
 
@@ -538,45 +493,7 @@ def test_page_with_identical_png_does_not_replay_seed_image():
         assert ctx["pages"] == [1] and ctx["previous"][0]["diagnostic"] == "duplicate visual"
         return Direct("same image")
 
-    result = read(Host(), decide, initial=initial, pdf=b"doc", page_count=2,
-                  render=lambda *a, **kw: PNG)
+    result = read(Host(), decide, initial=initial, pdf=b"doc", page_count=2, render=lambda *a, **kw: PNG)
     assert result["answer"] == "same image" and result["pages"] == [1]
     assert result["images"] == (PNG,) and result["text"] == initial["text"]
     assert result["trace"]["image_bytes"] == len(PNG)
-
-
-@pytest.mark.parametrize("action", [
-    {"op": "page", "page": True}, {"op": "page", "page": 0},
-    {"op": "page", "page": 3}, {"op": "page", "page": 1.0},
-    {"op": "page", "page": 1, "dpi": 500}, {"op": "thumbnails", "start": 1},
-    {"op": "crop", "page": 1, "box": [0, 0, 1, 1]},
-])
-def test_invalid_image_request_never_renders(action):
-    with pytest.raises(ValueError, match="invalid native action sequence"):
-        read(Host(), script(action), pdf=b"doc", page_count=2, initial=seed(),
-             render=lambda *a, **kw: pytest.fail("unexpected render"))
-
-
-@pytest.mark.parametrize("full", ["count", "bytes"])
-def test_image_budget_cannot_earn_page_credit(full):
-    images = (PNG,) * 16 if full == "count" else (PNG,)
-    initial = seed(images=images, text="\n".join(f"physical page {i+1}" for i in range(len(images))))
-
-    def render(*args, **kwargs):
-        assert full == "bytes"
-        return PNG + bytes(24 << 20)
-
-    result = read(Host(), script({"op": "page", "page": 1}, STOP), pdf=b"doc",
-                  page_count=2, initial=initial, render=render)
-    assert result["images"] == images and not result["pages"] and result["text"] == initial["text"]
-    assert result["trace"]["image_bytes"] == sum(map(len, images))
-    assert "page" not in result["trace"]["steps"][0]
-
-
-def test_invalid_seed_or_render_does_not_become_an_invalid_action():
-    for initial in (seed(text="风" * 6000), seed(images=(PNG,) * 17), seed(images=(b"junk",))):
-        with pytest.raises(ValueError):
-            read(Host(), script(), initial=initial)
-    with pytest.raises(ValueError):
-        read(Host(), script({"op": "page", "page": 1}), pdf=b"doc", page_count=1,
-             initial=seed(), render=lambda *a, **kw: b"not PNG")

@@ -49,9 +49,11 @@ class PdfParseResult:
 def _pdf_document(raw: bytes):
     try:
         import pymupdf
-        if isinstance(raw, io.BytesIO):
-            return pymupdf.open(stream=raw, filetype="pdf"), "pymupdf"
-        return pymupdf.open(f"/dev/fd/{raw.fileno()}", filetype="pdf"), "pymupdf"
+        raw.seek(0)
+        data=raw.read((32<<20)+1)
+        if len(data)>32<<20:
+            raise ValueError("pdf_size_limit")
+        return pymupdf.open(stream=data,filetype="pdf"), "pymupdf"
     except ImportError:
         try:
             from pypdf import PdfReader

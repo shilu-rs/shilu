@@ -6,30 +6,25 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC
 from hashlib import sha256
-
 from ._query_session import EvidenceChanged, _same, _Scoped
 from ._turn_window import verify_turn
 from .privacy import sanitize_evidence as sanitize_capture_text
-from .memo import _unique_object
+from ._validation import invalid_if, decode_unique
 from .packetizer import _frame_data, _render
 from .query import _GENERIC, _original, _terms, execute_query
 
 _SEARCH_BYTES = 16 * 1024
 
-
 @dataclass(frozen=True)
 class Direct:
     answer: str
 
-
 def terms(text):
     return _terms(text) - _GENERIC - {"in", "at", "from", "by", "be", "as", "that", "there"}
 
-
 def preview(text, query, limit=512, *, fallback=None):
     """Use a dense match window, center an isolated hit. Never expose partial UTF-8."""
-    if type(limit) is not int or limit < 16:
-        raise ValueError("preview limit")
+    invalid_if(type(limit) is not int or limit < 16, "preview limit")
     value = sanitize_capture_text(text)
     raw = value.encode()
     if len(raw) <= limit:
@@ -37,8 +32,7 @@ def preview(text, query, limit=512, *, fallback=None):
     words = sorted(terms(query), key=lambda s: (-len(s), s))[:48]
     if fallback and not any(word.casefold() in value.casefold() for word in words):
         return preview(text, fallback, limit)
-    width = limit - 6
-    center = len(raw) // 2
+    width, center = limit - 6, len(raw) // 2
     if words and "\t" in value and "\n" in value:
         # A field from an adjacent row must not boost the wrong record.
         rows = value.splitlines()
@@ -52,8 +46,7 @@ def preview(text, query, limit=512, *, fallback=None):
             center = len(value[:value.index(best_row)].encode()) + len(best_row.encode()) // 2
             words = []
     if words:
-        pattern = re.compile("|".join(map(re.escape, words)), re.I)
-        matches = []
+        pattern, matches = re.compile("|".join(map(re.escape, words)), re.I), []
         offset = prev = 0
         for m in pattern.finditer(value):
             offset += len(value[prev:m.start()].encode())
@@ -80,17 +73,13 @@ def preview(text, query, limit=512, *, fallback=None):
     window = raw[left:left + width].decode(errors="ignore")
     return ("…" if left else "") + window + ("…" if left + width < len(raw) else "")
 
-
 def action(raw, directory, pages, *, supplied=(), delivered=()):
-    if type(raw) is not str or len(raw.encode()) > 2048:
-        raise ValueError("action size")
-    a = json.loads(raw, object_pairs_hook=_unique_object)
-    if type(a) is not dict:
-        raise ValueError("action object")
+    invalid_if(type(raw) is not str or len(raw.encode()) > 2048, "action size")
+    a = decode_unique(raw)
+    invalid_if(type(a) is not dict, "action object")
     op = a.get("op")
     if op == "search" and set(a) <= {"op", "query", "order", "like"}:
-        if "like" in a and not (type(a["like"]) is str and a["like"].startswith("w") and a["like"] in directory):
-            raise ValueError("invalid source")
+        invalid_if("like" in a and not (type(a["like"]) is str and a["like"].startswith("w") and a["like"] in directory), "invalid source")
         q = a.get("query")
         if (type(q) is str and q.strip() and q.isprintable() and len(q.encode()) <= 512
                 and sanitize_capture_text(q) == q and a.get("order", "relevance") in ("recent", "relevance")):
@@ -102,9 +91,8 @@ def action(raw, directory, pages, *, supplied=(), delivered=()):
     if op == "open" and set(a) <= {"op", "ids", "focus"} and "ids" in a:
         if "focus" in a:
             focus = a["focus"]
-            if not (isinstance(focus,str) and focus.strip() and focus.isprintable()
-                    and len(focus.encode()) <= 512 and sanitize_capture_text(focus) == focus):
-                raise ValueError("invalid section focus")
+            invalid_if(not (isinstance(focus,str) and focus.strip() and focus.isprintable()
+                        and len(focus.encode()) <= 512 and sanitize_capture_text(focus) == focus), "invalid section focus")
         refs = a["ids"]
         if (type(refs) is list and 1 <= len(refs) <= 8
                 and all(type(i) is str and i in directory and i not in delivered for i in refs)
@@ -114,12 +102,10 @@ def action(raw, directory, pages, *, supplied=(), delivered=()):
         return a
     raise ValueError("unsupported or unavailable action")
 
-
 def state(run, ref):
     if ref in run.seed_refs:
         return "in_seed"
     return "delivered" if ref in run.picks else "unopened"
-
 
 def directory(run, bound):
     """Only authorized handle metadata in round one. Later disclose tool deltas."""
@@ -128,11 +114,9 @@ def directory(run, bound):
     wanted = terms(run.anchor)
     keys = dict.fromkeys([*run.fresh, *(f"w{w}" for w in run.direct),
                           *sorted(run.items, key=lambda i: -len(wanted & terms(run.body(i))))])
-    catalog = [
-        {"id": i, "title": sanitize_capture_text(doc.get("origin", i)),
-         "type": doc.get("type", "document"), "as_of": doc.get("as_of",doc.get("cutoff"))}
-        for i,doc in run.docs.items() if state(run,i)=="unopened"
-    ]
+    catalog = [{"id": i, "title": sanitize_capture_text(doc.get("origin", i)),
+               "type": doc.get("type", "document"), "as_of": doc.get("as_of",doc.get("cutoff"))}
+               for i,doc in run.docs.items() if state(run,i)=="unopened"]
     rows = []
     data = {"question": run.question, "step": len(run.steps)+1, "directory": rows,
             "previous": run.steps, "page_count": run.media.count, "pages": run.pages,
@@ -156,8 +140,7 @@ def directory(run, bound):
     run.windows={} if len(run.steps)>=2 else eligible(run.session,candidates[:12],{int(i[1:])for i in delivered if i.startswith("w")},proofs=run.probes)
     data["neighbors"]=[f"w{i}"for i in run.windows]
     if run.session.conflict or run.session.unknown_after_erasure:
-        data["disclosure"]={"conflict":run.session.conflict,
-                            "unknown_after_erasure":run.session.unknown_after_erasure}
+        data["disclosure"]={"conflict":run.session.conflict, "unknown_after_erasure":run.session.unknown_after_erasure}
     if run.steps:
         op = run.steps[-1]["op"]
         room, used = _SEARCH_BYTES, size(data)
@@ -170,7 +153,7 @@ def directory(run, bound):
             text = run.expanded.get(ref, raw)
             if len(raw.encode()) > (_SEARCH_BYTES if op == "search" else 8192) and op != "open":
                 text = preview(raw, run.anchor, 4096, fallback=run.question)
-            if len(text.encode()) > room:
+            if (length := len(text.encode())) > room:
                 continue
             key = ref if ref not in run.exposed else ref+"@"+str(len(run.steps))
             part = {"id":ref, "text":text}
@@ -184,39 +167,34 @@ def directory(run, bound):
             if used > bound:
                 break
             data["evidence"].append(part)
-            room -= len(text.encode())
+            room -= length
             run.exposed[key]=text
             if text != raw:
                 run.partial.add(ref)
             run.shown.add(ref)
     if run.partial:
         data["sections"]=sorted(run.partial)
-    if size(data) > bound:
-        raise EvidenceChanged("directory budget")
+    EvidenceChanged.when(size(data) > bound, "directory budget")
     return data
-
 
 def project(run,limit):
     """Budget by entire originals. Explicit dependencies cannot be silently lost."""
     reasons, picks, labels, base = run.reasons, run.picks, run.labels, run.seed["text"]
-    kept = set(run.seed_refs)
-    room=limit-len(base.encode())-sum(len(t.encode())+1 for t in labels)
+    kept, room = set(run.seed_refs), limit-len(base.encode())-sum(len(t.encode())+1 for t in labels)
     reasons.update(dict.fromkeys(kept, "first_pass"))
     # Each search owns an allowance. Give explicit selections and newer hops priority.
     step_for = {}
-    for index in reversed(range(len(run.leads))):
-        for ref in run.leads[index]:
-            step_for.setdefault(ref, index)
+    for i in reversed(range(len(run.leads))):
+        for ref in run.leads[i]:
+            step_for.setdefault(ref, i)
     explicit_refs = (i for i in run.items if i in picks)
     spent = [0] * len(run.leads)
     for i in dict.fromkeys([*explicit_refs, *step_for]):
         if i in kept:
             continue
-        n=len(run.items[i].encode())+1
-        explicit=i in picks
+        n, explicit = len(run.items[i].encode())+1, i in picks
         if n>room:
-            if i in run.read_handles and i not in run.partial:
-                raise EvidenceChanged("explicit evidence exceeds remaining budget")
+            EvidenceChanged.when(i in run.read_handles and i not in run.partial, "explicit evidence exceeds remaining budget")
             reasons[i]="budget"
             continue
         if not explicit:
@@ -236,10 +214,8 @@ def project(run,limit):
     for w in run.index:
         reasons.setdefault(f"w{w}","index_only")
     text="\n".join(([base]if base else [])+added+labels)
-    if len(text.encode())>limit:
-        raise EvidenceChanged("delivery budget")
+    EvidenceChanged.when(len(text.encode())>limit, "delivery budget")
     return text,kept
-
 
 def attest_seed(run):
     """Bind every disclosed first-pass frame to a verified open before inference."""
@@ -258,58 +234,58 @@ def attest_seed(run):
             except ValueError as exc:
                 raise EvidenceChanged("truncated evidence frame") from exc
             match=re.fullmatch(r"\[[^\]\n]+\] w=([1-9][0-9]*) \([^()\n]+\) (?:\[also_in=[^\]\n]+\] )?(.*)",value,re.S)
-            if not match:
-                raise EvidenceChanged("unbound origin")
-            wid=int(match[1])
-            ref=f"w{wid}"
-            if ref not in run.seed_refs or match[2]!=sanitize_capture_text(run.session.opened[wid]["text"]):
+            EvidenceChanged.when(not match, "unbound origin")
+            wid, body = int(match[1]), match[2]
+            ref = f"w{wid}"
+            EvidenceChanged.when(ref not in run.seed_refs or wid not in run.session.opened, "unverified seed body")
+            expected = sanitize_capture_text(run.session.opened[wid]["text"])
+            if body != expected and not (len(run.seed_refs) == 1 and body.endswith("…") and len(body) > 1 and expected.startswith(body[:-1])):
                 raise EvidenceChanged("unverified seed body")
         else:
             raise EvidenceChanged("unknown seed frame")
-        if ref in results:
-            raise EvidenceChanged("duplicate frame")
+        EvidenceChanged.when(ref in results, "duplicate frame")
         results[ref]={"line":pos,"rendered_sha256":_sha(line.encode())}
-    if set(results)!=run.seed_refs or captions != len(run.media.images):
-        raise EvidenceChanged("incomplete seed binding")
+    EvidenceChanged.when(set(results)!=run.seed_refs or captions != len(run.media.images), "incomplete seed binding")
     return results
 
-
-_DELIVERY = 65536
-_MENU = 24576
-
+_DELIVERY, _MENU = 65536, 24576
 
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_IMAGES = 16
 MAX_BYTES = 24 << 20
 
-
 def _size(png):
-    if type(png) is not bytes or not png.startswith(PNG) or len(png) <= len(PNG):
-        raise ValueError("expected PNG bytes")
+    invalid_if(type(png) is not bytes or not png.startswith(PNG) or len(png) <= len(PNG), "expected PNG bytes")
     return len(png)
-
 
 def _info(png, **fields):
     return dict(fields, bytes=len(png), sha256=_sha(png))
 
-
 class _Media:
     def __init__(self, pdf, render, page_count, images):
-        if type(page_count) is not int or not 0 <= page_count <= 1_000_000:
-            raise ValueError("invalid page count")
+        invalid_if(type(page_count) is not int or not 0 <= page_count <= 1_000_000, "invalid page count")
         if page_count:
-            if type(pdf) is not bytes or not pdf or not callable(render):
-                raise ValueError("PDF bytes and renderer required")
+            invalid_if(type(pdf) is not bytes or not pdf or not callable(render), "PDF bytes and renderer required")
         elif pdf is not None:
             raise ValueError("page count required")
-        if type(images) is not tuple or len(images) > MAX_IMAGES:
-            raise ValueError("invalid seed images")
+        invalid_if(type(images) is not tuple or len(images) > MAX_IMAGES, "invalid seed images")
         self.size = sum(map(_size, images))
-        if self.size > MAX_BYTES:
-            raise ValueError("seed images exceed budget")
+        invalid_if(self.size > MAX_BYTES, "seed images exceed budget")
         self.pdf, self.render, self.count = pdf, render, page_count
         self.images = list(images)
         self.info = [_info(png, op="initial", image=i) for i, png in enumerate(images, 1)]
+
+    def detail(self, page, box):
+        from .region import render_region
+
+        invalid_if(type(page) is not int or not 1 <= page <= self.count or len(self.images) >= MAX_IMAGES, "invalid detail page or image budget")
+        invalid_if(not isinstance(box, (list, tuple)) or len(box) != 4 or tuple(box) == (0, 0, 1, 1), "local detail required")
+        receipt = {}
+        png = render_region(self.pdf, page, box, dpi=300, receipt=receipt)
+        invalid_if(self.size + _size(png) > MAX_BYTES, "detail image budget")
+        self.size += len(png)
+        self.images.append(png)
+        self.info.append(_info(png, op="detail", image=len(self.images), **receipt))
 
     def add(self, page, room):
         number = len(self.images) + 1
@@ -326,30 +302,18 @@ class _Media:
         self.info.append(_info(png, op="page", page=page, dpi=110, image=number))
         return label, None
 
-
 def _sha(data):
     return sha256(data).hexdigest()
 
-
 def _document(doc):
-    body = doc["raw"].encode()
-    rendered = doc["text"]
-    if (
-        doc.get("instruction_authority", "none") != "none"
-        or not body or doc["offset"] != 0 or len(body) != doc["length"]
-        or not _sha(body) == doc["quote_sha256"] == doc["range_sha256"]
-        or _sha(rendered.encode()) != doc["rendered_sha256"]
-    ):
-        raise EvidenceChanged("unverified attachment")
+    body, rendered = doc["raw"].encode(), doc["text"]
+    EvidenceChanged.when((doc.get("instruction_authority", "none") != "none" or not body or doc["offset"] != 0 or len(body) != doc["length"]
+                          or not _sha(body) == doc["quote_sha256"] == doc["range_sha256"]
+                          or _sha(rendered.encode()) != doc["rendered_sha256"]), "unverified attachment")
     return rendered
 
-
 def _proof(row):
-    return {k:row[k] for k in (
-        "w", "source", "namespace", "revision", "offset", "length",
-        "quote_sha256", "range_sha256",
-    )}
-
+    return {k:row[k] for k in ("w", "source", "namespace", "revision", "offset", "length", "quote_sha256", "range_sha256")}
 
 class _Investigation:
     def __init__(self, session, question, seed, media, now):
@@ -357,15 +321,12 @@ class _Investigation:
         self.media, self.now = media, now
         self.steps, self.reasons, self.index = [], {}, {}
         self.items, self.picks, self.leads = {}, set(), []
-        anchors = list(dict.fromkeys(seed.get("ids", [])))
-        self.direct = list(dict.fromkeys(seed.get("direct", [])))
+        anchors, self.direct = list(dict.fromkeys(seed.get("ids", []))), list(dict.fromkeys(seed.get("direct", [])))
         self.docs = seed.get("docs", {})
         self.included = set(seed.get("included_docs", []))
-        if not self.included <= self.docs.keys():
-            raise EvidenceChanged("unbound attachment")
+        EvidenceChanged.when(not self.included <= self.docs.keys(), "unbound attachment")
         for i,d in self.docs.items():
-            if not re.fullmatch("d[1-9][0-9]*",i):
-                raise EvidenceChanged("invalid document handle")
+            EvidenceChanged.when(not re.fullmatch("d[1-9][0-9]*",i), "invalid document handle")
             self.items[i] = _document(d)
         self.probes = {}
         self.open(anchors)
@@ -373,8 +334,7 @@ class _Investigation:
         self.read_handles, self.partial = set(), set()
         self.expanded, self.exposed = {}, {}
         self.open([i for i in seed.get("browse_ids",[]) if i not in anchors])
-        self.fresh = []
-        self.anchor = question
+        self.fresh, self.anchor = [], question
         self.pages, self.labels = list(seed.get("pages", [])), []
         self.extra_calls = 0
 
@@ -387,8 +347,7 @@ class _Investigation:
             w = r["w"]
             if w in self.probes:
                 verify_turn(self.probes[w],r)
-            if not _original(r) or (w in self.index and _same(self.index[w]) != _same(r)):
-                raise EvidenceChanged("index/open mismatch")
+            EvidenceChanged.when(not _original(r) or (w in self.index and _same(self.index[w]) != _same(r)), "index/open mismatch")
             ref = f"w{w}"
             text = sanitize_capture_text(r["text"])
             if not text.strip():
@@ -407,11 +366,9 @@ class _Investigation:
         op = req["op"]
         step = {"op": op}
         if op=="open":
-            if set(req["ids"]) & self.partial and "focus" not in req:
-                raise ValueError("section focus required")
+            invalid_if(set(req["ids"]) & self.partial and "focus" not in req, "section focus required")
             if "focus" in req:
-                if len(req["ids"]) != 1 or req["ids"][0] not in self.partial:
-                    raise ValueError("unissued section")
+                invalid_if(len(req["ids"]) != 1 or req["ids"][0] not in self.partial, "unissued section")
             self.read_handles.update(req["ids"])
             for i in req["ids"]:
                 self.expanded[i] = preview(self.body(i), req.get("focus", self.anchor), 8192)
@@ -421,8 +378,7 @@ class _Investigation:
             w = int(req["id"][1:])
             origin = self.session.opened[w]
             if req.get("end"):
-                if not self.tail or not isinstance(self.session,_Scoped):
-                    raise ValueError("unsupported ending")
+                invalid_if(not self.tail or not isinstance(self.session,_Scoped), "unsupported ending")
                 window = self.tail(self.session,origin)
                 for row in window:
                     if any(row.get(key)!=origin.get(key) for key in ("source","revision","namespace","domain_id","topic_tag","session_tag","meeting_id")):
@@ -433,8 +389,7 @@ class _Investigation:
                     self.picks.update(self.fresh)
                     return {"op": op,"opened": self.fresh,"end": True,"anchor": req["id"]}
             self.fresh=self.open(self.windows[w])
-            if not self.fresh:
-                raise EvidenceChanged("empty preflighted neighborhood")
+            EvidenceChanged.when(not self.fresh, "empty preflighted neighborhood")
             step["anchor"]=req["id"]
             self.picks.update(self.fresh)
         elif op=="search":
@@ -456,8 +411,7 @@ class _Investigation:
                 hits = sorted(r["left_witnesses"],key=lambda x: priority.get(x["w"],len(priority)))
                 if req.get("order")=="recent":
                     recent=_Scoped(self.session.host,grants,self.session.bounds["known_at"])
-                    if recent.stamp!=self.session.stamp:
-                        raise EvidenceChanged("snapshot changed on recent lookup")
+                    EvidenceChanged.when(recent.stamp!=self.session.stamp, "snapshot changed on recent lookup")
                     hits = recent.locate(search,8,order="recent") + hits
                     self.extra_calls+=recent.calls
                     self.session.unknown_after_erasure |= recent.unknown_after_erasure
@@ -468,8 +422,7 @@ class _Investigation:
                     hits += self.session.locate(search,4)
             for r in hits:
                 w=r["w"]
-                if w in self.index and _same(self.index[w])!=_same(r):
-                    raise EvidenceChanged("directory drift")
+                EvidenceChanged.when(w in self.index and _same(self.index[w])!=_same(r), "directory drift")
                 self.index[w]=r
             first = list(dict.fromkeys(r["w"]for r in hits))
             prior = {ref for step in self.leads for ref in step}
@@ -503,14 +456,12 @@ class _Investigation:
         visible = {}
         for key, view in self.exposed.items():
             ref = key.split("@")[0]
-            source = parent(ref)
-            original = self.body(ref)
+            source, original = parent(ref), self.body(ref)
             raw=(view if view==original else view.strip("…")).encode()
             offset=original.encode().find(raw)
             visible[key]={"ref":ref,"parent":source,"text_sha256":_sha(view.encode()),
                           "bytes":len(view.encode()),"raw_offset":offset if offset>=0 else None,
-                          "raw_length":len(raw) if offset>=0 else None,
-                          "raw_sha256":_sha(raw) if offset>=0 else None}
+                          "raw_length":len(raw) if offset>=0 else None, "raw_sha256":_sha(raw) if offset>=0 else None}
         seed_proofs = {i: dict(parent(i), **v) for i, v in self.attested.items()}
         trace={"early_stop": False,"visible":visible,"first_proof":seed_proofs,"actions":len(self.steps),
                    "planner_calls": len(self.steps),"steps": self.steps,"stop_reason": reason,

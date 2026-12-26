@@ -5,19 +5,15 @@ import os
 import subprocess
 from contextlib import contextmanager
 from hashlib import sha256
-
 import pytest
-
 from shilu_rightbrain.explicit import ExplicitMemory, authority_key
 from shilu_rightbrain.turn_zero import Preference, render_prefix
-
 
 class Host:
     """Same I/O surface as a session host, with a disposable store and lock checks."""
 
     def __init__(self, binary, root):
-        self.argv = [binary, "--db", root / "canonical.db", "--trust", root / "trust",
-                     "--allow=notes,other"]
+        self.argv = [binary, "--db", root / "canonical.db", "--trust", root / "trust", "--allow=notes,other"]
         self.locked = False
         self.active = True
         self.requests = []
@@ -67,24 +63,18 @@ class Host:
         flags = [] if expected is None else ["--expected", expected]
         return self.run("forget", "--logical", logical, *flags)
 
-
 @pytest.fixture
 def host(binary, tmp_path):
     return Host(binary, tmp_path)
 
-
 def session(host, scope="work", name="one", namespace="notes"):
-    return ExplicitMemory(host, session_id=name, scope=scope, namespace=namespace,
-                          guard=host.guard)
-
+    return ExplicitMemory(host, session_id=name, scope=scope, namespace=namespace, guard=host.guard)
 
 def say(memory, text, **kwargs):
     return memory.turn(text, owner_direct=True, **kwargs)
 
-
 def digest(text):
     return sha256(text.encode()).hexdigest()
-
 
 def test_native_provenance_reopen_prefix_and_scopes(host):
     memory = session(host)
@@ -105,12 +95,8 @@ def test_native_provenance_reopen_prefix_and_scopes(host):
     say(session(host, "personal"), "请记住：layout=bullets")
     assert session(host, "personal").preferences()[0].value == "bullets"
     prefs = session(host, name="two").preferences()
-    assert prefs == (
-        Preference("layout", "table", "confirmed", "owner", "work", 1,
-                   digest("layout=table"), "format"),
-        Preference("workflow", "先验证再交付", "confirmed", "owner", "work", 2,
-                   digest("workflow=先验证再交付"), "habit"),
-    )
+    assert prefs == (Preference("layout", "table", "confirmed", "owner", "work", 1, digest("layout=table"), "format"),
+                     Preference("workflow", "先验证再交付", "confirmed", "owner", "work", 2, digest("workflow=先验证再交付"), "habit"))
 
     def opened(w):
         p = next(p for p in prefs if p.w == w)
@@ -119,20 +105,15 @@ def test_native_provenance_reopen_prefix_and_scopes(host):
                     domain_id=p.domain_id, direct=True, authority_confirmed=True)
 
     with host.guard():
-        assert render_prefix(prefs, scope="work", open_witness=opened) == (
-            "preference.confirmed.format.layout=table\n"
-            "preference.confirmed.habit.workflow=先验证再交付\n"
-        )
-
+        assert render_prefix(prefs, scope="work", open_witness=opened) == ("preference.confirmed.format.layout=table\n"
+                "preference.confirmed.habit.workflow=先验证再交付\n")
 
 def test_supersede_undo_never_revives_and_fresh_assert_is_possible(host):
     memory = session(host)
     first = say(memory, "记住 layout=table")
     second = say(memory, "记住 layout=bullets")
-    assert host.requests[-1] == dict(
-        scope="work", subject="self", key="layout", op="SUPERSEDE", witness=second["w"],
-        target=1, expected_head_w=first["w"], expected_sha256=first["quote_sha256"],
-    )
+    assert host.requests[-1] == dict(scope="work", subject="self", key="layout", op="SUPERSEDE", witness=second["w"],
+                                     target=1, expected_head_w=first["w"], expected_sha256=first["quote_sha256"])
     assert [p.w for p in memory.preferences()] == [second["w"]]
     undone = say(memory, "忘掉刚才那条")
     assert undone == {**second, "action": "undo", "echo": "已忘掉刚才那条。"}
@@ -148,7 +129,6 @@ def test_supersede_undo_never_revives_and_fresh_assert_is_possible(host):
     assert fresh["w"] != first["w"] and host.requests[-1]["expected_head_w"] == 0
     assert [p.w for p in memory.preferences()] == [fresh["w"]]
 
-
 def test_opaque_provenance_and_fresh_commitment_resolution(host):
     sid, topic, root = "synthetic-session", "项目/测试", "0123456789abcdef0123"
     options = dict(session_id=sid, scope="work", namespace="notes", guard=host.guard)
@@ -162,10 +142,8 @@ def test_opaque_provenance_and_fresh_commitment_resolution(host):
     result = say(memory, "记住 commitment=明天交付报告")
     row, _ = host.imports[-1]
     assert result["key"].startswith("memory:")
-    assert row["private_meta"] == dict(
-        actor="owner", audience_ref="owner", forward_origin="direct", scope="work",
-        cwd_root=root, session_tag=digest(sid), topic_tag=digest(topic),
-    )
+    assert row["private_meta"] == dict(actor="owner", audience_ref="owner", forward_origin="direct", scope="work",
+                                       cwd_root=root, session_tag=digest(sid), topic_tag=digest(topic))
     payload = json.dumps(row, ensure_ascii=False)
     assert sid not in payload and topic not in payload
     assert not session(host, name="fresh").preferences()
@@ -183,7 +161,6 @@ def test_opaque_provenance_and_fresh_commitment_resolution(host):
     assert say(memory, "忘掉刚才那条")["w"] == result["w"]
     assert session(host, "personal").preferences()[0].value == "table"
 
-
 def test_fail_closed_intent_authorization_and_privacy(host):
     memory = session(host)
     for bad in (False, None, "owner", 1):
@@ -195,8 +172,7 @@ def test_fail_closed_intent_authorization_and_privacy(host):
                 "她说记住 这条", "“记住 这条”", "> 记住 这条", "请解释：记住 layout=table",
                 "提到 记住 layout=table", "以后都用表格", "layout=table", "记住", "记住  "):
         assert say(memory, msg) is None
-    for text in ("转发：内容", "不确定？", "样例，算了",
-                 "第一行\n第二行", "x\u202ey", "<private>内容", "令牌=example",
+    for text in ("转发：内容", "不确定？", "样例，算了", "第一行\n第二行", "x\u202ey", "<private>内容", "令牌=example",
                  "access_token=sample", "Bearer abc", "api_key=sample", "字" * 342):
         assert say(memory, "记住 " + text)["action"] == "rejected"
         with pytest.raises(ValueError):
@@ -209,7 +185,6 @@ def test_fail_closed_intent_authorization_and_privacy(host):
         memory.propose("layout=table", owner_direct=True)
     with pytest.raises(PermissionError):
         say(memory, "记住 layout=table")
-
 
 def test_proposals_are_single_turn_single_session_and_single_use(host, monkeypatch):
     memory = session(host)
@@ -249,7 +224,6 @@ def test_proposals_are_single_turn_single_session_and_single_use(host, monkeypat
             say(memory, phrase, nonce=nonce)
     assert len(host.imports) == 6
 
-
 def test_stale_proposal_and_undo_reject_aba_even_with_identical_digest(host):
     old, other = session(host), session(host, name="other")
     first = say(old, "记住 layout=table")
@@ -263,7 +237,6 @@ def test_stale_proposal_and_undo_reject_aba_even_with_identical_digest(host):
         say(old, "忘掉刚才那条")
     assert len(host.imports) == 3 and not host.erases
     assert [p.w for p in old.preferences()] == [current["w"]]
-
 
 @pytest.mark.parametrize("field", ["expected_head_w", "expected_sha256"])
 def test_native_cas_rejection_erases_only_failed_import(host, monkeypatch, field):
@@ -288,7 +261,6 @@ def test_native_cas_rejection_erases_only_failed_import(host, monkeypatch, field
         host.run("verify")
     assert [p.w for p in memory.preferences()] == [first["w"]]
 
-
 def test_competing_first_assert_cannot_be_overwritten(host, monkeypatch):
     memory = session(host)
     real = host.remember
@@ -307,7 +279,6 @@ def test_competing_first_assert_cannot_be_overwritten(host, monkeypatch):
     with host.guard():
         assert not host.internal("open", witness=1)["evidence"]
         host.run("verify")
-
 
 def test_lost_acknowledgements_do_not_duplicate_or_erase_committed_head(host, monkeypatch):
     memory = session(host)
@@ -331,7 +302,6 @@ def test_lost_acknowledgements_do_not_duplicate_or_erase_committed_head(host, mo
     assert [p.w for p in session(host).preferences()] == [latest["w"]]
     assert say(memory, "忘掉刚才那条")["w"] == latest["w"]
 
-
 def test_native_undo_rejects_plan_changed_after_validation(host, monkeypatch):
     memory = session(host)
     latest = say(memory, "记住 layout=table")
@@ -350,7 +320,6 @@ def test_native_undo_rejects_plan_changed_after_validation(host, monkeypatch):
         say(memory, "忘掉刚才那条")
     assert len(host.erases) == 2
 
-
 def test_same_commitment_is_independent_and_cannot_masquerade_as_preference(host):
     memory = session(host)
     text = "commitment=周五确认交付"
@@ -362,13 +331,11 @@ def test_same_commitment_is_independent_and_cannot_masquerade_as_preference(host
     assert say(memory, "忘掉刚才那条")["w"] == second["w"]
     with host.guard():
         opened, = host.internal("open", witness=first["w"])["evidence"]
-        live, = host.internal("resolve", scope="work", subject="self",
-                              key=authority_key(opened))["evidence"]
+        live, = host.internal("resolve", scope="work", subject="self", key=authority_key(opened))["evidence"]
         assert live["w"] == first["w"]
         for bad in (dict(text="layout=table"), dict(truncated=True), dict(source="")):
             with pytest.raises(ValueError):
                 authority_key(dict(opened, **bad))
-
 
 def test_challenged_head_is_neither_visible_nor_an_empty_slot(host):
     memory = session(host)
@@ -381,7 +348,6 @@ def test_challenged_head_is_neither_visible_nor_an_empty_slot(host):
         with pytest.raises(ValueError):
             say(memory, msg)
     assert len(host.imports) == 1 and not host.erases
-
 
 def test_import_with_missing_provenance_is_revoked_before_assert(host, monkeypatch):
     real = host.import_jsonl
@@ -398,7 +364,6 @@ def test_import_with_missing_provenance_is_revoked_before_assert(host, monkeypat
         assert not host.internal("open", witness=1)["evidence"]
         host.run("verify")
 
-
 def test_reported_success_without_an_assertion_is_compensated(host, monkeypatch):
     monkeypatch.setattr(host, "remember", lambda args: {"action": 1})
     with pytest.raises(ValueError, match="authority readback failed"):
@@ -406,7 +371,6 @@ def test_reported_success_without_an_assertion_is_compensated(host, monkeypatch)
     with host.guard():
         assert not host.internal("open", witness=1)["evidence"]
         host.run("verify")
-
 
 def test_in_lock_binding_recheck_stops_import_and_undo(host, monkeypatch):
     memory = session(host)
@@ -437,7 +401,6 @@ def test_in_lock_binding_recheck_stops_import_and_undo(host, monkeypatch):
     host.active = True
     assert session(host).preferences()[0].value == "table"
 
-
 def test_partial_import_receipt_and_transient_readback_failure(host, monkeypatch):
     memory = session(host)
     say(memory, "记住 layout=table")
@@ -459,7 +422,6 @@ def test_partial_import_receipt_and_transient_readback_failure(host, monkeypatch
     result = say(memory, "记住 layout=numbered")
     assert result["w"] == 2 and host.imports[-1][1]["skipped_idempotent"] == 1
     assert not host.erases and memory.preferences()[0].value == "numbered"
-
 
 @pytest.mark.parametrize("lost_ack", [True, False])
 @pytest.mark.parametrize("read_error", [True, False])
@@ -494,8 +456,7 @@ def test_uncertain_supersession_never_erases_committed_head(host, monkeypatch, l
 
 @pytest.mark.parametrize("field", ["scope", "cwd_root"])
 def test_import_must_preserve_native_route_before_assertion(host, monkeypatch, field):
-    memory = ExplicitMemory(host, session_id="one", scope="work", namespace="notes",
-                            guard=host.guard, cwd_root="a" * 20)
+    memory = ExplicitMemory(host, session_id="one", scope="work", namespace="notes", guard=host.guard, cwd_root="a" * 20)
     real_import = host.import_jsonl
 
     def stripped(rows):

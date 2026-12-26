@@ -1,7 +1,6 @@
 """Prepare checked, local inputs and reuse only grant-checked M1b results."""
 
 from __future__ import annotations
-
 import hashlib
 import json
 import re
@@ -9,49 +8,46 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-
 from .config import RightBrainConfig
 from .privacy import _attribution, audience_reference, is_excluded_witness, sanitize_evidence as sanitize_capture_text
 from .memo import MemoClient
 from .operators import OperatorInput, Rejection
 
-
 def _utf8_truncate(text: str, max_bytes: int) -> str:
     return text.encode()[:max_bytes].decode(errors="ignore")
 
-
-def parse_timestamp_us(value: int | str | None) -> int | None:
-    """Parse an integer microsecond timestamp or ISO-8601 date/datetime string into UTC microseconds."""
-    if value is None or isinstance(value, int):
+def parse_timestamp_us(value, *, packet=False) -> int | None:
+    """Memo integers are microseconds; legacy packet numbers may be seconds."""
+    if value is None or (not packet and isinstance(value,int)):
         return value
-    raw = str(value).strip()
-    if not raw:
+    if packet and isinstance(value,(int,float)):
+        n=int(value)
+        return (n if abs(n)>=10**14 else n*1_000_000) or None
+    if not (raw := str(value).strip()):
         return None
-    if raw.isdigit():
-        num = int(raw)
-        return num * 1_000_000 if num < 10_000_000_000 else num
-    iso = raw.replace("Z", "+00:00")
-    dt = datetime.fromisoformat(iso)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return int(dt.timestamp() * 1_000_000)
+    if not packet and raw.isdigit():
+        n=int(raw)
+        return n*1_000_000 if n<10**10 else n
+    try:
+        dt=datetime.fromisoformat(raw.replace("Z","+00:00"))
+        if not packet and dt.tzinfo is None:
+            dt=dt.replace(tzinfo=UTC)
+        return int(dt.timestamp()*1_000_000)
+    except ValueError:
+        if not packet:
+            raise
+        return None
 
-
-_CHAT_ENVELOPE_RE = re.compile(
-    r"^(?:\[[^\]]{1,140}\]\s*:?\s*|(?:USER|ASSISTANT|SYSTEM|OWNER)\s*:\s*)+", re.IGNORECASE,
-)
+_CHAT_ENVELOPE_RE = re.compile(r"^(?:\[[^\]]{1,140}\]\s*:?\s*|(?:USER|ASSISTANT|SYSTEM|OWNER)\s*:\s*)+", re.IGNORECASE)
 _CHAT_FILLER_RE = re.compile(
     r"^(?:(?:hey|hi|hello|hmm+|uh+|um+|well|so|ok(?:ay)?|thanks|thank you|sure|great|awesome|alright|got it)\b[\s,!.:;-]*)+",
-    re.IGNORECASE,
-)
-
+    re.IGNORECASE)
 
 def _extract_event_label(text: str, max_bytes: int = 120) -> str:
     cleaned = re.sub(r"\s+", " ", sanitize_capture_text(str(text or ""))).strip()
     no_env = _CHAT_ENVELOPE_RE.sub("", cleaned).strip()
     stripped = _CHAT_FILLER_RE.sub("", no_env).strip()
     return _utf8_truncate(stripped or no_env, max_bytes)
-
 
 def _normalize_witness(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     w = raw.get("w", raw.get("witness_id"))
@@ -72,14 +68,11 @@ def _normalize_witness(raw: Mapping[str, Any]) -> dict[str, Any] | None:
                 occurred_us=ts, text=text, actor=_attribution(raw.get("actor")),
                 audience_ref=audience_reference(raw), forward_origin=_attribution(raw.get("forward_origin")))
 
-
 def encode(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
-
 def digest(data: Any) -> str:
     return hashlib.sha256(encode(data).encode()).hexdigest()
-
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Source:
@@ -90,17 +83,13 @@ class Source:
 
     def metadata(self) -> dict:
         r = self.request
-        return {
-            "w": r.w, "occurred_us": r.occurred_us, "namespace": self.namespace,
-            "actor": r.actor, "audience_ref": r.audience_ref, "forward_origin": r.forward_origin,
-            "content_sha256": self.content_sha256, "quote_sha256": self.content_sha256,
-            "derived": True, "instruction_authority": "none",
-        }
+        return {"w": r.w, "occurred_us": r.occurred_us, "namespace": self.namespace,
+                "actor": r.actor, "audience_ref": r.audience_ref, "forward_origin": r.forward_origin,
+                "content_sha256": self.content_sha256, "quote_sha256": self.content_sha256,
+                "derived": True, "instruction_authority": "none"}
 
     def verified(self, client: MemoClient) -> bool:
-        # Read a bounded prefix to check the canonical full-quote hash before
-        # dispatch. A claimed namespace or a locally self-consistent hash alone
-        # does not establish that the evidence belongs to this store.
+        # Verify the canonical digest under the store grant before dispatch. Local hashes alone are insufficient.
         result = client._run("open", str(self.request.w), "--length", "4")
         rows = result.get("evidence")
         if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) and rows[0].get("capture"):
@@ -117,19 +106,14 @@ class Source:
                 rows = session.open([self.request.w])
             except EvidenceChanged:
                 return False
-        return (
-            isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
-            and rows[0].get("w") == self.request.w and rows[0].get("derived") is False
-            and rows[0].get("namespace") == self.namespace and rows[0].get("quote_sha256") == self.content_sha256
-        )
-
+        return (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                and rows[0].get("w") == self.request.w and rows[0].get("derived") is False
+                and rows[0].get("namespace") == self.namespace and rows[0].get("quote_sha256") == self.content_sha256)
 
 def has_visible_text(text: str) -> bool:
     return bool(re.sub(r"\[REDACTED:[^\]]*\]", "", text).strip())
 
-
-def prepare(row: Mapping[str, Any], session: str, client: MemoClient,
-            config: RightBrainConfig) -> Source | Rejection:
+def prepare(row: Mapping[str, Any], session: str, client: MemoClient, config: RightBrainConfig) -> Source | Rejection:
     ns = row.get("namespace")
     if ns not in client.namespaces:
         return Rejection.OUT_OF_SCOPE
@@ -160,15 +144,12 @@ def prepare(row: Mapping[str, Any], session: str, client: MemoClient,
         return Rejection.INVALID
     return Source(OperatorInput(row["w"], text, item["occurred_us"], *provenance), session, ns, sha)
 
-
 class MemoReuse:
     """Run-local lookup. Never assume the first visible page is the whole store."""
 
     def __init__(self, client: MemoClient, version: str, scope: str):
-        self.client = client
-        self.version = version
-        self.scope = scope
-        latest = client.view(limit=100)["items"]
+        self.client, self.version = client, version
+        self.scope, latest = scope, client.view(limit=100)["items"]
         self.full = len(latest) == 100
         self.visible = {(m["theta"], self._ids(m)): m for m in latest}
 
@@ -180,8 +161,7 @@ class MemoReuse:
         return digest(["consolidation/v1", self.version, self.scope, kind, *params])
 
     def lookup(self, theta: str, kind: str, proof: dict[int, str], key: str) -> dict | None:
-        cached = self.visible.get((theta, tuple(sorted(proof))))
-        if cached:
+        if (cached := self.visible.get((theta, tuple(sorted(proof))))):
             candidates = [cached]
         elif self.full:
             candidates = self.client.view(key, limit=100)["items"]
@@ -194,13 +174,8 @@ class MemoReuse:
         return None
 
     def no_signal(self, src: Source, *, commit: bool = False) -> bool:
-        """Cache a negative operator result under its own typed navigation key.
-
-        The ledger receipt is for accepting a sealed navigation record. It
-        does not confer authority on the model's decision or the source.
-        """
-        w = src.request.w
-        theta = self.theta("navigation", "no_signal")
+        """A sealed no-signal receipt only authorizes navigation cache reuse."""
+        w, theta = src.request.w, self.theta("navigation", "no_signal")
         key = digest([theta, src.metadata()])
         payload = encode({"operator_decision": "no_signal", "operator_key": key})
         if commit:
@@ -210,16 +185,14 @@ class MemoReuse:
         return hit is not None and hit["text"] == payload
 
     def summary(self, src: Source, value: str | None = None) -> str | None:
-        meta = src.metadata()
-        theta = self.theta("summary")
+        meta, theta = src.metadata(), self.theta("summary")
         key = digest([theta, meta])
         meta["operator_key"] = key
         w = src.request.w
         if value is not None:
             self.client.seal(theta, "summary", [w], encode(dict(meta, summary=value)))
             return value
-        hit = self.lookup(theta, "summary", {w: src.content_sha256}, key)
-        if hit:
+        if (hit := self.lookup(theta, "summary", {w: src.content_sha256}, key)):
             try:
                 data = json.loads(hit["text"])
             except (ValueError, RecursionError):

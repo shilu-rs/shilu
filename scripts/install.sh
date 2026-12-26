@@ -1,8 +1,8 @@
 #!/bin/sh
-# sh scripts/install.sh [v0.3.1] [--cn | --from-source]
+# sh scripts/install.sh [v0.3.2] [--cn | --from-source]
 # SHILU_MIRROR is an HTTPS prefix prepended to the full GitHub archive URL.
 set -eu
-tag=v0.3.1
+tag=v0.3.2
 repo=https://github.com/shilu-rs/shilu
 mirror=${SHILU_MIRROR:-}
 source_build=no
@@ -26,6 +26,7 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 share="$prefix/share/shilu"
 helpers="scripts/connect.py scripts/import_sessions.py scripts/litmus_benchmark.py skills/shilu-memory/SKILL.md"
+optional_helpers="skills/shilu-setup/SKILL.md docs/SETUP.md"
 if [ "$tag" = v0.2.0 ]; then helpers=''; fi
 
 if [ "$source_build" = yes ]; then
@@ -71,8 +72,20 @@ else
     set -- "$name/$exe"
     for file in $helpers; do set -- "$@" "$name/$file"; done
     case "$archive" in
-        *.zip) unzip -q "$tmp/$archive" "$@" -d "$tmp" ;;
-        *) tar -xzf "$tmp/$archive" -C "$tmp" "$@" ;;
+        *.zip)
+            unzip -Z1 "$tmp/$archive" > "$tmp/members"
+            for file in $optional_helpers; do
+                if grep -Fxq "$name/$file" "$tmp/members"; then set -- "$@" "$name/$file"; fi
+            done
+            unzip -q "$tmp/$archive" "$@" -d "$tmp"
+            ;;
+        *)
+            tar -tzf "$tmp/$archive" > "$tmp/members"
+            for file in $optional_helpers; do
+                if grep -Fxq "$name/$file" "$tmp/members"; then set -- "$@" "$name/$file"; fi
+            done
+            tar -xzf "$tmp/$archive" -C "$tmp" "$@"
+            ;;
     esac
     chmod 755 "$tmp/$name/$exe"
     mv -f "$tmp/$name/$exe" "$prefix/bin/$exe"
@@ -80,6 +93,14 @@ fi
 for file in $helpers; do
     mkdir -p "$share/${file%/*}"
     mv -f "$tmp/$name/$file" "$share/$file"
+done
+for file in $optional_helpers; do
+    if [ -f "$tmp/$name/$file" ]; then
+        mkdir -p "$share/${file%/*}"
+        mv -f "$tmp/$name/$file" "$share/$file"
+    else
+        rm -f "$share/$file"
+    fi
 done
 echo "Installed Shilu $tag in $prefix/bin"
 case ":${PATH:-}:" in

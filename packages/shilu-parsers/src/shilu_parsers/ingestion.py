@@ -58,6 +58,7 @@ class Block:
     derived: bool
     vector: tuple = ()
     image_sha256: str = ""
+    backend_id: str = ""
     speaker: str = ""
     cells: tuple = ()
     header: tuple = ()
@@ -188,6 +189,12 @@ def ingest(
     if not stat.S_ISREG(stat_before.st_mode):
         raise PermissionError("regular files only")
     item = anchor(stream, name, domain_id=domain_id, source_origin=source_origin, scope_tag=scope_tag)
+    from ._local_ocr import LocalPages
+    from .ocr import CommandOcrBackend
+    if engines and isinstance(engines.ocr, LocalPages):
+        engines = replace(engines,ocr=engines.ocr.document())
+    elif engines and isinstance(engines.ocr,CommandOcrBackend):
+        engines = replace(engines,ocr=LocalPages([engines.ocr]))
     out = Output(item, engines or media.Engines())
     kind = "opaque"
     ext = format_hint or item.ext

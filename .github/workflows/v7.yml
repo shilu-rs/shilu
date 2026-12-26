@@ -31,6 +31,7 @@ jobs:
         shell: bash
         run: sh -n scripts/install.sh
       - run: python3 scripts/test_install.py
+      - run: python3 scripts/test_homebrew_formula.py
       - name: Offline CLI, host connectors and litmus
         shell: bash
         env:

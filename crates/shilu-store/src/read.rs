@@ -2,7 +2,11 @@
 //! witness-relative, even when the owning unit has discontiguous spans.
 use super::*;
 use serde_json::Value;
-use std::{collections::BTreeSet, fs::File, io::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Write,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct EvidenceCoordinates {
@@ -233,6 +237,32 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(Into::into)
+    }
+
+    /// Same cut and liveness as revision_at, restricted to candidate namespaces.
+    pub fn revisions_at_batch(
+        &self,
+        namespaces: &BTreeSet<&str>,
+        cut: Id,
+    ) -> Result<BTreeMap<(String, Hash), (Id, bool)>> {
+        // A batch sequence may contain thousands of revisions. Materialize the
+        // two sets once instead of scanning all units at that sequence per head.
+        let mut stmt = self.db.prepare_cached(
+            "WITH heads AS (
+                SELECT namespace, source, max(r) AS r FROM revision
+                WHERE s<=?1 AND namespace IN (SELECT value FROM json_each(?2)) GROUP BY namespace, source
+             )
+             SELECT h.namespace, h.source, h.r, CASE
+                WHEN NOT EXISTS(SELECT 1 FROM revocation) THEN 1
+                WHEN (v.s,h.r) NOT IN (SELECT u.s,u.r FROM unit u JOIN unit_key k ON k.u=u.u WHERE k.status=1) THEN 1
+                ELSE (v.s,h.r) IN (SELECT w.s,w.r FROM witness w JOIN unit_key k ON k.u=w.u WHERE w.kind=1 AND k.status=0)
+             END FROM heads h JOIN revision v ON v.r=h.r",
+        )?;
+        Ok(stmt
+            .query_map(params![cut, serde_json::to_string(namespaces)?], |row| {
+                Ok(((row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Return the actual head at a historical cut, including a fully erased
@@ -508,25 +538,88 @@ impl Store {
             })
             .optional()?)
     }
+    // Schema 7 has no index on witness.r and no constraint on unit order.
+    // Prove the range for *every* primary witness once per database generation.
+    // Checking just the center and adjacent manifests could omit a stray unit.
+    fn window_bounds(&self, r: Id) -> Result<Option<(Id, Id)>> {
+        // Bound scratch storage even on sparse, externally migrated rowids.
+        const MAX_REVISION: Id = 2_000_000;
+        if !(1..=MAX_REVISION).contains(&r) {
+            return Ok(None);
+        }
+        let generation = (
+            self.db
+                .query_row("PRAGMA data_version", [], |row| row.get(0))?,
+            self.db.total_changes(),
+        );
+        let mut cache = self.layout_check.borrow_mut();
+        if cache.generation != Some(generation) {
+            let mut by_revision = Vec::new();
+            let mut witnesses = self.db.prepare("SELECT r,u FROM witness WHERE kind=1")?;
+            let mut rows = witnesses.query([])?;
+            while let Some(row) = rows.next()? {
+                let rev = row.get::<_, Id>(0)?;
+                if !(1..=MAX_REVISION).contains(&rev) {
+                    continue;
+                }
+                let u: Id = row.get(1)?;
+                let i = rev as usize;
+                if i >= by_revision.len() {
+                    by_revision.resize(i + 1, (Id::MAX, Id::MIN));
+                }
+                let (min, max) = &mut by_revision[i];
+                *min = (*min).min(u);
+                *max = (*max).max(u);
+            }
+            *cache = UnitExtents {
+                generation: Some(generation),
+                by_revision,
+            };
+        }
+        let Some(&(min, max)) = cache.by_revision.get(r as usize) else {
+            return Ok(None);
+        };
+        let bounds = self
+            .db
+            .prepare_cached(
+                "SELECT a.manifest_u, COALESCE(b.manifest_u,9223372036854775807)
+            FROM revision a LEFT JOIN revision b ON b.r=a.r+1
+            WHERE a.r=? AND (b.r IS NOT NULL OR a.r=(SELECT max(r) FROM revision))",
+            )?
+            .query_row([r], |row| Ok((row.get::<_, Id>(0)?, row.get::<_, Id>(1)?)))
+            .optional()?;
+        Ok(bounds.filter(|&(lo, hi)| lo > 0 && lo <= min && min <= max && max < hi))
+    }
     /// Neighboring primary turns only. Namespace, label and sequence are
     /// revision-wide. The read layer also verifies each result before release.
     pub fn window(&self, center: Id, before: usize, after: usize) -> Result<Vec<Id>> {
         ensure!(before <= 16 && after <= 16);
         let i = self.info(center)?.context("unavailable witness")?;
         ensure!(i.kind == 1);
+        let bounds = self.window_bounds(i.r)?;
+        let (index, range) = if bounds.is_some() {
+            ("INDEXED BY witnesses_u", "AND w.u>=?5 AND w.u<?6")
+        } else {
+            ("", "")
+        };
         let mut hits = vec![center];
         for (direction, order, n) in [("<", "DESC", before), (">", "ASC", after)] {
             if n == 0 {
                 continue;
             }
             let sql = format!(
-                "SELECT w.w FROM witness w JOIN unit_key k ON k.u=w.u
-                WHERE w.r=? AND w.kind=1 AND k.status=0 AND (w.start_byte,w.w) {direction} (?,?)
-                ORDER BY w.start_byte {order},w.w {order} LIMIT ?"
+                "SELECT w.w FROM witness w {index} JOIN unit_key k ON k.u=w.u
+                WHERE w.r=?1 AND w.kind=1 AND k.status=0 {range} AND (w.start_byte,w.w) {direction} (?2,?3)
+                ORDER BY w.start_byte {order},w.w {order} LIMIT ?4"
             );
             let mut st = self.db.prepare_cached(&sql)?;
-            for id in st.query_map(params![i.r, i.start, center, n], |r| r.get::<_, Id>(0))? {
-                hits.push(id?);
+            let mut rows = if let Some((lo, hi)) = bounds {
+                st.query(params![i.r, i.start, center, n, lo, hi])?
+            } else {
+                st.query(params![i.r, i.start, center, n])?
+            };
+            while let Some(row) = rows.next()? {
+                hits.push(row.get(0)?);
             }
         }
         Ok(hits)

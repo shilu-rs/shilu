@@ -227,3 +227,76 @@ fn stdio_tool_policy_and_frame_recovery() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn stdio_cached_pages_reopen_after_rebuild_and_revoke() {
+    use serde_json::{Value, json};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::Stdio,
+    };
+    let root = std::env::temp_dir().join(format!("shilu-session-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let cmd = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_shilu"));
+        c.current_dir(&root)
+            .args(["--db", "canonical.db", "--trust", "trust"]);
+        c
+    };
+    let run = |args: &[&str]| {
+        let out = cmd().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(&["init"]);
+    run(&["clip", "garden first"]);
+    let receipt = run(&["clip", "garden second"]);
+    let tag = receipt.split_once("logical=").unwrap().1.trim();
+    let mut child = cmd()
+        .args(["serve", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut pipe = child.stdin.take().unwrap();
+    let mut page = |cursor: Option<&Value>| {
+        let mut args = json!({"query":"garden","order":"scan","fields":"index","limit":1});
+        if let Some(c) = cursor {
+            args["cursor"] = c.clone();
+            args["start"] = json!(1);
+        }
+        let rpc = json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"locate","arguments":args}});
+        writeln!(pipe, "{rpc}").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"]["structuredContent"].clone()
+    };
+    let first = page(None);
+    assert_eq!(first["total"], 2);
+    let next = page(Some(&first["cursor"]));
+    assert_eq!(next["evidence"][0]["w"], 2);
+    run(&["index", "--rebuild"]);
+    assert_eq!(next, page(Some(&first["cursor"])));
+    let preview = run(&["forget", "--logical", tag]);
+    run(&[
+        "forget",
+        "--logical",
+        tag,
+        "--expected",
+        preview.split_once("plan=").unwrap().1.trim(),
+    ]);
+    let denied = page(Some(&first["cursor"]));
+    assert_eq!(denied["reason"], "blocked_by_policy_or_conflict");
+    assert_eq!(denied["evidence"], json!([]));
+    let current = page(None);
+    assert_eq!(current["total"], 1);
+    assert_eq!(current["revocation_epoch"], 1);
+    drop(pipe);
+    assert!(child.wait().unwrap().success());
+    fs::remove_dir_all(root).unwrap();
+}

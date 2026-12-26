@@ -1,7 +1,6 @@
 """Bounded tabular decoding, schema previews and read-time calculations."""
 
 from __future__ import annotations
-
 import csv
 import json
 import re
@@ -11,25 +10,12 @@ from collections import Counter
 from contextlib import closing
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
-
-from .streams import (
-    MEMBER,
-    MIB,
-    SHEET,
-    Boundary,
-    Corrupt,
-    archive,
-    lines,
-    relations,
-    verify,
-    xml,
-)
+from .streams import (MEMBER, MIB, SHEET, Boundary, Corrupt, archive, lines, relations, verify, xml)
 
 DATASETS = {".parquet", ".sqlite"}
 TABLES = {".csv", ".tsv", ".jsonl", ".xlsx", ".xlsm", ".xls"} | DATASETS
 MAX_COLUMNS = 16384
 CARD_BYTES = 64 * 1024
-
 
 def _strings(z, data, offsets):
     """Anonymous per-invocation spill for random access to shared strings."""
@@ -49,7 +35,6 @@ def _strings(z, data, offsets):
                 raise Boundary("cell_limit")
             offsets.write(struct.pack("<QI", start, length))
 
-
 class FormulaCell(str):
     """String-compatible value with the literal expression and cache provenance."""
 
@@ -64,7 +49,6 @@ class FormulaCell(str):
     def __getnewargs__(self):
         return self.formula, self.cached, self.shared, self.error
 
-
 def _required(cell):
     if isinstance(cell, FormulaCell):
         if cell.cached is None:
@@ -72,7 +56,6 @@ def _required(cell):
         if cell.error:
             raise ValueError("formula cached an error")
     return cell
-
 
 def _cell(kind, value, data, offsets):
     if not value:
@@ -90,7 +73,6 @@ def _cell(kind, value, data, offsets):
     if kind == "b":
         return "True" if value == "1" else "False"
     return value
-
 
 def _rows(z, member, data, offsets):
     row = field = None
@@ -147,7 +129,6 @@ def _rows(z, member, data, offsets):
             yield number, row
             row = None
 
-
 def _csv(stream, ext, issues):
     def source():
         for line in lines(stream):
@@ -165,7 +146,6 @@ def _csv(stream, ext, issues):
             raise Boundary("width_limit")
         yield number, row
 
-
 def _jsonl(stream):
     keys = []
     for index, raw in enumerate(lines(stream), 1):
@@ -173,7 +153,7 @@ def _jsonl(stream):
             continue
         if len(raw) > 65536:
             raise Boundary("width_limit")
-        obj = json.loads(raw)
+        obj = json.loads(raw, parse_float=Decimal)
         if not isinstance(obj, dict):
             raise Corrupt("invalid_record")
         if not keys:
@@ -183,14 +163,12 @@ def _jsonl(stream):
             raise Boundary("heterogeneous_records")
         yield index, [str(obj[key]) if obj[key] is not None else "" for key in keys]
 
-
 def _parquet_rows(relation, engine):
     try:
         yield from _values(relation.columns, iter(relation.fetchone, None))
     except engine.Error as exc:
         # Readers can fail lazily, outside the scope of the sheet generator.
         raise Boundary("parquet_read_limit_or_error") from exc
-
 
 def _values(header, records):
     if len(header) > 512 or sum(map(len, header)) > 65536:
@@ -207,7 +185,6 @@ def _values(header, records):
                 raise Boundary("width_limit")
             row.append(text)
         yield n, row
-
 
 def _sqlite(path, issues):
     try:
@@ -227,9 +204,7 @@ def _sqlite(path, issues):
             raise Corrupt("invalid_sqlite") from exc
 
     def authorize(action, arg, column, database, source):
-        if action == sqlite3.SQLITE_SELECT or (
-            action == sqlite3.SQLITE_READ and database == "main" and not source
-        ):
+        if action == sqlite3.SQLITE_SELECT or (action == sqlite3.SQLITE_READ and database == "main" and not source):
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_PRAGMA and arg in {"table_list", "table_xinfo"}:
             return sqlite3.SQLITE_OK
@@ -271,23 +246,14 @@ def _sqlite(path, issues):
     except sqlite3.Error as exc:
         raise Corrupt("invalid_sqlite") from exc
 
-
 def _parquet(path):
     try:
         import _duckdb as engine
     except ImportError as exc:
         raise Boundary("parquet_unavailable") from exc
-    config = {
-        "threads": 1,
-        "memory_limit": "8MB",
-        "enable_external_file_cache": False,
-        "allocator_flush_threshold": "1MB",
-        "temp_directory": "",
-        "autoload_known_extensions": False,
-        "autoinstall_known_extensions": False,
-        "allow_community_extensions": False,
-        "file_search_path": str(path),
-    }
+    config = {"threads": 1, "memory_limit": "8MB", "enable_external_file_cache": False,
+              "allocator_flush_threshold": "1MB", "temp_directory": "", "autoload_known_extensions": False,
+              "autoinstall_known_extensions": False, "allow_community_extensions": False, "file_search_path": str(path)}
     try:
         with engine.connect(":memory:", config=config) as db:
             # Native binding avoids importing pandas/NumPy for SQL parameters.
@@ -296,9 +262,7 @@ def _parquet(path):
             db.execute("SET allowed_paths = [current_setting('file_search_path')]")
             db.execute("SET enable_external_access=false")
             relation = db.read_parquet(str(path), hive_partitioning=False)
-            if any(
-                t.id in {"list", "array", "map", "struct", "union", "blob"} for t in relation.types
-            ):
+            if any(t.id in {"list", "array", "map", "struct", "union", "blob"} for t in relation.types):
                 raise Boundary("unsupported_parquet_type")
             yield "data", _parquet_rows(relation, engine), False
     except (engine.OutOfMemoryException, engine.NotImplementedException) as exc:
@@ -307,7 +271,6 @@ def _parquet(path):
         raise Boundary("parquet_unavailable") from exc
     except engine.Error as exc:
         raise Corrupt("invalid_parquet") from exc
-
 
 def _dataset(stream, ext, issues, scratch):
     # Snapshot only the authorized descriptor. Never reopen its name, follow
@@ -345,7 +308,6 @@ def _dataset(stream, ext, issues, scratch):
             yield from _sqlite(path, issues)
         else:
             yield from _parquet(path)
-
 
 def sheets(stream, ext, issues, *, computed=False, scratch=None):
     """Both modes retain cache metadata. Only the consumer knows which cells are required."""
@@ -385,18 +347,11 @@ def sheets(stream, ext, issues, *, computed=False, scratch=None):
         with book:
             for sheet in book.sheet_names():
                 s = book.sheet_by_name(sheet)
-                yield (
-                    sheet,
-                    ((i + 1, list(map(str, s.row_values(i)))) for i in range(s.nrows)),
-                    False,
-                )
+                yield (sheet, ((i + 1, list(map(str, s.row_values(i)))) for i in range(s.nrows)), False)
                 book.unload_sheet(sheet)
     elif ext in {".xlsx", ".xlsm"}:
-        with (
-            archive(stream, table=True) as z,
-            tempfile.TemporaryFile(dir=scratch) as data,
-            tempfile.TemporaryFile(dir=scratch) as offsets,
-        ):
+        with (archive(stream, table=True) as z, tempfile.TemporaryFile(dir=scratch) as data,
+              tempfile.TemporaryFile(dir=scratch) as offsets):
             large = any(i.file_size > MEMBER and SHEET.fullmatch(i.filename) for i in z.infolist())
             links = relations(z, "xl/workbook.xml")
             _strings(z, data, offsets)
@@ -423,14 +378,12 @@ def sheets(stream, ext, issues, *, computed=False, scratch=None):
     else:
         raise Boundary("unsupported_table")
 
-
 def _numeric(value):
     try:
         result = Decimal(value)
     except InvalidOperation:
         return None
     return result if result.is_finite() else None
-
 
 def _matches(row, filters):
     # A definite mismatch excludes the row regardless of predicate order.
@@ -445,17 +398,13 @@ def _matches(row, filters):
         _required(unknown)
     return True
 
-
 def aggregate(stream, ext, *, expected, sheet, column, operation="sum", where=None, scratch=None):
     """Exact decimal operations on pinned local bytes. No expressions or SQL."""
     if operation not in {"count", "sum", "min", "max", "mean"}:
         raise ValueError("unsupported operation")
     verify(stream, expected)
     issues = set()
-    with (
-        closing(sheets(stream, ext, issues, scratch=scratch)) as sources,
-        localcontext() as ctx,
-    ):
+    with (closing(sheets(stream, ext, issues, scratch=scratch)) as sources, localcontext() as ctx):
         ctx.prec = 128
         for title, rows, _ in sources:
             if title != sheet:
@@ -489,81 +438,11 @@ def aggregate(stream, ext, *, expected, sheet, column, operation="sum", where=No
             if issues - {"sqlite_non_table_skipped", "sqlite_generated_skipped"}:
                 raise Corrupt("invalid_table")
             verify(stream, expected)
-            return {
-                "count": count,
-                "sum": total,
-                "min": extreme,
-                "max": extreme,
-                "mean": total / count if count else None,
-            }[operation]
+            return {"count": count, "sum": total, "min": extreme, "max": extreme,
+                    "mean": total / count if count else None}[operation]
     raise ValueError("unknown sheet")
 
-
-def _preview(row):
-    return [v[:48] for v in row[:12]]
-
-
-class Profile:
-    def __init__(self, title):
-        self.title = title
-        self.columns = self.rows = 0
-        self.header = self.last = []
-        self.samples, self.totals = [], []
-        self.types = []
-        self.formulas = []
-        self.top = [Counter() for _ in range(5)]
-
-    def feed(self, n, row):
-        self.rows += 1
-        self.columns = max(self.columns, len(row))
-        self.last = [n, _preview(row)]
-        for i, cell in enumerate(row):
-            if len(self.formulas) == 12:
-                break
-            if isinstance(cell, FormulaCell):
-                self.formulas.append([n, i + 1, cell.formula[:128], cell.cached is not None])
-        if self.rows == 1:
-            self.header = [v[:128] for v in row]
-            return
-        if self.rows <= 21:
-            self.samples.append(self.last)
-        if any("合计" in v or "总计" in v for v in row):
-            self.totals = self.totals[-3:] + [self.last]
-        for i, v in enumerate(row):
-            if i == len(self.types):
-                self.types.append(set())
-            if not v:
-                continue
-            kind = "number" if _numeric(v) is not None else "text"
-            self.types[i].add(kind)
-            if i < len(self.top) and kind == "text":
-                counts = self.top[i]
-                key = v[:48]
-                if key not in counts and len(counts) == 32:
-                    # Bounded heavy-hitter candidates, never reported as exact counts.
-                    for old in list(counts):
-                        counts[old] -= 1
-                        if not counts[old]:
-                            del counts[old]
-                else:
-                    counts[key] += 1
-
-    def card(self):
-        return {
-            "sheet": self.title,
-            "rows": self.rows,
-            "columns": self.columns,
-            "header": self.header,
-            "types": ["|".join(sorted(t)) or "empty" for t in self.types],
-            "sample": self.samples,
-            **({"formula_preview": self.formulas} if self.formulas else {}),
-            "totals": self.totals,
-            "last": self.last,
-            "top_preview": {
-                i: [key for key, _ in c.most_common(5)] for i, c in enumerate(self.top) if c
-            },
-        }
-
+from ._table_profile import Profile
 
 def scan(stream, ext, issues, *, scratch=None, force_schema=False):
     """Speculatively buffer only the small-table allowance across the workbook."""
@@ -571,16 +450,14 @@ def scan(stream, ext, issues, *, scratch=None, force_schema=False):
     cells = size = card_bytes = 0
     large = force_schema
     for name, rows, oversized in sheets(stream, ext, issues, scratch=scratch):
-        profile = Profile(name)
+        profile = Profile(name, _numeric, FormulaCell)
         large |= bool(oversized or len(cards) >= 15)
         for n, row in rows:
             profile.feed(n, row)
             cells += len(row)
             if not large:
                 size += sum(map(len, row)) + len(row)
-                size += sum(
-                    len(v.formula) + len(v.shared or "") for v in row if isinstance(v, FormulaCell)
-                )
+                size += sum(len(v.formula) + len(v.shared or "") for v in row if isinstance(v, FormulaCell))
                 large = cells > 10000 or size > 1_000_000 or len(native) >= 10000
                 if large:
                     native.clear()

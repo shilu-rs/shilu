@@ -16,9 +16,15 @@ use trust::*;
 pub use verify::Verified;
 const SCHEMA: &str = include_str!("schema.sql");
 const RULES: &[u8] = b"shilu-v7/rfc9162/cc20p1305/zstd/resolve-1";
+#[derive(Default)]
+struct UnitExtents {
+    generation: Option<(i64, u64)>,
+    by_revision: Vec<(Id, Id)>,
+}
 pub struct Store {
     db: Connection,
     trust: Trust,
+    layout_check: std::cell::RefCell<UnitExtents>,
 }
 #[derive(Debug, Clone)]
 pub struct CommitReceipt {
@@ -157,7 +163,11 @@ impl Store {
         db.execute_batch("COMMIT")?;
         let h = identity(&db, &trust)?;
         trust.checkpoint(&h, &trust.pre_sign(&h)?, &[])?;
-        Ok(Self { db, trust })
+        Ok(Self {
+            db,
+            trust,
+            layout_check: Default::default(),
+        })
     }
     pub fn open(path: &Path, root: &Path, writer: bool) -> Result<Self> {
         let db = Connection::open_with_flags(
@@ -172,7 +182,11 @@ impl Store {
         let trust = Trust::open(root, writer)?;
         verify::schema(&db)?;
         head(&db, &trust)?;
-        Ok(Self { db, trust })
+        Ok(Self {
+            db,
+            trust,
+            layout_check: Default::default(),
+        })
     }
     pub fn tag(&self, domain: &str, ns: &str, bytes: &[u8]) -> Result<Hash> {
         if self.trust.blind.is_some() {

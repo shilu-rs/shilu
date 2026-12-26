@@ -655,3 +655,50 @@ fn revision_objects_share_the_revision_batch_sequence() -> Result<()> {
     assert!(consistent);
     Ok(())
 }
+
+#[test]
+fn window_matches_full_scan_across_layouts_and_partial_erasure() -> Result<()> {
+    let (files, mut s) = Fixture::init()?;
+    for seq in 0..2 {
+        let key = format!("source-{seq}");
+        let mut rev = SourceRevision::text("mail", key.as_bytes(), "v", "abcdefg");
+        rev.units = (0..7)
+            .map(|n| Unit::text(format!("{key}-{n}").as_bytes(), n, &"abcdefg"[n..n + 1]))
+            .collect();
+        s.commit_revision(&rev, hash(key))?;
+    }
+    let db = Connection::open(&files.db)?;
+    let check = || -> Result<()> {
+        for center in 1..=14 {
+            let Some(i) = s.info(center)? else { continue };
+            for (before, after) in [(3, 3), (0, 16), (16, 0), (1, 2)] {
+                let mut expected = vec![center];
+                for (cmp, ord, n) in [("<", "DESC", before), (">", "ASC", after)] {
+                    let sql = format!(
+                        "SELECT w.w FROM witness w NOT INDEXED JOIN unit_key k ON w.u=k.u
+                        WHERE w.r=? AND w.kind=1 AND k.status=0 AND (w.start_byte,w.w) {cmp} (?,?)
+                        ORDER BY w.start_byte {ord},w.w {ord} LIMIT ?"
+                    );
+                    expected.extend(
+                        db.prepare(&sql)?
+                            .query_map(rusqlite::params![i.r, i.start, center, n], |r| {
+                                r.get::<_, Id>(0)
+                            })?
+                            .collect::<rusqlite::Result<Vec<_>>>()?,
+                    );
+                }
+                assert_eq!(s.window(center, before, after)?, expected);
+            }
+        }
+        Ok(())
+    };
+    check()?;
+    files.edit("UPDATE unit_key SET status=1,key_bytes=NULL,destroyed_s=2 WHERE u=3")?;
+    check()?;
+    files.edit("UPDATE revision SET manifest_u=7 WHERE r=2")?;
+    check()?;
+    files.edit("UPDATE revision SET manifest_u=0 WHERE r=2")?;
+    check()?;
+    files.edit("UPDATE revision SET manifest_u=8 WHERE r=2; UPDATE witness SET u=8,legacy_known_s=1 WHERE w=5")?;
+    check()
+}

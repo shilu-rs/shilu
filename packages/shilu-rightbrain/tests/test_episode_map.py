@@ -252,3 +252,17 @@ def test_rollup_does_not_attach_other_speakers_to_first_witness():
         assert new["events"][1]["audience_ref"] == "team"
         assert new["events"][1]["forward_origin"] == "forwarded"
         assert all(ev["label"] != "old" for ev in new["events"])
+
+
+def test_packet_and_memo_timestamp_units_stay_distinct():
+    import pytest
+    from shilu_rightbrain.packetizer import _utc_us
+
+    assert _utc_us(0) is None and parse_timestamp_us(0) == 0
+    assert _utc_us(-2) == -2_000_000 and parse_timestamp_us(-2) == -2
+    assert _utc_us(10**14) == parse_timestamp_us(10**14) == 10**14
+    assert parse_timestamp_us("10000000000") == 10**10 and parse_timestamp_us("2") == 2_000_000
+    assert _utc_us("bad") is None and parse_timestamp_us("1970-01-01") == 0
+    with pytest.raises(ValueError):
+        parse_timestamp_us("bad")
+    assert _utc_us("1970-01-01T01:00:00+01:00") == parse_timestamp_us("1970-01-01T00:00:00Z")

@@ -261,11 +261,30 @@ fn verify(store: &Store, proof: Option<PathBuf>) -> Result<()> {
     )
 }
 struct App {
+    locate_cut: Option<Id>,
     store: Store,
     index: Index,
     grants: Names,
     vectors: Option<vector::Vector>,
     mcp_text_only: bool,
+}
+#[derive(PartialEq)]
+struct FileIdentity {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+fn identity(path: &Path) -> Result<FileIdentity> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(path)?;
+    Ok(FileIdentity {
+        len: m.len(),
+        modified: m.modified()?,
+        #[cfg(unix)]
+        inode: (m.dev(), m.ino()),
+    })
 }
 impl App {
     fn sync(&mut self, rebuild: bool) -> Result<()> {
@@ -288,7 +307,12 @@ impl App {
         )
     }
     fn read(&mut self, op: &str, r: Request, host: Host) -> Result<()> {
-        let p = r.plan(&self.store, &self.grants)?;
+        let mut p = r.plan(&self.store, &self.grants)?;
+        // Lexical locate has no wall-clock predicate. Keep its omitted validity
+        // cut stable only within this reader generation. Resolve still uses now.
+        if op == "locate" && r.valid_at.is_none() && r.vector.is_none() {
+            p.valid_at = *self.locate_cut.get_or_insert(p.valid_at);
+        }
         if self.store.manifest(shilu_read::VERSION)? != *self.index.manifest() {
             self.sync(false)?;
         }
@@ -508,7 +532,7 @@ impl App {
                     if n == "remember" && !write {
                         continue;
                     }
-                    let mut schema = json!({"type":"object","properties":{"query":{"type":"string"},"subject":{"type":"string"},"scope":{"type":"string"},"key":{"type":"string"},"witness":{"type":"integer"},"witnesses":{"type":"array","items":{"type":"integer"},"minItems":1,"maxItems":32},"namespaces":{"type":"array","items":{"type":"string"}},"valid_at":{"type":"integer"},"known_at":{"type":"integer"},"external_coverage":{"type":"string"},"budget":{"type":"integer","maximum":6000},"candidate_pool":{"type":"integer","minimum":1,"maximum":512},"limit":{"type":"integer","minimum":1,"maximum":64},"start":{"type":"integer"},"before":{"type":"integer","maximum":16},"after":{"type":"integer","maximum":16},"kind":{"type":"integer"},"offset":{"type":"integer"},"length":{"type":"integer"},"cursor":{"type":"string"},"time_from":{"type":"integer"},"time_to":{"type":"integer"},"strict_time":{"type":"boolean"},"order":{"enum":["relevance","recent"]},"collapse":{"enum":["none","source","revision_chain"]},"max_per_family":{"type":"integer","minimum":1,"maximum":32},"fields":{"enum":["excerpt","index"]},"perspective_in":{"type":"array","items":{"type":"string"}}}});
+                    let mut schema = json!({"type":"object","properties":{"query":{"type":"string"},"subject":{"type":"string"},"scope":{"type":"string"},"key":{"type":"string"},"witness":{"type":"integer"},"witnesses":{"type":"array","items":{"type":"integer"},"minItems":1,"maxItems":32},"namespaces":{"type":"array","items":{"type":"string"}},"valid_at":{"type":"integer"},"known_at":{"type":"integer"},"external_coverage":{"type":"string"},"budget":{"type":"integer","maximum":6000},"candidate_pool":{"type":"integer","minimum":1,"maximum":512},"limit":{"type":"integer","minimum":1,"maximum":64},"start":{"type":"integer"},"before":{"type":"integer","maximum":16},"after":{"type":"integer","maximum":16},"kind":{"type":"integer"},"offset":{"type":"integer"},"length":{"type":"integer"},"cursor":{"type":"string"},"time_from":{"type":"integer"},"time_to":{"type":"integer"},"strict_time":{"type":"boolean"},"order":{"enum":["relevance","recent","scan"]},"collapse":{"enum":["none","source","revision_chain"]},"max_per_family":{"type":"integer","minimum":1,"maximum":32},"fields":{"enum":["excerpt","index","outline"]},"perspective_in":{"type":"array","items":{"type":"string"}}}});
                     if n == "open" {
                         let props = schema["properties"].as_object_mut().unwrap();
                         for key in [
@@ -575,7 +599,10 @@ impl App {
             &format!("{}\n", json!({"jsonrpc":"2.0","id":id,"result":result})),
         )
     }
-    fn serve(&mut self, write: bool, gate: fs::File) -> Result<()> {
+    fn serve(&mut self, write: bool, gate: fs::File, db: &Path, trust: &Path) -> Result<()> {
+        let dir = location(db);
+        let projection = dir.join("read.db");
+        let mut prior = None;
         let mut reader = io::stdin().lock();
         loop {
             let mut buf = vec![];
@@ -606,11 +633,45 @@ impl App {
                 } else {
                     gate.lock_shared()?;
                 }
-                let result = Index::open(self.index.path()).and_then(|index| {
-                    self.index = index;
+                let result = (|| {
+                    // Capture under the outer lock, including after any idle interval.
+                    if !projection.exists() {
+                        self.index = Index::open(&dir)?;
+                        prior = None;
+                    }
+                    let files = (
+                        identity(db)?,
+                        identity(&projection)?,
+                        self.grants.clone(),
+                        self.store.domain()?,
+                    );
+                    // Without a stable file identifier, conservatively reopen.
+                    let same = cfg!(unix) && prior.as_ref() == Some(&files);
+                    if !same || !self.index.current_reader(&self.store)? {
+                        prior = None;
+                        self.locate_cut = None;
+                        self.store = Store::open(db, trust, write)?;
+                        self.index = if write {
+                            Index::open(&dir)?
+                        } else {
+                            Index::open_reader(&dir)?
+                        };
+                        if !write && !self.index.current_reader(&self.store)? {
+                            // Keep lazy catch-up on a separate short-lived writer.
+                            let mut writer = Index::open(&dir)?;
+                            writer.sync(&self.store)?;
+                            self.index = Index::open_reader(&dir)?;
+                        }
+                        prior = Some((
+                            identity(db)?,
+                            identity(&projection)?,
+                            self.grants.clone(),
+                            self.store.domain()?,
+                        ));
+                    }
                     self.vectors = None;
                     self.rpc(input, write)
-                });
+                })();
                 gate.unlock()?;
                 result
             } else {
@@ -736,6 +797,7 @@ fn run(a: Args) -> Result<()> {
         );
     }
     let mut app = App {
+        locate_cut: None,
         store,
         index,
         grants,
@@ -863,7 +925,7 @@ fn run(a: Args) -> Result<()> {
         }
         Command::Serve { allow_write, .. } => {
             gate.unlock()?;
-            app.serve(allow_write, gate)
+            app.serve(allow_write, gate, &a.db, &a.trust)
         }
     }
 }

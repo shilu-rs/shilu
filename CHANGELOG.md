@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.2] · 2026-12-27
+
+Scale-invariant unified reading engine (`unified_read`), zero-LLM Rust `outline`/`scan` read operators, single-step capture (`shilu-cli drop`), incognito/precedent ergonomics, and strict budget & visual page-binding guarantees — keeping schema 7, four public read primitives, zero text vectors, and zero write-time LLM calls unchanged.
+
+### Verified Benchmarks (`e702c1266a72`, `5,406` evaluations, `227/227` blind J3)
+
+- **Same-model 1:1 head-to-head vs Hindsight 1.4.0 (`gpt-6.2-sol medium`)**: **`7:0`** clean sweep across all 7 completed suites (**`76.99%`** vs **`61.46%`**, **`+15.54 pp`**; 5 full suites `1,880` items **`78.59%`** vs **`62.04%`**, **`+16.55 pp`**) with **`1.7×–6.6×`** faster query P95 (`8.8s–25.9s` vs `28.5s–58.3s`) and **`0`** write-time LLM tokens (`0 + 71.4M` read total across the 5 full suites vs `88.55M` ingest-only tokens / `27.35 h` on Hindsight). On the 8th suite (`LongMemEval-S`), Hindsight hit an ingest wall (~`58.4 min` / `4.41M` tokens per item), while Shilu finished all 500 items at **`92.80%`** (`Sol`) / **`95.20%`** (`Astra`) with `0` write-time LLM tokens.
+- **Full 8-suite zero-reingest symmetric evaluation (`2,670` items per reader)**: Same frozen 0-LLM store upgrading `gpt-6.2-sol medium → gpt-6.3-astra medium` lifts 8-suite macro **`78.97% → 83.27%`** and weighted **`86.25% → 89.21%`** without touching a single stored byte: LongMemEval-S **`92.80% → 95.20%`**, HaluMem **`92.22% → 95.00%`** (`bleed 0.56%`, no-evidence FMR `2/30`), MemoryAgentBench **`87.00% → 90.00%`**, LoCoMo-10 **`87.73% → 89.94%`**, PerLTQA-ZH **`91.00% / 89.00%`**, PersonaMem-v2 **`48.00% → 72.00%`**, MMLongBench-Doc **`74.00% / 72.00%`** (text-only control `56.00%`, `0` write-time VLM tokens, `0` OOMs), BEAM-100K **`59.00% → 63.00%`**.
+- **Integrity & erasure**: `derived_bytes_to_reader = 0`, `10/10` cryptographic hard-erasure probes passed, `10/10` offline litmus checks and `0.45 s` offline smoke passed, real `v0.3.1 → v0.3.2` store upgrade verified.
+
+### Unified Reading Engine & Rust Read-Only Operators
+
+- **Zero-LLM Rust `outline` and `scan` (`crates/shilu-read`)**: Add deterministic source time/turn outline summaries (`fields="outline"`) and cursor-based exhaustive time scans (`order="scan"` with explicit `exhausted` flag), all bound to the same snapshot, scope grants, and post-erasure revocation checks.
+- **Scale-invariant `unified_read` (`shilu-rightbrain`)**: Keep daily `fast` reading within a `≤16 KiB` seed and two actions; in opt-in `deep` mode, read authorized stores `≤450 KiB` whole without fragmentation, and run concurrent two-pass verbatim ID coordinate sieving (`derived_bytes_to_reader = 0`, mandatory B0 seed retention) for larger stores, strictly bounded and asserted at `≤36 KiB` (`standard`) or `≤32 KiB` (`decision`).
+- **Adjacent visual page binding & clearer standard answer bounds**: Pair each supplied physical-page PNG directly with its `[Physical Page N]` label while preserving full `≤450 KiB` PDF text context; refine `STANDARD` prompt boundaries for concise atomic facts, partial answerability, unresolved-conflict confirmation, and avoiding global negative claims from limited scope.
+
+### Daily Capture & Ergonomics
+
+- **Single-step `inbox` capture (`shilu-cli drop`)**: Capture text, files, or images directly into `inbox` with local OCR sharing the original's hard-erasure group.
+- **Precedent checks, incognito boundaries & cross-session pulse**: Add `shilu-cli precedents`, `decide_with_precedents`, optional single-pass `hook stop`, session incognito boundaries, and `turn_pulse` cross-session hints; unify documentation under a single `Shilu` product with optional multimodal/OCR extensions.
+
 ## [0.3.1] · 2026-12-25
 
 Cross-platform reliability, daily memory ergonomics, and deep `shilu-rightbrain` subtraction on top of `v0.3.0`, keeping schema 7, the four public read primitives (`locate`, `resolve`, `collect`, `open`), and zero text vectors unchanged.

@@ -7,19 +7,33 @@ import hashlib
 import json
 import pathlib
 import re
-from typing import Iterable
+from collections.abc import Iterable
 
-from .process import require_success, run_shilu
+from .process import require_success, run_shilu, writer_lock
 
-PRIVATE = re.compile(r"<private>.*?</private>", re.IGNORECASE | re.DOTALL)
-SECRET = re.compile(r"(?i)(bearer\s+|api[_-]?key\s*[:=]\s*|access[_-]?token\s*[:=]\s*|p(?:assword)\s*[:=]\s*|secret\s*[:=]\s*|password\s*[:=]\s*|token\s*[:=]\s*)([^\s,;]+)|\b(?:sk|ghp|xox[baprs])-[-_A-Za-z0-9]{8,}")
+PRIVATE = re.compile(r"<(/?)private\b[^>]*(?:>|$)", re.IGNORECASE)
+SECRET = re.compile(
+    r"""(?ix)(?:bearer\s+|(?:api[_-]?key|access[_-]?token|pass(?:word|wd)|secret|token|"""
+    r"""authorization|cookie)["']?\s*[:=]\s*(?:bearer\s+)?)"""
+    r"""(?:"(?:[^"\\]|\\[\s\S])*(?:"|$)|'(?:[^'\\]|\\[\s\S])*(?:'|$)|[^\s,;]+)"""
+    r"""|\b(?:(?:sk|xox[baprs])-|gh[pousr][_-])[-_A-Za-z0-9]{8,}"""
+    r"""|-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)"""
+)
 WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|([^\]]+))?\]\]")
 MARKER = re.compile(r"(?im)^\s*(Decision|Preference|拍板|决定|偏好)\s*[:：]\s*(.+?)\s*$")
 
 
 def clean_text(value: str) -> str:
-    value = PRIVATE.sub("[private content removed]", value)
-    return SECRET.sub(lambda m: (m.group(1) + "[credential masked]") if m.group(1) else "[credential masked]", value)
+    parts = []
+    start = depth = 0
+    for tag in PRIVATE.finditer(value):
+        if depth == 0:
+            parts.extend((value[start:tag.start()], "[private content removed]"))
+        depth = max(0, depth - 1) if tag[1] else depth + 1
+        start = tag.end()
+    if not depth:
+        parts.append(value[start:])
+    return SECRET.sub("[credential masked]", "".join(parts))
 
 
 def _now_us() -> int:
@@ -39,7 +53,11 @@ def _record(namespace: str, source: str, text: str, family: str, *, logical: str
 
 def import_jsonl(binary: str, db: pathlib.Path, trust: pathlib.Path, records: Iterable[dict]) -> dict:
     payload = "".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
-    return json.loads(require_success(run_shilu(binary, db, trust, ["--allow", "file,clip,obsidian,session,decisions", "import", "--jsonl", "-"], input_text=payload)))
+    namespaces = "file,clip,obsidian,session,decisions,chatgpt,claude,inbox"
+    with writer_lock(db):
+        result = run_shilu(binary, db, trust, ["--allow", namespaces, "import", "--jsonl", "-"],
+                           input_text=payload)
+        return json.loads(require_success(result))
 
 
 def _session_text(row: object) -> str:
@@ -56,18 +74,28 @@ def _session_text(row: object) -> str:
     return json.dumps(row, ensure_ascii=False, sort_keys=True)
 
 
+def _finish(binary, db, trust, records, skipped):
+    result = import_jsonl(binary, db, trust, records) if records else {"inserted": 0, "records": 0}
+    counts = {}
+    for row in skipped:
+        counts[row["reason"]] = counts.get(row["reason"], 0) + 1
+    return dict(result, skipped=skipped, skipped_counts=counts, status="partial" if skipped else "complete")
+
+
 def import_sessions(binary: str, db: pathlib.Path, trust: pathlib.Path, paths: Iterable[pathlib.Path], *, actor: str = "local-session") -> dict:
-    records = []
+    records, skipped = [], []
     for path in paths:
         for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
+                skipped.append(dict(path=str(path),line=line_no,reason="invalid_json"))
                 continue
             text = clean_text(_session_text(row))
             if not text.strip():
+                skipped.append(dict(path=str(path),line=line_no,reason="empty_text"))
                 continue
             occurred = row.get("timestamp") if isinstance(row, dict) else None
             if isinstance(occurred, str):
@@ -76,7 +104,7 @@ def import_sessions(binary: str, db: pathlib.Path, trust: pathlib.Path, paths: I
                 except ValueError:
                     occurred = None
             records.append(_record("session", f"{path}:{line_no}", text, "append_container", occurred_from=occurred, actor=actor))
-    return import_jsonl(binary, db, trust, records) if records else {"inserted": 0, "records": 0}
+    return _finish(binary, db, trust, records, skipped)
 
 
 def _frontmatter(text: str) -> tuple[dict, str]:
@@ -98,7 +126,7 @@ def _frontmatter(text: str) -> tuple[dict, str]:
 
 
 def import_obsidian(binary: str, db: pathlib.Path, trust: pathlib.Path, vault: pathlib.Path) -> dict:
-    records = []
+    records, skipped = [], []
     for path in sorted(vault.rglob("*.md")):
         raw = path.read_text(encoding="utf-8")
         front, body = _frontmatter(raw)
@@ -111,35 +139,243 @@ def import_obsidian(binary: str, db: pathlib.Path, trust: pathlib.Path, vault: p
             else:
                 preferences.append(value)
         meta = {"tags": front.get("tags", []), "aliases": front.get("aliases", []), "date": front.get("date"), "wikilinks": links, "decisions": decisions, "preferences": preferences}
-        records.append(_record("obsidian", str(path), clean_text(body), "revision_chain", private_meta=meta, auto_parent=True))
-    return import_jsonl(binary, db, trust, records) if records else {"inserted": 0, "records": 0}
+        text = clean_text(body)
+        if not text.strip():
+            skipped.append(dict(path=str(path),line=1,reason="empty_text"))
+            continue
+        row = _record("obsidian", str(path), text, "revision_chain", private_meta=meta, auto_parent=True)
+        row["version"] = hashlib.sha256(json.dumps([text,meta],sort_keys=True,ensure_ascii=False,
+                                                    separators=(",",":")).encode()).hexdigest()
+        records.append(row)
+    return _finish(binary, db, trust, records, skipped)
 
 
 def _cells(line: str) -> list[str]:
-    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+    fields,word,code=[],[],False
+    for token in re.findall(r"\\.|\x60+|.",line.strip().removeprefix("|").removesuffix("|")):
+        if token.startswith(chr(96)):
+            code=not code
+        if token=="|" and not code:
+            fields.append("".join(word).strip())
+            word=[]
+        else:
+            word.append(token)
+    return fields+["".join(word).strip()]
 
 
 def import_decisions(binary: str, db: pathlib.Path, trust: pathlib.Path, paths: Iterable[pathlib.Path]) -> dict:
-    records = []
+    records, skipped = [], []
     for path in paths:
         lines = path.read_text(encoding="utf-8").splitlines()
+        found=False
         for index, line in enumerate(lines[:-1]):
-            if "|" not in line or not re.search(r"\|\s*-{3,}", lines[index + 1]):
+            if "|" not in line or not re.search(r"\|\s*:?-{3,}", lines[index + 1]):
                 continue
+            found=True
             headers = _cells(line)
+            if len(set(headers))!=len(headers) or not all(headers):
+                skipped.append(dict(path=str(path),line=index+1,reason="invalid_header"))
+                continue
             for row_num, row_line in enumerate(lines[index + 2:], start=index + 3):
                 if not row_line.strip() or "|" not in row_line:
                     break
+                if row_num<len(lines) and re.search(r"\|\s*:?-{3,}",lines[row_num]):
+                    break
                 cells = _cells(row_line)
                 if len(cells) != len(headers):
+                    skipped.append(dict(path=str(path),line=row_num,reason="column_count"))
                     continue
                 row = dict(zip(headers, cells))
                 if not any(row.values()):
+                    skipped.append(dict(path=str(path),line=row_num,reason="empty_row"))
                     continue
                 supersede = next((v for k, v in row.items() if "supersede" in k.lower() or "取代" in k), "")
                 append_only = next((v for k, v in row.items() if "append" in k.lower() or "追加" in k), "")
                 text = " | ".join(f"{key}: {value}" for key, value in row.items() if value)
                 meta = {"provenance": str(path), "row": row_num, "append_only": append_only, "supersedes": supersede}
                 records.append(_record("decisions", f"{path}:{row_num}", text, "revision_chain", private_meta=meta, auto_parent=True))
-            break
-    return import_jsonl(binary, db, trust, records) if records else {"inserted": 0, "records": 0}
+        if not found:
+            skipped.append(dict(path=str(path),line=1,reason="no_table"))
+    return _finish(binary, db, trust, records, skipped)
+
+
+def _string(value):
+    return value if isinstance(value, str) else ""
+
+
+def _objects(values):
+    return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
+
+
+def _micros(value):
+    try:
+        if isinstance(value, str):
+            moment = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if not moment.tzinfo:
+                moment = moment.replace(tzinfo=dt.timezone.utc)
+            value = moment.timestamp()
+        if type(value) in (float, int) and 0 <= value < 253402300800:
+            return int(value * 1_000_000)
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _text_blocks(parts, *, typed=False):
+    if not isinstance(parts, list):
+        return ""
+    texts = []
+    for part in parts:
+        if isinstance(part, dict):
+            part = part.get("text") if not typed or part.get("type") == "text" else None
+        if _string(part).strip():
+            texts.append(part)
+    return "\n".join(texts)
+
+
+def _chatgpt_turns(conv):
+    nodes = conv.get("mapping")
+    if not isinstance(nodes, dict):
+        return
+    nodes = {k: v for k, v in nodes.items() if isinstance(v, dict)}
+    current = _string(conv.get("current_node"))
+    if current not in nodes:
+        parents = {_string(n.get("parent")) for n in nodes.values()}
+
+        def rank(key):
+            msg = nodes[key].get("message")
+            ts = _micros(msg.get("create_time")) if isinstance(msg, dict) else None
+            return ts or 0, key
+
+        current = max(nodes.keys() - parents, key=rank, default="")
+    branch = {}
+    while current and current in nodes and current not in branch:
+        node = nodes[current]
+        branch[current] = node.get("message")
+        current = _string(node.get("parent"))
+    for key, msg in reversed(branch.items()):
+        if not isinstance(msg, dict) or not isinstance(msg.get("author"), dict):
+            continue
+        meta = msg.get("metadata")
+        if msg.get("hidden") or msg.get("is_visually_hidden_from_conversation") or (isinstance(meta, dict) and
+                                 (meta.get("is_visually_hidden_from_conversation") or meta.get("hidden"))):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, dict):
+            continue
+        text = _text_blocks(content.get("parts")) or _string(content.get("text"))
+        yield key, msg["author"].get("role"), text, _micros(msg.get("create_time"))
+
+
+def _claude_turns(conv):
+    rows = conv.get("chat_messages")
+    if not isinstance(rows, list):
+        return
+    turns = []
+    for i, msg in enumerate(rows):
+        if not isinstance(msg, dict):
+            continue
+        text = _string(msg.get("text"))
+        if not text.strip():
+            text = _text_blocks(msg.get("content"), typed=True)
+        key = _string(msg.get("uuid")) or str(i)
+        turns.append((key, msg.get("sender"), text, _micros(msg.get("created_at"))))
+    yield from sorted(turns, key=lambda t: t[3] if t[3] is not None else float("inf"))
+
+
+def _conversations(namespace, data):
+    gpt = namespace == "chatgpt"
+    for conv in _objects([data] if isinstance(data, dict) else data):
+        if isinstance(conv.get("conversations"), list):
+            yield from _conversations(namespace, conv["conversations"])
+            continue
+        key = (_string(conv.get("id")) or _string(conv.get("conversation_id"))) if gpt else _string(conv.get("uuid"))
+        if not key:
+            # Avoid inventing an ordinal identity that could refer to another chat on replay.
+            continue
+        cid = clean_text(key)
+        logical = f"{namespace}:{cid}"
+        title, speaker = ("title", "role") if gpt else ("name", "sender")
+        for node, role, text, stamp in (_chatgpt_turns if gpt else _claude_turns)(conv):
+            if role not in ("user" if gpt else "human", "assistant") or not text.strip():
+                continue
+            meta = {title: clean_text(_string(conv.get(title))), "conversation_id": cid, speaker: role}
+            yield _record(namespace, f"{logical}:{clean_text(node)}", clean_text(text), "append_container",
+                          logical=logical, private_meta=meta, occurred_from=stamp,
+                          actor="assistant" if role == "assistant" else "owner")
+
+
+def _memories(namespace, data, group="memory"):
+    if isinstance(data, list):
+        for entry in data:
+            yield from _memories(namespace, entry, group)
+        return
+    ident = ""
+    if isinstance(data, dict):
+        ident = _string(data.get("uuid")) or _string(data.get("id")) or _string(data.get("project_uuid"))
+        for key in ("conversations_memory", "project_memories", "memories"):
+            value = data.get(key)
+            if key == "project_memories" and isinstance(value, dict):
+                for project, memory in sorted(value.items()):
+                    yield from _memories(namespace, memory, f"project:{clean_text(project)}")
+            elif value is not None:
+                yield from _memories(namespace, value, group)
+        data = next((_string(data.get(k)) for k in ("content", "memory", "text")
+                     if _string(data.get(k)).strip()), "")
+    if not _string(data).strip():
+        return
+    text = clean_text(data)
+    key = clean_text(ident) or hashlib.sha256(text.encode()).hexdigest()
+    yield _record(namespace, f"{namespace}:{group}:{key}", text, "revision_chain",
+                  auto_parent=True, actor="owner")
+
+
+def _export_records(file, namespace):
+    data = json.loads(file.read_text(encoding="utf-8-sig"))
+    if file.name == "conversations.json":
+        parser = _conversations
+    elif file.name == "memories.json":
+        parser = _memories
+    else:
+        rows = data if isinstance(data, list) else [data]
+        conversation = any(isinstance(row, dict) and
+                           row.keys() & {"mapping", "chat_messages", "conversations"} for row in rows)
+        parser = _conversations if conversation else _memories
+    for record in parser(namespace, data):
+        json.dumps(record, ensure_ascii=False).encode("utf-8")
+        yield record
+
+
+def _export(binary, db, trust, path, namespace):
+    path = pathlib.Path(path).expanduser()
+    if path.is_symlink():
+        raise PermissionError("symlinked export")
+    records, errors = [], []
+    if path.is_dir():
+        for name in ("conversations.json", "memories.json"):
+            file = path / name
+            if file.is_symlink() or not file.is_file():
+                continue
+            try:
+                records.extend(_export_records(file, namespace))
+            except (OSError, ValueError, RecursionError):
+                errors.append(name)
+    else:
+        if not path.is_file():
+            raise ValueError("regular export file required")
+        try:
+            records.extend(_export_records(path, namespace))
+        except RecursionError as exc:
+            raise ValueError("export nesting too deep") from exc
+    result = import_jsonl(binary, db, trust, records) if records else {"inserted": 0, "records": 0}
+    if errors:
+        result["unreadable"] = errors
+    return result
+
+
+def import_chatgpt(binary, db, trust, path):
+    return _export(binary, db, trust, path, "chatgpt")
+
+
+def import_claude(binary, db, trust, path):
+    return _export(binary, db, trust, path, "claude")

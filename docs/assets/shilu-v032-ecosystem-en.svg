@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 510" width="960" height="510" role="img" aria-label="One Local Store Across Every AI Tool — Zero Heavy Infra">
+  <defs>
+    <marker id="arr-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#58a6ff"/></marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#3fb950"/></marker>
+    <marker id="arr-m" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8b949e"/></marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="959" height="509" rx="14" fill="#0d1117" stroke="#30363d"/>
+  <text x="24" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#58a6ff">SHILU v0.3.2 · ZERO-FRICTION ECOSYSTEM</text>
+  <text x="24" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="18.2" font-weight="800" fill="#e6edf3">One Local Store Across Every AI Tool — Zero Heavy Infra</text>
+  <line x1="20" y1="68" x2="940" y2="68" stroke="#30363d" stroke-width="1"/>
+
+  <text x="145" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#8b949e">1. Import in 60s · No Cold Start</text>
+  <text x="480" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#58a6ff">2. Single Local Truth · Zero Heavy Stack</text>
+  <text x="815" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#3fb950">3. Any MCP Client · Shared Memory</text>
+
+  <g transform="translate(20, 106)">
+    <rect x="0" y="0" width="250" height="68" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#e6edf3">ChatGPT / Claude Exports</text>
+    <text x="14" y="43" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">Bring years of chats local in 60 seconds</text>
+    <text x="14" y="59" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.6" fill="#58a6ff">shilu-cli import --chatgpt / --claude</text>
+
+    <rect x="0" y="80" width="250" height="68" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="104" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#e6edf3">Obsidian / Markdown / Sessions</text>
+    <text x="14" y="123" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">Import vaults, decisions &amp; filtered chats</text>
+    <text x="14" y="139" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.6" fill="#58a6ff">--obsidian · --sessions · --decisions</text>
+
+    <rect x="0" y="160" width="250" height="68" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="184" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#e6edf3">shilu drop Inbox</text>
+    <text x="14" y="203" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">Drop text, clipboard, images or files</text>
+    <text x="14" y="219" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.6" fill="#58a6ff">shilu-cli drop --clipboard / --file</text>
+
+    <rect x="0" y="240" width="250" height="68" rx="10" fill="#1c2128" stroke="#30363d" stroke-width="1.2" stroke-dasharray="5 4"/>
+    <text x="14" y="264" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.3" font-weight="700" fill="#e6edf3">Opt-in Multimodal Extension</text>
+    <text x="14" y="283" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">PDF/PPTX/tables · CPU OCR / opt-in vision</text>
+    <text x="14" y="299" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.6" fill="#8b949e">Apple Vision / RapidOCR · 110 DPI</text>
+  </g>
+
+  <path d="M 270 140 C 306 140, 306 198, 336 198" fill="none" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arr-p)"/>
+  <path d="M 270 220 C 304 220, 304 232, 336 232" fill="none" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arr-p)"/>
+  <path d="M 270 300 C 304 300, 304 266, 336 266" fill="none" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arr-p)"/>
+  <path d="M 270 380 C 308 380, 308 304, 336 304" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-m)"/>
+
+  <g transform="translate(342, 110)">
+    <rect x="0" y="0" width="276" height="296" rx="14" fill="#161b22" stroke="#58a6ff" stroke-width="2.2"/>
+    <rect x="14" y="14" width="248" height="48" rx="8" fill="#1c2128" stroke="#30363d"/>
+    <text x="138" y="35" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="16" font-weight="800" fill="#e6edf3">Shilu · v0.3.2</text>
+    <text x="138" y="52" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#58a6ff">5.9 MB Rust + SQLite · 11,260 LOC</text>
+
+    <g transform="translate(14, 76)">
+      <rect x="0" y="0" width="119" height="58" rx="8" fill="#1c2128" stroke="#30363d"/>
+      <text x="10" y="25" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="800" fill="#3fb950">0 Tokens</text>
+      <text x="10" y="45" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">Zero write-time LLM</text>
+
+      <rect x="129" y="0" width="119" height="58" rx="8" fill="#1c2128" stroke="#30363d"/>
+      <text x="139" y="25" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="800" fill="#3fb950">0 Vectors</text>
+      <text x="139" y="45" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">Pure text, zero vector DB</text>
+
+      <rect x="0" y="68" width="119" height="58" rx="8" fill="#1c2128" stroke="#30363d"/>
+      <text x="10" y="93" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="800" fill="#58a6ff">108–142 ms</text>
+      <text x="10" y="113" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">@ 1.09M live records</text>
+
+      <rect x="129" y="68" width="119" height="58" rx="8" fill="#1c2128" stroke="#30363d"/>
+      <text x="139" y="93" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="800" fill="#f85149">0 Bytes</text>
+      <text x="139" y="113" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">Key-destroyed erasure</text>
+    </g>
+
+    <rect x="14" y="220" width="248" height="62" rx="8" fill="#1c2128" stroke="#30363d"/>
+    <text x="138" y="244" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#e6edf3">Runs full speed on any 8 GB CPU laptop</text>
+    <text x="138" y="265" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.6" fill="#8b949e">4 reads: locate · resolve · collect · open (+ outline/scan)</text>
+  </g>
+
+  <path d="M 618 184 C 652 184, 652 140, 684 140" fill="none" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arr-g)"/>
+  <path d="M 618 232 C 652 232, 652 220, 684 220" fill="none" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arr-g)"/>
+  <path d="M 618 278 C 652 278, 652 300, 684 300" fill="none" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arr-g)"/>
+  <path d="M 618 330 C 652 330, 652 380, 684 380" fill="none" stroke="#58a6ff" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-p)"/>
+
+  <g transform="translate(690, 106)">
+    <rect x="0" y="0" width="250" height="68" rx="10" fill="#161b22" stroke="#3fb950" stroke-width="1.3"/>
+    <text x="14" y="23" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#e6edf3">Coding Agents</text>
+    <text x="14" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">Claude Code · Codex · Cursor</text>
+    <text x="14" y="58" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">Windsurf · OpenCode · Zed · Cline</text>
+
+    <rect x="0" y="80" width="250" height="68" rx="10" fill="#161b22" stroke="#3fb950" stroke-width="1.3"/>
+    <text x="14" y="103" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#e6edf3">Open Harnesses &amp; Clients</text>
+    <text x="14" y="123" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.4" font-weight="700" fill="#3fb950">Hermes · DeepSeek Harness · OpenClaw</text>
+    <text x="14" y="139" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">Standard stdio MCP · paste 6 lines</text>
+
+    <rect x="0" y="160" width="250" height="68" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="183" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#e6edf3">Desktop &amp; Local Models</text>
+    <text x="14" y="202" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">Cherry Studio · Claude Desktop · WorkBuddy</text>
+    <text x="14" y="218" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">Auto-detects local Ollama / LM Studio</text>
+
+    <rect x="0" y="240" width="250" height="68" rx="10" fill="#1c2128" stroke="#58a6ff" stroke-width="1.3"/>
+    <text x="14" y="263" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#58a6ff">Shilu Workbench &amp; Encrypted Sync</text>
+    <text x="14" y="282" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">Local UI (127.0.0.1:8765): search, inbox, mutes</text>
+    <text x="14" y="298" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.4" fill="#8b949e">shilu-sync: HTTPS+Ed25519 (Mac/Win/Linux)</text>
+  </g>
+
+  <g transform="translate(20, 426)">
+    <rect x="0" y="0" width="920" height="68" rx="10" fill="#2c1619" stroke="#f85149" stroke-width="1.2" stroke-dasharray="6 4"/>
+    <text x="18" y="25" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.3" font-weight="700" fill="#f85149">✕ Heavy infrastructure traditional AI memory forces on you (all eliminated by Shilu):</text>
+    <text x="18" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.8" fill="#8b949e" text-decoration="line-through">Docker stacks</text><text x="134" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.8" fill="#8b949e" text-decoration="line-through">Postgres / Neo4j</text><text x="286" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.8" fill="#8b949e" text-decoration="line-through">Vector DB &amp; GPU VRAM</text><text x="464" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.8" fill="#8b949e" text-decoration="line-through">88.55M ingest tokens &amp; 27h wait</text><text x="720" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.8" fill="#8b949e" text-decoration="line-through">Soft-delete revival</text>
+  </g>
+</svg>

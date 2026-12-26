@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 548" width="960" height="548" role="img" aria-label="Why Zero Vectors + Zero Summaries Beats Heavier Stacks — With Zero Backup Revival">
+  <defs>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#58a6ff"/></marker>
+    <marker id="a-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#f85149"/></marker>
+    <marker id="a-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#3fb950"/></marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="959" height="547" rx="14" fill="#0d1117" stroke="#30363d"/>
+  <text x="24" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#58a6ff">SHILU v0.3.2 · THREE STRUCTURAL GUARANTEES &amp; ABLATION PROOF</text>
+  <text x="24" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="17.4" font-weight="800" fill="#e6edf3">Why Zero Vectors + Zero Summaries Beats Heavier Stacks — With Zero Backup Revival</text>
+  <line x1="20" y1="68" x2="940" y2="68" stroke="#30363d" stroke-width="1"/>
+
+  <rect x="16" y="80" width="290" height="452" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <text x="32" y="104" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#58a6ff">PILLAR 1 · ZERO-REWRITE WRITE</text>
+  <text x="32" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="14" font-weight="800" fill="#e6edf3">Verbatim Store + State Machine</text>
+  <text x="32" y="141" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.6" fill="#8b949e">vs. others: LLM rewrites drop details</text>
+
+  <rect x="326" y="80" width="308" height="452" rx="12" fill="#161b22" stroke="#f85149" stroke-width="1.6"/>
+  <text x="342" y="104" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#f85149">PILLAR 2 · CRYPTO ERASURE</text>
+  <text x="342" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="14" font-weight="800" fill="#e6edf3">Destroy Key · 0 Revival</text>
+  <text x="342" y="141" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.6" fill="#8b949e">vs. others: app-level delete revives</text>
+
+  <rect x="654" y="80" width="290" height="452" rx="12" fill="#161b22" stroke="#3fb950" stroke-width="1.4"/>
+  <text x="670" y="104" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#3fb950">PILLAR 3 · SCALE-INVARIANT READ</text>
+  <text x="670" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="14" font-weight="800" fill="#e6edf3">ID Sieve + Raw-Page Vision</text>
+  <text x="670" y="141" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.4" fill="#d29922">Proof: ID sieve +25pp vs. text vec +4.4pp</text>
+
+  <g transform="translate(32, 158)">
+    <rect x="0" y="0" width="258" height="94" rx="10" fill="#1c2128" stroke="#58a6ff" stroke-width="1.4"/>
+    <text x="14" y="23" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#e6edf3">canonical.db (Single Truth)</text>
+    <text x="14" y="41" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#58a6ff">12 STRICT tables · zstd + AEAD</text>
+    <text x="14" y="61" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">• Byte-exact originals, zero paraphrasing</text>
+    <text x="14" y="79" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">• Unique 32B unit key per logical record</text>
+    <line x1="129" y1="94" x2="129" y2="120" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#a-blue)"/>
+
+    <rect x="0" y="124" width="258" height="104" rx="10" fill="#1c2128" stroke="#30363d"/>
+    <text x="14" y="147" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#e6edf3">Decision State Machine</text>
+    <text x="14" y="168" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" fill="#8b949e">• Brainstorming stays no_evidence</text>
+    <text x="14" y="187" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" fill="#8b949e">• Explicit ASSERT / RETIRE only</text>
+    <text x="14" y="206" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">• No summary feedback (+0.08pp noise)</text>
+
+    <rect x="0" y="248" width="258" height="110" rx="10" fill="#1c2128" stroke="#30363d"/>
+    <text x="14" y="271" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#e6edf3">Separate Trust Root (--trust)</text>
+    <text x="14" y="291" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.4" fill="#d29922">Ed25519 + RFC 9162 Merkle chain</text>
+    <text x="14" y="313" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">Detects snapshot rollback immediately.</text>
+    <text x="14" y="340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#3fb950">✓ Ingest: milliseconds · 0 LLM tokens</text>
+  </g>
+
+  <g transform="translate(342, 158)">
+    <rect x="0" y="0" width="276" height="94" rx="10" fill="#1c2128" stroke="#30363d" stroke-width="1.3"/>
+    <text x="14" y="23" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#e6edf3">memo.db (Sealed Derived Store)</text>
+    <text x="14" y="41" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.4" fill="#8b949e">5 tables · derived=true · auth=none</text>
+    <text x="14" y="61" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">• Encrypted under live witness keys</text>
+    <text x="14" y="79" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">• Zero plaintext PII across sync</text>
+
+    <rect x="0" y="108" width="276" height="68" rx="10" fill="#1c2128" stroke="#30363d" stroke-dasharray="5 3"/>
+    <text x="14" y="130" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.3" font-weight="700" fill="#e6edf3">ephemeral.db / OCR / Visual Cache</text>
+    <text x="14" y="149" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">100% disposable &amp; local-only</text>
+    <text x="14" y="165" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#8b949e">revocation_epoch + cache_fence purge</text>
+
+    <rect x="0" y="196" width="276" height="74" rx="10" fill="#2c1619" stroke="#f85149" stroke-width="2"/>
+    <text x="138" y="221" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="13.2" font-weight="800" fill="#f85149">✂ shilu forget (Key Destruction)</text>
+    <text x="138" y="240" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#e6edf3">Destroys unit key + advances epoch</text>
+    <text x="138" y="258" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#f85149">0 re-encrypt unrelated · Plan A stays dead</text>
+
+    <line x1="138" y1="196" x2="138" y2="178" stroke="#f85149" stroke-width="2" marker-end="url(#a-red)"/>
+    <line x1="138" y1="270" x2="138" y2="292" stroke="#f85149" stroke-width="2" marker-end="url(#a-red)"/>
+
+    <rect x="0" y="296" width="276" height="62" rx="10" fill="#1c2128" stroke="#3fb950" stroke-width="1.6"/>
+    <text x="14" y="317" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12" font-weight="800" fill="#3fb950">✓ Restoring old backup still yields 0 bytes</text>
+    <text x="14" y="335" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8" fill="#e6edf3">10/10 destructive probes PASS</text>
+    <text x="14" y="350" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10" fill="#8b949e">Covers locate/open/known_at/cursor/scan/outline</text>
+  </g>
+
+  <path d="M 290 205 L 340 205" fill="none" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#a-blue)"/>
+  <path d="M 290 426 C 314 426, 314 392, 340 392" fill="none" stroke="#f85149" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#a-red)"/>
+
+  <g transform="translate(670, 158)">
+    <rect x="0" y="0" width="258" height="84" rx="10" fill="#1c2128" stroke="#3fb950" stroke-width="1.5"/>
+    <text x="14" y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#e6edf3">0-LLM Rust Retrieval Kernel</text>
+    <text x="14" y="40" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8" fill="#3fb950">0.044 ms window · 108–142 ms @1.09M</text>
+    <text x="14" y="59" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">• 4 reads + read-only outline / scan</text>
+    <text x="14" y="75" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">• Snapshot-locked, zero revoked leaks</text>
+    <line x1="129" y1="84" x2="129" y2="108" stroke="#3fb950" stroke-width="1.8" marker-end="url(#a-green)"/>
+
+    <rect x="0" y="112" width="258" height="90" rx="10" fill="#1c2128" stroke="#30363d"/>
+    <text x="14" y="134" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.3" font-weight="700" fill="#e6edf3">1. Daily fast mode (default)</text>
+    <text x="14" y="153" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">• ≤16 KiB seed, at most 2 follow-ups</text>
+    <text x="14" y="170" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">• 30-min recent-turn guard + pulse</text>
+    <text x="14" y="187" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" fill="#8b949e">• Avoids confident fast-path errors</text>
+
+    <line x1="129" y1="202" x2="129" y2="224" stroke="#58a6ff" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#a-blue)"/>
+    <text x="137" y="217" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10" fill="#58a6ff">On-demand deep escalation</text>
+
+    <rect x="0" y="228" width="258" height="66" rx="10" fill="#1c2128" stroke="#58a6ff" stroke-width="1.4"/>
+    <text x="14" y="250" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#58a6ff">2. unified_read + Raw-Page Vision</text>
+    <text x="14" y="269" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.6" fill="#8b949e">≤450 KiB whole; larger uses ID-only sieve</text>
+    <text x="14" y="285" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.4" fill="#8b949e">PDF/charts: 0 write VLM, raw 110 DPI PNG</text>
+
+    <line x1="129" y1="294" x2="129" y2="314" stroke="#3fb950" stroke-width="1.8" marker-end="url(#a-green)"/>
+
+    <rect x="0" y="318" width="258" height="40" rx="8" fill="#1c2128" stroke="#3fb950" stroke-width="1.6"/>
+    <text x="129" y="342" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="800" fill="#3fb950">✓ Verbatim only (derived_bytes=0) + SHA-256</text>
+  </g>
+
+  <path d="M 618 200 L 668 200" fill="none" stroke="#3fb950" stroke-width="1.8" marker-end="url(#a-green)"/>
+</svg>

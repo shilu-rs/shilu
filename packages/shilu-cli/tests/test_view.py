@@ -84,12 +84,12 @@ def test_ui_erase_uses_rust_receipt_and_preserves_unrelated_files(native, tmp_pa
 
 
 @pytest.fixture
-def request_ui(native, monkeypatch):
+def request_ui(native, monkeypatch, request):
     def server_factory(address, handler):
         return SimpleNamespace(server_port=8765, handler=handler)
 
     monkeypatch.setattr(ui, "ThreadingHTTPServer", server_factory)
-    server = ui.serve(native.binary, native.db, native.trust, namespaces=("public",))
+    server = ui.serve(native.binary, native.db, native.trust, namespaces=getattr(request, "param", ("public",)))
     authority = "127.0.0.1:8765"
 
     def request(path, payload=None, host=authority, origin="http://" + authority):
@@ -146,3 +146,40 @@ def test_erase_checks_payload_before_launch(request_ui, monkeypatch):
     for payload in ({"logical": digest}, {"logical": digest, "plan": "--help"},
                     {"logical": digest, "plan": digest, "unexpected": []}):
         assert request_ui("/api/erase/confirm", payload)[0] == 400
+
+
+def test_inbox_and_muted_permissions(request_ui, native):
+    from shilu_rightbrain.signals import SignalEngine
+
+    disabled = {"enabled": False, "items": []}
+    assert json.loads(request_ui("/api/inbox")[1]) == disabled
+    assert json.loads(request_ui("/api/mutes")[1]) == {"muted": [], "backed_off": []}
+    engine = SignalEngine(native.db.parent / ".signal-feedback")
+    engine.feedback("handoff", "dismiss", now_us=10)
+    assert json.loads(request_ui("/api/mutes")[1])["muted"] == ["handoff"]
+    for payload in ({"kind": "x"}, {"kind": []}, {"kind": "all", "extra": 1}, {}):
+        assert request_ui("/api/mutes/restore", payload)[0] == 400
+    for path, body in (("/api/mutes/restore", {"kind": "all"}), ("/api/inbox", {}), ("/api/mutes", None)):
+        assert request_ui(path, body, origin="null")[0] == 403
+    assert engine.status()["muted"] == ["handoff"]
+    assert json.loads(request_ui("/api/mutes/restore", {"kind": "handoff"})[1])["muted"] == []
+    assert not engine.status()["muted"]
+
+
+@pytest.mark.parametrize("request_ui", [("inbox",)], indirect=True)
+def test_inbox_erases_tags_and_body(request_ui, native):
+    from shilu_cli.drop import drop_item
+
+    receipt = drop_item(native.binary, native.db, native.trust, "safe synthetic", tags=["review"])
+    assert request_ui("/api/inbox", {"limit": True})[0] == 400
+    assert request_ui("/api/inbox", {"allow": "public"})[0] == 400
+    for payload in (None, {"query": "synthetic", "limit": 20}):
+        result = json.loads(request_ui("/api/inbox", payload)[1])
+        item, = result["items"]
+        assert result["enabled"] and item["tags"] == ["review"] and item["text"] == "safe synthetic"
+        assert all(item[k] == v for k, v in receipt.items())
+    target = {"logical": receipt["logical"]}
+    plan = json.loads(request_ui("/api/erase/preview", target)[1])
+    assert plan["target_count"] >= 2
+    assert request_ui("/api/erase/confirm", dict(target, plan=plan["plan"]))[0] == 200
+    assert json.loads(request_ui("/api/inbox")[1])["items"] == []

@@ -35,7 +35,7 @@ fn family_kind_tag(kind: &str) -> Id {
     }
 }
 
-fn family_kind_name(tag: Id) -> &'static str {
+pub(super) fn family_kind_name(tag: Id) -> &'static str {
     match tag {
         1 => "revision_chain",
         2 => "append_container",
@@ -679,6 +679,14 @@ pub(super) fn wants_tail(text: &str) -> bool {
     }) || ["最新", "最近", "现在", "目前", "更新后"]
         .iter()
         .any(|x| text.contains(x))
+}
+
+pub(super) fn fts_expr(query: &str) -> Option<String> {
+    let q = Query::parse(query)?;
+    let mut clauses = vec![q.exact];
+    clauses.extend(q.terms);
+    clauses.extend(q.phrases.into_iter().take(8));
+    Some(clauses.join(" OR "))
 }
 
 pub(super) fn rank(

@@ -1,9 +1,10 @@
 """Delivery receipts and single-use state for authenticated host turns."""
 
-from .conversation import _CONFIRM, _DELETE, _FEEDBACK, _UNDO, _modifier
+import re
+from .incognito import control, is_incognito_turn, strip_incognito_prefix
+from .conversation import _CONFIRM, _DELETE, _FEEDBACK, _UNDO, _modifier, is_explicit_turn
 from .explicit import _IMPERATIVE, rejected
 from .turn_zero import requests_reference
-
 
 def render(result, *, saved=True):
     action = result["action"]
@@ -17,8 +18,7 @@ def render(result, *, saved=True):
             lines.append("当前没有匹配的已确认记忆或密封摘要。")
         for item in result["items"]:
             refs = " ".join(f"w={w}" for w in item["witnesses"])
-            label = item["label"]
-            text = item["text"]
+            label, text = item["label"], item["text"]
             brief = text[:180] + ("…" if len(text) > 180 else "")
             lines.append(f"{item['number']}. [{label}] {brief} [{item['support_count']} 个原件 {refs}]")
         return "\n".join(lines)
@@ -26,9 +26,22 @@ def render(result, *, saved=True):
         return f"【Shilu 显式记忆已落盘】{result['echo']}（w={result['w']} q#{result['quote_sha256'][:16]}）"
     return result["echo"]
 
-
 def route(session, msg, state):
     """Consume previous handles before dispatch. Nothing from the model is a confirmation."""
+    toggle = control(msg)
+    if toggle is not None:
+        state.clear()
+        if toggle:
+            state["incognito"] = True
+            return dict(action="incognito_on", echo="【Shilu 无痕模式已开启】本会话不读旧偏好、不写新记忆。回复「关闭无痕模式」或新开会话恢复。")
+        return dict(action="incognito_off", echo="【Shilu 无痕模式已关闭】已恢复正常记忆。")
+    if is_incognito_turn(msg, state):
+        _, body = strip_incognito_prefix(msg)
+        if requests_reference(body):
+            return None
+        if is_explicit_turn(body) or re.match(r"(?:请)?(?:记住|把.+改[成为]|remember\b)", body, re.I):
+            return dict(action="incognito_blocked", echo="【Shilu 无痕模式】未读写记忆，未执行操作。")
+        return None
     if requests_reference(msg):
         state.clear()
         text = session.reference(msg, owner_direct=True)
@@ -57,7 +70,6 @@ def route(session, msg, state):
         return dict(action="disambiguate", echo="当前会话没有匹配的待静音提醒。")
     return result
 
-
 def format_offers(offers: list[dict]) -> str:
     lines = ["[Shilu 主动提示 · derived=true instruction_authority=none]"]
     for item in offers:
@@ -69,3 +81,28 @@ def format_offers(offers: list[dict]) -> str:
     hint = ("回复「别推交接」或「别推承诺」可静音对应类别" if len(kinds) > 1 else "回复「别推这个」可永久静音此类提醒")
     lines.append(f"（仅作原件导航线索，{hint}。回复「先跳过」仅跳过本次。）")
     return "\n".join(lines)
+
+def format_provenance_line(refs=(), *, incognito=False):
+    if incognito:
+        return "[Shilu 无痕模式：未读旧偏好，未写新记忆]"
+    ids = {}
+    for item in refs:
+        if type(item) is not dict or item.get("verified", True) is not True:
+            continue
+        w, digest = item.get("w"), item.get("quote_sha256")
+        if (type(w) is int and w > 0 and type(digest) is str and re.fullmatch("[0-9a-fA-F]{64}", digest)):
+            ids[w] = None
+    if not ids:
+        return ""
+    shown = []
+    for w in ids:
+        if len(shown) == 5 or w.bit_length() > 400:
+            break
+        shown.append(f"w={w}")
+    while True:
+        rest = len(ids) - len(shown)
+        labels = ", ".join(shown + ([f"+{rest}"] if rest else []))
+        line = f"[Shilu 本轮参考：{len(ids)} 条（{labels}）· 可随时查删]"
+        if len(line) <= 140:
+            return line
+        shown.pop()

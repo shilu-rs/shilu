@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
-RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.3.1"
+RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.3.2"
 MIRROR = "https://mirror.invalid"
 TARGETS = [
     ("Darwin", "arm64", "aarch64-apple-darwin"),
@@ -22,12 +22,14 @@ TARGETS = [
 
 HELPERS = ("scripts/connect.py", "scripts/import_sessions.py", "scripts/litmus_benchmark.py",
            "skills/shilu-memory/SKILL.md")
+OPTIONAL_HELPERS = ("skills/shilu-setup/SKILL.md", "docs/SETUP.md")
 
 
-def check(root, system, arch, target, binary):
-    name = f"shilu-v0.3.1-{target}"
+def check(root, system, arch, target, binary, include_optional=True):
+    name = f"shilu-v0.3.2-{target}"
     exe = "shilu.exe" if "windows" in target else "shilu"
-    files = [(binary, exe), *((SCRIPTS.parent / file, file) for file in HELPERS)]
+    bundle_helpers = (*HELPERS, *OPTIONAL_HELPERS) if include_optional else HELPERS
+    files = [(binary, exe), *((SCRIPTS.parent / file, file) for file in bundle_helpers)]
     if exe.endswith(".exe"):
         archive = root / (name + ".zip")
         with zipfile.ZipFile(archive, "w") as z:
@@ -76,8 +78,11 @@ cp "${3##*/}" "$2"''',
             assert b"SHA-256 mismatch" in p.stderr, p.stderr
         assert dest.read_bytes() == binary.read_bytes()
         share = root / ".local/share/shilu"
-        for file in HELPERS:
+        for file in bundle_helpers:
             assert (share / file).read_bytes() == (SCRIPTS.parent / file).read_bytes()
+        if not include_optional:
+            for file in OPTIONAL_HELPERS:
+                assert not (share / file).exists()
         if valid:
             assert b"Add to PATH" in p.stdout and b"--host codex --init --write" in p.stdout
             assert all(host in p.stdout for host in (b"workbuddy", b"claude-code", b"cursor"))
@@ -106,5 +111,10 @@ if __name__ == "__main__":
     binary = Path(os.environ.get("CARGO_TARGET_DIR", SCRIPTS.parent / "target")) / "debug" / ("shilu.exe" if os.name == "nt" else "shilu")
     for args in TARGETS[-1:] if os.name == "nt" else TARGETS:
         with tempfile.TemporaryDirectory() as tmp:
-            check(Path(tmp).resolve(), *args, binary)
-    print("PASS installer archive layout, helpers, skill, PATH hint, init/uninstall, checksums and corrupt download rejection")
+            check(Path(tmp).resolve(), *args, binary, include_optional=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        same_root = Path(tmp).resolve()
+        target = TARGETS[-1] if os.name == "nt" else TARGETS[0]
+        check(same_root, *target, binary, include_optional=True)
+        check(same_root, *target, binary, include_optional=False)
+    print("PASS installer archive layout, helpers, optional setup docs, stale downgrade cleanup, skill, PATH hint, init/uninstall, checksums and corrupt download rejection")

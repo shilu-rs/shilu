@@ -517,12 +517,26 @@ fn packed_revision_forgetting_one_unit_preserves_the_live_neighbor() -> Result<(
     revision.units.push(second);
     s.commit_revision(&revision, hash("packed"))?;
     i.sync(&s)?;
+    let scan = json!({"order":"scan","fields":"index","valid_at":1});
+    let before = read(&s, &i, "locate", scan.clone())?;
+    assert_eq!(before["total"], 2);
+    assert_eq!(s.window(2, 3, 3)?, vec![2, 1]);
 
     let plan = s.prepare(s.logical_record(1)?)?;
     let digest = plan.plan().digest();
     s.revoke_with(plan, digest, &mut Managed::new(&mut i, None)?)?;
     i.sync(&s)?;
 
+    let after = read(&s, &i, "locate", scan)?;
+    assert_eq!(after["total"], 1);
+    assert_eq!(after["evidence"][0]["w"], 2);
+    assert_eq!(s.window(2, 3, 3)?, vec![2]);
+    assert!(
+        read(&s, &i, "open", json!({"witness":1}))?["evidence"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     let source = s.tag("source", "ok", b"packed")?;
     let db = Connection::open(i.path().join("read.db"))?;
     let (head_erased, latest_primary): (bool, Option<Id>) = db.query_row(

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import platform
-import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
+from ._local_ocr import execute, trusted, validate_image
 from .derived import cache_connection, fence_key, withdrawn
 
 
@@ -30,21 +32,22 @@ class CommandOcrBackend:
     def __init__(self, command: Sequence[str], *, timeout: float = 30.0, backend_id: str | None = None):
         if not command or any(not isinstance(part, str) or not part for part in command):
             raise ValueError("command must be a non-empty sequence of strings")
-        if timeout <= 0:
-            raise ValueError("timeout must be positive")
-        self.command = tuple(command)
-        self.timeout = float(timeout)
-        self.backend_id = backend_id or "command:" + hashlib.sha256("\0".join(self.command).encode()).hexdigest()[:16]
+        if not math.isfinite(timeout) or not 0 < timeout <= 120:
+            raise ValueError("invalid timeout")
+        # Explicit Python plugins use this interpreter, never PATH lookup.
+        exe, self._pin = trusted(sys.executable if command[0]=="python" else command[0])
+        self.command=(str(exe), *command[1:])
+        self.timeout=float(timeout)
+        self.backend_id=backend_id or "command:"+hashlib.sha256("\0".join(self.command).encode()).hexdigest()[:16]
 
     def extract_text(self, image_bytes: bytes, *, mime_type: str = "", content_sha256: str = "") -> str:
-        try:
-            result = subprocess.run(self.command, input=image_bytes, capture_output=True, timeout=self.timeout, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise TimeoutError(f"OCR command exceeded {self.timeout:g}s") from exc
-        if result.returncode != 0:
-            detail = result.stderr.decode("utf-8", "replace").strip()
-            raise RuntimeError(f"OCR command failed with exit code {result.returncode}: {detail}")
-        return result.stdout.decode("utf-8", "replace")
+        if trusted(self.command[0])[1] != self._pin:
+            raise RuntimeError("changed OCR executable")
+        if len(image_bytes)>32<<20:
+            raise ValueError("OCR input size")
+        if mime_type or self.backend_id.startswith("tesseract:") or image_bytes.startswith((b"\x89PNG",b"\xff\xd8")):
+            validate_image(image_bytes)
+        return execute(self.command,image_bytes,self.timeout)
 
 
 class AppleVisionOcrBackend:

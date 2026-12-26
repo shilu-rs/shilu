@@ -200,7 +200,7 @@ def _capture_row(w, text, *, kind=1, capture="10:2", revision=7, source="s" * 64
     raw = text.encode()
     digest = sha256(raw).hexdigest()
     row = dict(
-        w=w, kind=kind, derived=derived, source=source, revision=revision, namespace="work",
+        w=w, kind=kind, derived=derived, instruction_authority="none", source=source, revision=revision, namespace="work",
         domain_id=None, offset=0, length=len(raw), total_bytes=len(raw),
         quote_sha256=digest, range_sha256=digest, text=text,
     )

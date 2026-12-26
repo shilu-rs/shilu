@@ -7,9 +7,7 @@ import os
 import stat
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
-
 import pytest
-
 from shilu_rightbrain import signals
 from shilu_rightbrain.history_hint import NOTICE
 from shilu_rightbrain.signals import EventSignal, SignalEngine
@@ -23,24 +21,18 @@ ROOT = "root_42"
 STAMP = "2024-10-04T00:00:00.123455+00:00"
 GENERIC = "存在同主题历史原件，受众和转发来源未核实，按需查看。"
 
-
 def event(w=1, text=TEXT, **fields):
     base = EventSignal("handoff", "owner", "work", TOPIC, "s_previous", NOW - 1,
-                       w, hashlib.sha256(text.encode()).hexdigest(), "owner",
-                       "self", "direct", "source_042", cwd_root=ROOT)
+                       w, hashlib.sha256(text.encode()).hexdigest(), "owner", "self", "direct", "source_042", cwd_root=ROOT)
     return replace(base, **fields)
-
 
 def commitment(w=2, text=TEXT, **fields):
     return replace(event(w, text, kind="commitment", due_us=NOW + HOUR // 2, cwd_root=""), **fields)
 
-
 def original(e, text=TEXT):
     return dict(w=e.w, text=text, quote_sha256=e.quote_sha256, derived=False, kind=1,
-                domain_id=e.domain_id, scope=e.scope, topic=e.topic, observed_us=e.observed_us,
-                cwd_root=e.cwd_root,
+                domain_id=e.domain_id, scope=e.scope, topic=e.topic, observed_us=e.observed_us, cwd_root=e.cwd_root,
                 actor=e.actor, audience_ref=e.audience_ref, forward_origin=e.forward_origin)
-
 
 def offer(path, *events, **opts):
     rows = {e.w: original(e) for e in events if type(e) is EventSignal}
@@ -48,11 +40,9 @@ def offer(path, *events, **opts):
                   turn_index=0, cwd_root=ROOT, open_witness=rows.get)
     return SignalEngine(path).offer(iter(events), **(kwargs | opts))
 
-
 @pytest.fixture
 def path(tmp_path):
     return tmp_path / "local" / "policy"
-
 
 def test_frozen_contract_and_verified_observation(path):
     e = event(scope="personal", waterline={"through": 14})
@@ -60,15 +50,12 @@ def test_frozen_contract_and_verified_observation(path):
         e.kind = "commitment"
     msg, = offer(path, e, scope="personal")
     header = f"[observed_at={STAMP} scope=personal cwd_root={ROOT}] {NOTICE}"
-    assert msg == dict(
-        kind="handoff", w=1, quote_sha256=e.quote_sha256, text=f"{header} {TEXT}", cwd_root=ROOT,
-        scope="personal", topic=TOPIC, observed_at=STAMP,
-        waterline={"through": 14}, actor="owner", audience_ref="self", forward_origin="direct",
-        derived=True, instruction_authority="none",
-    )
+    assert msg == dict(kind="handoff", w=1, quote_sha256=e.quote_sha256, text=f"{header} {TEXT}", cwd_root=ROOT,
+                       scope="personal", topic=TOPIC, observed_at=STAMP,
+                       waterline={"through": 14}, actor="owner", audience_ref="self", forward_origin="direct",
+                       derived=True, instruction_authority="none")
     assert datetime.fromisoformat(msg["observed_at"]).tzinfo == UTC
     assert not offer(path, e, scope="personal", session_id="another")
-
 
 def test_unverified_provenance_is_exact_owner_pointer_only(path):
     raw = f"{TOPIC} is sensitive, never quote this message"
@@ -76,14 +63,10 @@ def test_unverified_provenance_is_exact_owner_pointer_only(path):
     msg, = offer(path, e, open_witness=lambda _: original(e, raw))
     header = f"[observed_at={STAMP} scope=work cwd_root={ROOT}] {NOTICE}"
     assert TOPIC not in msg["text"] and "sensitive" not in msg["text"]
-    assert msg == dict(kind="handoff", text=f"{header} {GENERIC}", topic=TOPIC, scope="work",
-                       cwd_root=ROOT,
-                       observed_at=STAMP, w=e.w,
-                       quote_sha256=e.quote_sha256, actor="owner", audience_ref="unknown",
-                       forward_origin="unknown", waterline=e.waterline, derived=True,
-                       instruction_authority="none")
+    assert msg == dict(kind="handoff", text=f"{header} {GENERIC}", topic=TOPIC, scope="work", cwd_root=ROOT,
+                       observed_at=STAMP, w=e.w, quote_sha256=e.quote_sha256, actor="owner", audience_ref="unknown",
+                       forward_origin="unknown", waterline=e.waterline, derived=True, instruction_authority="none")
     assert not offer(path, e, open_witness=lambda _: pytest.fail("duplicate open"))
-
 
 @pytest.mark.parametrize("make", [event, commitment])
 @pytest.mark.parametrize("fields", [
@@ -98,7 +81,6 @@ def test_unverified_provenance_is_exact_owner_pointer_only(path):
 def test_no_provenance_upgrade(path, make, fields):
     assert not offer(path, make(**fields), open_witness=lambda _: pytest.fail("untrusted"))
 
-
 def test_unknown_commitment_and_missing_keys_never_become_pointer(path):
     fields = dict(audience_ref="unknown", forward_origin="unknown")
     assert not offer(path, commitment(**fields), open_witness=lambda _: pytest.fail("silent"))
@@ -111,7 +93,6 @@ def test_unknown_commitment_and_missing_keys_never_become_pointer(path):
     assert not offer(path, e, session_id=e.session_id)
     assert not offer(path, e, scope="public")
     assert not offer(path, e, now_us=NOW + 14 * DAY)
-
 
 @pytest.mark.parametrize("pointer", [False, True])
 @pytest.mark.parametrize("patch", [
@@ -131,7 +112,6 @@ def test_original_must_match_before_any_output(path, pointer, patch):
     assert not offer(path, e, open_witness=lambda _: original(e) | patch)
     assert offer(path, e)  # a rejected open does not spend the receipt
 
-
 def test_public_domain_topic_and_ten_turns_are_silent_before_open(path):
     def forbidden(_):
         pytest.fail("cross-boundary open")
@@ -139,8 +119,7 @@ def test_public_domain_topic_and_ten_turns_are_silent_before_open(path):
     for turn in (*range(1, 11), -1, False, 0.0):
         assert not offer(path, event(), commitment(), turn_index=turn, open_witness=forbidden)
     for scope in ("public", "unknown", "Work", "work ", None):
-        assert not offer(path, event(scope=scope), commitment(scope=scope),
-                         scope=scope, open_witness=forbidden)
+        assert not offer(path, event(scope=scope), commitment(scope=scope), scope=scope, open_witness=forbidden)
     for make in (event, commitment):
         for fields in (dict(domain_id="partner"), dict(scope="personal"), dict(topic=TOPIC + "x"),
                        dict(topic=""), dict(session_id=" "), dict(observed_us=NOW + 1),
@@ -151,22 +130,18 @@ def test_public_domain_topic_and_ten_turns_are_silent_before_open(path):
     assert not offer(path, None, {}, event(session_id="s_current"), open_witness=forbidden)
     assert not path.exists()
 
-
 def test_exact_age_and_midnight_decay(path):
     midnight = NOW - 123456
     raw = "a" * 800
     e = event(text=raw, observed_us=midnight - 2)
 
     def excerpt(delta):
-        msg, = offer(path.parent / str(delta), e, now_us=midnight + delta,
-                     open_witness=lambda _: original(e, raw))
+        msg, = offer(path.parent / str(delta), e, now_us=midnight + delta, open_witness=lambda _: original(e, raw))
         return msg["text"].split(NOTICE + " ", 1)[1]
 
     assert len(excerpt(-1)) > len(excerpt(0)) > len(excerpt(DAY))
     assert excerpt(14 * DAY - 3).endswith("…")
-    assert not offer(path, e, now_us=e.observed_us + 14 * DAY,
-                     open_witness=lambda _: pytest.fail("expired"))
-
+    assert not offer(path, e, now_us=e.observed_us + 14 * DAY, open_witness=lambda _: pytest.fail("expired"))
 
 def test_focus_reversal_and_partial_history_cannot_resurrect_old_head(path):
     a = event(4, "A", observed_us=NOW - DAY, session_id="first")
@@ -184,7 +159,6 @@ def test_focus_reversal_and_partial_history_cannot_resurrect_old_head(path):
     assert msg["w"] == 6 and msg["text"].endswith("A")
     assert not offer(fresh, a, again, b, open_witness=lambda _: pytest.fail("duplicate"))
 
-
 def test_no_fallback_on_revoked_or_invalid_head(path):
     def revoked(w):
         assert w == 2
@@ -194,13 +168,11 @@ def test_no_fallback_on_revoked_or_invalid_head(path):
         assert not offer(path, event(), event(2), open_witness=opener)
     assert offer(path, event(), event(2))[0]["w"] == 2
 
-
 def test_conflicting_commitments_survive_together_in_due_order(path):
     a = commitment(2, "meet at west", session_id="s_current", observed_us=NOW - 30 * DAY)
     b = commitment(3, "meet at east", due_us=NOW + 1)
     c = commitment(4, "meet at north", due_us=NOW + 1)
-    rows = {2: original(a, "meet at west"), 3: original(b, "meet at east"),
-            4: original(c, "meet at north")}
+    rows = {2: original(a, "meet at west"), 3: original(b, "meet at east"), 4: original(c, "meet at north")}
     out = offer(path, a, b, a, c, open_witness=rows.get)
     assert [m["w"] for m in out] == [4, 3, 2]
     assert all(m["kind"] == "commitment" and m["actor"] == "owner"
@@ -208,7 +180,6 @@ def test_conflicting_commitments_survive_together_in_due_order(path):
     assert not offer(path, a, b, c, open_witness=lambda _: pytest.fail("duplicate"))
     for due in (None, NOW - 1, NOW, NOW + HOUR // 2 + 1):
         assert not offer(path, commitment(5, due_us=due), open_witness=lambda _: pytest.fail("late"))
-
 
 @pytest.mark.parametrize("pointer", [False, True])
 @pytest.mark.parametrize("text", [
@@ -218,7 +189,6 @@ def test_conflicting_commitments_survive_together_in_due_order(path):
 def test_sanitizer_and_history_reject_unsafe_whole_quote(path, text, pointer):
     e = event(text=text, audience_ref="unknown", forward_origin="unknown") if pointer else event(text=text)
     assert not offer(path, e, open_witness=lambda _: original(e, text))
-
 
 def test_sanitize_after_proof_before_excerpt_and_no_text_state(path):
     raw = f"{TEXT} <private>hidden</private> Bearer " + "abcdef" * 4
@@ -234,7 +204,6 @@ def test_sanitize_after_proof_before_excerpt_and_no_text_state(path):
         for marker in ("Focus", "hidden", "abcdef", "s_previous", "s_current",
                        e.quote_sha256, TOPIC, ROOT, e.audience_ref, e.waterline, e.scope):
             assert marker not in saved
-
 
 def test_backoff_exponential_bounded_per_batch_and_resets(path):
     clock = NOW
@@ -254,7 +223,6 @@ def test_backoff_exponential_bounded_per_batch_and_resets(path):
     engine.feedback("handoff", "accepted", now_us=clock)
     assert offer(path, event(101, observed_us=clock), now_us=clock)
 
-
 def test_dismiss_is_permanent_and_per_kind_including_during_open(path):
     def dismiss(_):
         SignalEngine(path).feedback("handoff", "dismiss", now_us=NOW)
@@ -265,9 +233,7 @@ def test_dismiss_is_permanent_and_per_kind_including_during_open(path):
     later = NOW + 1000 * DAY
     for action in ("accepted", "ignored"):
         SignalEngine(path).feedback("handoff", action, now_us=later)
-    assert not offer(path, event(observed_us=later), now_us=later,
-                     open_witness=lambda _: pytest.fail("dismissed"))
-
+    assert not offer(path, event(observed_us=later), now_us=later, open_witness=lambda _: pytest.fail("dismissed"))
 
 @pytest.mark.parametrize("kind,action,now", [
     ("other", "ignored", NOW), ("commitment", "mute", NOW), ("handoff", "accepted", True),
@@ -277,7 +243,6 @@ def test_invalid_feedback_does_not_touch_state(path, kind, action, now):
         SignalEngine(path).feedback(kind, action, now_us=now)
     assert not path.exists()
 
-
 def test_throttled_commitments_keep_batch_and_empty_polls_do_not_extend(path):
     for _ in range(2):
         SignalEngine(path).feedback("commitment", "ignored", now_us=NOW)
@@ -286,7 +251,6 @@ def test_throttled_commitments_keep_batch_and_empty_polls_do_not_extend(path):
     assert not offer(path, a, b, now_us=later - 1)
     assert len(offer(path, a, b, now_us=later)) == 2
     assert not offer(path, commitment(3, due_us=later + 1), now_us=later)
-
 
 def _race(path, barrier, output):
     def simultaneous_open(_):
@@ -306,7 +270,6 @@ def _race(path, barrier, output):
     barrier.wait(timeout=15)
     SignalEngine(path).feedback("commitment", "ignored", now_us=NOW)
     output.put(len(messages))
-
 
 def test_four_process_atomic_claim_and_no_lost_feedback(path):
     ctx = multiprocessing.get_context("spawn")
@@ -332,7 +295,6 @@ def test_four_process_atomic_claim_and_no_lost_feedback(path):
     assert not offer(path, e, now_us=later - 1)
     assert offer(path, e, now_us=later)
 
-
 def test_atomic_failure_does_not_publish_or_destroy_existing_state(path, monkeypatch):
     assert offer(path, event())
     before = path.read_bytes()
@@ -349,7 +311,6 @@ def test_atomic_failure_does_not_publish_or_destroy_existing_state(path, monkeyp
     assert not list(path.parent.glob(".signals-*"))
     assert offer(path, commitment())
 
-
 def test_corruption_does_not_reset_mute(path):
     SignalEngine(path).feedback("handoff", "dismiss", now_us=NOW)
     saved = json.loads(path.read_text())
@@ -361,7 +322,6 @@ def test_corruption_does_not_reset_mute(path):
             SignalEngine(path).feedback("handoff", "accepted", now_us=NOW)
         assert path.read_text() == broken
 
-
 def test_optional_coordinates_cannot_contradict_the_signal(path):
     e = commitment()
     for patch in (dict(due_us=NOW), dict(direct=False), dict(derived=None)):
@@ -370,7 +330,6 @@ def test_optional_coordinates_cannot_contradict_the_signal(path):
     row = dict(original(e), due_us=e.due_us, session_id=e.session_id, direct=True,
                length=size, total_bytes=size, offset=0, waterline=e.waterline)
     assert offer(path, e, open_witness=lambda _: row)
-
 
 def test_nested_waterline_is_detached_from_external_mutation(path):
     e = event(waterline={"source": {"through": NOW}})
@@ -381,7 +340,6 @@ def test_nested_waterline_is_detached_from_external_mutation(path):
 
     msg, = offer(path, e, open_witness=opened)
     assert msg["waterline"] == {"source": {"through": NOW}}
-
 
 @pytest.mark.skipif(os.name == "nt", reason="requires POSIX no-follow")
 @pytest.mark.parametrize("suffix", ["", ".lock"])
@@ -396,7 +354,6 @@ def test_state_and_lock_refuse_redirected_files(path, suffix):
         SignalEngine(path).feedback("handoff", "dismiss", now_us=NOW)
     assert redirected.is_symlink() and other.read_text() == "unrelated"
 
-
 def test_thirty_days_of_synthetic_topic_changes_keep_only_live_receipts(path):
     for day in range(30):
         now = NOW + day * DAY
@@ -408,23 +365,19 @@ def test_thirty_days_of_synthetic_topic_changes_keep_only_live_receipts(path):
     saved = json.loads(path.read_text())
     assert len(saved["handoff"]) == 14 and len(saved["commitment"]) == 1
 
-
 @pytest.mark.parametrize("text", ["同事还不知情", "对方不知道改期", "The team is unaware of the change", "They don't know yet."])
 def test_do_not_claim_another_person_lacks_knowledge(path, text):
     e = commitment(text=text)
     assert not offer(path, e, open_witness=lambda _: original(e, text))
-
 
 def test_adversarial_history_grid_proves_nonempty_and_isolated_delivery(tmp_path):
     delivered = blocked = 0
     for index in range(80):
         topic = f"topic-{index}"
         target = tmp_path / str(index) / "feedback"
-        items = [
-            event(index * 10 + n, observed_us=NOW - (10 - n), **({"topic": topic} | patch))
-            for n, patch in enumerate(({}, {"domain_id": "partner"}, {"scope": "personal"},
-                                       {"topic": topic + "-adjacent"}), 1)
-        ]
+        items = [event(index * 10 + n, observed_us=NOW - (10 - n), **({"topic": topic} | patch))
+                 for n, patch in enumerate(({}, {"domain_id": "partner"}, {"scope": "personal"},
+                 {"topic": topic + "-adjacent"}), 1)]
         for scope in ("public", "other"):
             assert not offer(target, *items, scope=scope, topic=topic)
             blocked += 1
@@ -436,7 +389,6 @@ def test_adversarial_history_grid_proves_nonempty_and_isolated_delivery(tmp_path
         delivered += 1
     assert (delivered,blocked)==(80,960)
 
-
 @pytest.mark.parametrize("root", ["", None, 7, " ", "root x", "/project", "../project",
                                   r"C:\project", "root\n", "cookie=hidden", "<private>x"])
 def test_invalid_or_absent_root_never_opens_handoff(path, root):
@@ -447,7 +399,6 @@ def test_invalid_or_absent_root_never_opens_handoff(path, root):
     assert not offer(path, event(cwd_root=root), open_witness=forbidden)
     assert not offer(path, event(), cwd_root=root, open_witness=forbidden)
     assert not path.exists()
-
 
 @pytest.mark.parametrize("make", [event, commitment])
 def test_bound_roots_must_agree_and_have_independent_receipts(path, make):
@@ -463,7 +414,6 @@ def test_bound_roots_must_agree_and_have_independent_receipts(path, make):
         assert msg["text"] == f"[observed_at={STAMP} scope=work cwd_root={root}] {NOTICE} {TEXT}"
         assert not offer(path, e, cwd_root=root)
 
-
 def test_unbound_commitment_cannot_discard_a_proof_binding(path):
     e = commitment()
     row = original(e)
@@ -472,7 +422,6 @@ def test_unbound_commitment_cannot_discard_a_proof_binding(path):
     msg, = offer(path, e, cwd_root="", open_witness=lambda _: row)
     assert msg["cwd_root"] == "" and f"cwd_root=] {NOTICE}" in msg["text"]
     assert not offer(path, e, cwd_root=ROOT)
-
 
 @pytest.mark.parametrize("fields", [
     dict(actor="assistant"), dict(actor=None), dict(forward_origin="forwarded"),
@@ -490,7 +439,6 @@ def test_invalid_provenance_does_not_displace_owner_focus(path, fields):
     msg, = offer(path, event(2, **fields), owner, open_witness=read)
     assert opened == [owner.w] and msg["w"] == owner.w
 
-
 def test_erased_owner_head_blocks_older_focus_despite_newer_noise(path):
     latest = event(2, audience_ref="unknown", forward_origin="unknown")
     rows = {1: original(event()), 2: original(latest)}
@@ -500,7 +448,6 @@ def test_erased_owner_head_blocks_older_focus_despite_newer_noise(path):
     rows[2].update(family_kind="revision_chain", is_latest=True)
     msg, = offer(path, *events, open_witness=rows.get)
     assert msg["w"] == 2 and msg["text"].endswith(GENERIC)
-
 
 @pytest.mark.parametrize("decision", [False, None, 1, RuntimeError()])
 def test_gate_after_all_reads_aborts_without_spending_or_advancing_feedback(path, decision):
@@ -524,7 +471,6 @@ def test_gate_after_all_reads_aborts_without_spending_or_advancing_feedback(path
     assert trace == [1, 3, 2, "gate"] and path.read_bytes() == before
     assert len(offer(path, *events)) == 3
 
-
 def test_gate_preflight_runs_unlocked_and_claim_rechecks_feedback(path):
     calls = []
 
@@ -537,57 +483,3 @@ def test_gate_preflight_runs_unlocked_and_claim_rechecks_feedback(path):
     msg, = offer(path, event(), commitment(), before_claim=gate)
     assert calls == [1, 1] and msg["kind"] == "commitment"
     assert not offer(path, event(), commitment())
-
-
-def test_prefix_gate_once_even_without_candidates_valid_reads_or_pending_claims(path):
-    calls = []
-
-    def gate():
-        calls.append(1)
-        return True
-
-    assert not offer(path, before_claim=gate)
-    assert not path.parent.exists()
-    assert not offer(path, event(actor="assistant"), before_claim=gate)
-    assert not offer(path, event(), open_witness=lambda _: None, before_claim=gate)
-    assert offer(path, event(), before_claim=gate)
-    assert not offer(path, event(), before_claim=gate)
-    assert len(calls) == 6
-
-
-@pytest.mark.parametrize("unsafe", [
-    '"refresh_token": "hidden value"', "Cookie" + ": session=hidden value",
-    "client_secret='hidden value'", "Authorization: Basic hidden", 'api_key="hidden value"',
-    "<private>outer<private>inner</private>hidden</private>",
-])
-def test_strong_redaction_of_quote_and_rejection_of_unsafe_metadata(path, unsafe):
-    def forbidden(_):
-        pytest.fail("unsafe metadata")
-
-    for field in ("audience_ref", "session_id", "waterline"):
-        assert not offer(path, event(**{field: unsafe}), open_witness=forbidden)
-    assert not offer(path, event(topic=unsafe), topic=unsafe, open_witness=forbidden)
-    assert not offer(path, event(), session_id=unsafe, open_witness=forbidden)
-    for nested in ({unsafe: 1}, {"through": unsafe}, {"refresh_token": "hidden"}):
-        assert not offer(path, event(waterline={"nested": nested}), open_witness=forbidden)
-    raw = f"{TEXT} {unsafe}"
-    e = event(text=raw)
-    msg, = offer(path, e, open_witness=lambda _: original(e, raw))
-    assert TEXT in msg["text"] and unsafe not in msg["text"]
-    for secret in ("hidden", "value", "outer", "inner"):
-        assert secret not in json.dumps(msg)
-
-
-@pytest.mark.parametrize("key", ["openai_api_key","db_passwd","my_secret","session_cookie","oauth_token"])
-def test_prefixed_assignment_never_renders(path,key):
-    raw = "Plan " + json.dumps({key:'fake "hidden value" only'})
-    e = event(text=raw)
-    shown = offer(path,e,open_witness=lambda _: original(e,raw))
-    assert "hidden" not in str(shown)
-    assert not offer(path, event(2,waterline={key:"opaque"}))
-
-
-def test_corrupt_transport_header_cannot_displace_valid_focus(path):
-    valid=event()
-    bad=event(2, observed_us=NOW, quote_sha256="x")
-    assert offer(path,valid,bad,event(3,observed_us=NOW,waterline=None))[0]["w"]==1

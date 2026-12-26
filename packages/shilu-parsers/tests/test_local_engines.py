@@ -12,26 +12,18 @@ import sys
 import time
 import wave
 from pathlib import Path
-
 import pytest
-
 from shilu_parsers import Engines, Segment, ingest, locate
 from shilu_parsers.local_engines import CommandASR, LocalEngineError, LoopbackWeMM
 from shilu_parsers.visual_slot import VisualPageSlot
 
-MAC = pytest.mark.skipif(
-    sys.platform != "darwin", reason="requires macOS worker sandbox"
-)
+MAC = pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS worker sandbox")
 ROW = {"start_ms": 0, "end_ms": 50, "speaker": "A", "text": "你好"}
 LINE = json.dumps(ROW, ensure_ascii=False).encode()
 MIB = 1 << 20
 
-
 def worker(script, *args, timeout=5):
-    return CommandASR(
-        [sys.executable, "-I", "-B", "-S", "-c", script, *args], timeout=timeout
-    )
-
+    return CommandASR([sys.executable, "-I", "-B", "-S", "-c", script, *args], timeout=timeout)
 
 @pytest.fixture
 def source(tmp_path):
@@ -41,7 +33,6 @@ def source(tmp_path):
         wav.writeframes(b"\x01\x00" * 8000)
     with path.open("rb") as stream:
         yield stream
-
 
 @MAC
 def test_pinned_source_no_ambient_access(source, tmp_path, monkeypatch):
@@ -96,7 +87,6 @@ print(json.dumps(dict(start_ms=1, end_ms=55, speaker="B", text=digest)))
     assert source.tell() == 11 and not source.closed
     assert set(tmp_path.iterdir()) == before
 
-
 @MAC
 @pytest.mark.skipif(not shutil.which("ffprobe"), reason="local media probe unavailable")
 def test_temporal_receipt_and_out_of_range(source):
@@ -110,27 +100,16 @@ with wave.open(sys.stdin.buffer, "rb") as audio:
 """
 
     def run(delta):
-        return ingest(
-            source,
-            "audio.wav",
-            domain_id="owner",
-            engines=Engines(asr=worker(script, delta)),
-        )
+        return ingest(source, "audio.wav", domain_id="owner", engines=Engines(asr=worker(script, delta)))
 
     receipt = run("0")
     assert not receipt.native and receipt.archetype == "temporal"
     timeline, speech = receipt.derived
     assert timeline.coordinate == (0, 1000)
-    assert (speech.kind, speech.coordinate, speech.speaker, speech.text) == (
-        "asr",
-        (10, 1000),
-        "S",
-        "speech",
-    )
+    assert (speech.kind, speech.coordinate, speech.speaker, speech.text) == ("asr", (10, 1000), "S", "speech")
     assert speech.content_sha256 == receipt.anchor.sha256_or_fast_sig
     failed = run("1")
     assert failed.actionable and not failed.blocks
-
 
 @MAC
 def test_duplex_and_fragmented_utf8(tmp_path):
@@ -150,7 +129,6 @@ for byte in line:
 """
     with path.open("rb") as stream:
         assert worker(script).transcribe(stream) == (Segment(**ROW),) * 3001
-
 
 @MAC
 @pytest.mark.parametrize(
@@ -178,7 +156,6 @@ def test_invalid_transcript_is_atomic(source, raw):
     with pytest.raises(LocalEngineError, match="^asr_invalid_row$"):
         worker(script).transcribe(source)
 
-
 @MAC
 @pytest.mark.parametrize(
     ("output", "code"),
@@ -194,7 +171,6 @@ def test_output_limits(source, output, code):
     with pytest.raises(LocalEngineError, match=f"^asr_{code}$"):
         worker(script).transcribe(source)
 
-
 @MAC
 def test_nonzero_exit_discards_rows_and_redacts(source):
     script = f"""
@@ -205,7 +181,6 @@ sys.exit("private details")
 """
     with pytest.raises(LocalEngineError, match="^asr_worker_failed$"):
         worker(script).transcribe(source)
-
 
 @MAC
 @pytest.mark.parametrize("setup", ["", "sys.stdin.buffer.read(); os.close(1)"])
@@ -224,17 +199,13 @@ def test_timeout_kills_and_reaps(tmp_path, monkeypatch, setup):
     monkeypatch.setattr(subprocess, "Popen", record)
     engine = worker(f"import sys, os, time\n{setup}\ntime.sleep(20)", timeout=0.4)
     started = time.monotonic()
-    with (
-        path.open("rb") as stream,
-        pytest.raises(LocalEngineError, match="^asr_timeout$"),
-    ):
+    with (path.open("rb") as stream, pytest.raises(LocalEngineError, match="^asr_timeout$")):
         engine.transcribe(stream)
     assert time.monotonic() - started < 4
     (proc,) = processes
     assert proc.returncode and proc.stdin.closed and proc.stdout.closed
     with pytest.raises(ChildProcessError):
         os.waitpid(proc.pid, os.WNOHANG)
-
 
 def test_no_unsandboxed_fallback(source, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: None)
@@ -250,7 +221,6 @@ def test_no_unsandboxed_fallback(source, monkeypatch):
         with pytest.raises(ValueError):
             LoopbackWeMM(timeout=timeout)
 
-
 class Wire:
     """Exercise HTTPConnection framing, including Content-Length, without a network."""
 
@@ -263,12 +233,8 @@ class Wire:
     def respond(self, body, status=200, extra=b"", missing=0):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
-        self.reply = (
-            f"HTTP/1.1 {status} Answer\r\nContent-Length: {len(body) + missing}\r\n".encode()
-            + extra
-            + b"\r\n"
-            + body
-        )
+        self.reply = (f"HTTP/1.1 {status} Answer\r\nContent-Length: {len(body) + missing}\r\n".encode() + extra
+                      + b"\r\n" + body)
 
     def connect(self, address, timeout, source_address):
         self.calls.append((address, timeout, source_address))
@@ -290,14 +256,11 @@ class Wire:
 
     def request(self):
         headers, body = b"".join(self.writes).split(b"\r\n\r\n", 1)
-        assert headers.startswith(
-            b"POST /v1/embeddings HTTP/1.1\r\nHost: 127.0.0.1:19353\r\n"
-        )
+        assert headers.startswith(b"POST /v1/embeddings HTTP/1.1\r\nHost: 127.0.0.1:19353\r\n")
         assert b"Content-Type: application/json" in headers
         assert f"Content-Length: {len(body)}".encode() in headers
         assert b"Transfer-Encoding" not in headers
         return headers, json.loads(body)
-
 
 @pytest.fixture
 def wire(monkeypatch):
@@ -306,18 +269,11 @@ def wire(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setattr(socket, "create_connection", fake.connect)
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a: pytest.fail("unexpected DNS"))
-    monkeypatch.setattr(
-        socket.socket, "connect", lambda *a: pytest.fail("unexpected connection")
-    )
+    monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("unexpected connection"))
     return fake
 
-
 def payload(values):
-    return {
-        "model": "tencent/WeMM-Embedding-Omni-3B",
-        "data": [{"index": 0, "embedding": values}],
-    }
-
+    return {"model": "tencent/WeMM-Embedding-Omni-3B", "data": [{"index": 0, "embedding": values}]}
 
 def test_exact_wire_and_streamed_image(wire):
     client = LoopbackWeMM(api_key="synthetic", timeout=3)
@@ -328,26 +284,12 @@ def test_exact_wire_and_streamed_image(wire):
     assert wire.closed and max(map(len, wire.writes)) <= 65536
     headers, body = wire.request()
     assert b"Authorization: Bearer synthetic" in headers
-    assert body == {
-        "input": [
-            {
-                "type": "image_url",
-                "image_url": {
-                    "url": "data:image/png;base64," + base64.b64encode(image).decode()
-                },
-            }
-        ],
-        "model": "tencent/WeMM-Embedding-Omni-3B",
-        "dimensions": 2048,
-    }
+    assert body == {"input": [{"type": "image_url", "image_url": {
+                    "url": "data:image/png;base64," + base64.b64encode(image).decode()}}],
+                    "model": "tencent/WeMM-Embedding-Omni-3B", "dimensions": 2048}
     assert client.embed_query("图表") == embedding
-    assert wire.request()[1] == {
-        "input": ["图表"],
-        "model": "tencent/WeMM-Embedding-Omni-3B",
-        "dimensions": 2048,
-    }
+    assert wire.request()[1] == {"input": ["图表"], "model": "tencent/WeMM-Embedding-Omni-3B", "dimensions": 2048}
     assert wire.closed and wire.calls == [(("127.0.0.1", 19353), 3, None)] * 2
-
 
 def test_visual_receipt_and_slot(wire, tmp_path):
     from PIL import Image
@@ -357,9 +299,7 @@ def test_visual_receipt_and_slot(wire, tmp_path):
     client = LoopbackWeMM(dimensions=2)
     wire.respond(payload([0, 2]))
     with path.open("rb") as stream:
-        receipt = ingest(
-            stream, path.name, domain_id="owner", engines=Engines(visual=client)
-        )
+        receipt = ingest(stream, path.name, domain_id="owner", engines=Engines(visual=client))
     (block,) = receipt.derived
     assert block.vector == (0, 1) and not receipt.native
     headers, body = wire.request()
@@ -373,18 +313,10 @@ def test_visual_receipt_and_slot(wire, tmp_path):
     assert locate(receipt, query) == [(1.0, "[Page 1]")]
     assert slot.search_visual_pages(query, 1) == [("doc", 1, 1.0, "p1")]
 
-
 def test_reject_invalid_configuration_before_io(wire):
-    for origin in (
-        "https://127.0.0.1:19353",
-        "http://localhost:19353",
-        "http://127.0.0.2:19353",
-        "http://127.0.0.1:19354",
-        "http://[::1]:19353",
-        "http://2130706433:19353",
-        "http://127.0.0.1@elsewhere.invalid",
-        "http://user@127.0.0.1:19353",
-    ):
+    for origin in ("https://127.0.0.1:19353", "http://localhost:19353", "http://127.0.0.2:19353",
+                   "http://127.0.0.1:19354", "http://[::1]:19353", "http://2130706433:19353", "http://127.0.0.1@elsewhere.invalid",
+                   "http://user@127.0.0.1:19353"):
         with pytest.raises(ValueError):
             LoopbackWeMM(endpoint=origin + "/v1/embeddings")
     for suffix in ("?token=x", "#fragment", "/", "\n"):
@@ -403,14 +335,12 @@ def test_reject_invalid_configuration_before_io(wire):
         client.embed_query(" ")
     assert not wire.calls
 
-
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 401, 503])
 def test_never_redirect_or_retry(wire, status):
     wire.respond(b"private", status, b"Location: http://elsewhere.invalid/\r\n")
     with pytest.raises(LocalEngineError, match="^wemm_http_failure$"):
         LoopbackWeMM(api_key="synthetic").embed_query("secret")
     assert wire.closed and len(wire.calls) == 1
-
 
 @pytest.mark.parametrize(
     "bad",
@@ -441,7 +371,6 @@ def test_reject_bad_response(wire, bad):
         LoopbackWeMM(dimensions=2).embed_query("q")
     assert wire.closed
 
-
 def test_response_bounds_and_timeout(wire, monkeypatch):
     client = LoopbackWeMM(dimensions=2)
     wire.respond(b" " * (256 * 1024 + 1))
@@ -458,7 +387,6 @@ def test_response_bounds_and_timeout(wire, monkeypatch):
     with pytest.raises(LocalEngineError, match="^wemm_timeout$"):
         client.embed_query("q")
     assert wire.closed
-
 
 @MAC
 def test_peak_rss_and_exact_byte_count(tmp_path):
@@ -504,15 +432,23 @@ assert LoopbackWeMM(dimensions=1).embed(b'x' * (24 << 20)) == (1.0,)
 assert (32 << 20) < sink.sent < (32 << 20) + 1024
 print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
 """
-    peak = int(
-        subprocess.check_output(
-            [sys.executable, "-B", "-S", "-c", probe, str(path), counter],
-            env={
-                "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
-                "PATH": os.defpath,
-            },
-            timeout=30,
-        )
-    )
+    peak = int(subprocess.check_output([sys.executable, "-B", "-S", "-c", probe, str(path), counter], env={
+               "PYTHONPATH": str(Path(__file__).parents[1] / "src"), "PATH": os.defpath}, timeout=30))
     print(f"ASR + WeMM peak RSS {peak / MIB:.2f} MiB")
     assert peak <= 64 * MIB
+
+
+def test_ocr_fallback_success_clears_failure_reason():
+    from shilu_parsers._local_ocr import LocalPages
+
+    class Broken:
+        def extract_text(self, data):
+            raise RuntimeError("unavailable")
+
+    class Local:
+        def extract_text(self, data):
+            return "readable"
+
+    pages = LocalPages([Broken(), Local()])
+    assert pages.extract_text(b"page") == "readable"
+    assert pages.backend_id == "Local" and pages.reason is None

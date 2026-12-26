@@ -1,16 +1,13 @@
 """Bounded navigation over scoped, authenticated historical cards."""
 
-import json
 import re
-
 from ._query_session import EvidenceChanged
 from .privacy import sanitize_evidence as sanitize_capture_text
 from .history_hint import navigation_only
-from .memo import _unique_object
+from ._validation import decode_unique
 
 _BULLET = re.compile(r"(- \[\d{4}-\d\d-\d\d\] )(.+)( \(w=(\d+)\))")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z])|(?<=[。！？])")
-
 
 def display_summary(card):
     """Render intact statements only. The sealed text still guides proof selection."""
@@ -19,15 +16,12 @@ def display_summary(card):
         return text
     kept = []
     for line in text.splitlines():
-        match = _BULLET.fullmatch(line)
-        if not match:
+        if not (match := _BULLET.fullmatch(line)):
             return ""
         label = match[2]
         # A 120-byte cut can drop up to three bytes of a UTF-8 character.
-        if (
-            len(label.encode()) >= 117 or label.endswith(("...", "…"))
-        ) and not (label.endswith(("。", "！", "？", "!", "?"))
-                   or (label.endswith(".") and not label.endswith(".."))):
+        if (len(label.encode()) >= 117 or label.endswith(("...", "…"))) and not (label.endswith(("。", "！", "？", "!", "?"))
+                or (label.endswith(".") and not label.endswith(".."))):
             ends = [m.start() for m in _SENTENCE.finditer(label)]
             if not ends:
                 continue
@@ -35,14 +29,12 @@ def display_summary(card):
         kept.append(match[1] + label + match[3])
     return "\n".join(kept)
 
-
 def _decode(item, window, granularity):
     """Accept legacy text and structured summaries, never a partial JSON fallback."""
-    text = item["text"].strip()
-    body = {}
+    text, body = item["text"].strip(), {}
     if text.startswith(("{", "[")):
         try:
-            body = json.loads(text, object_pairs_hook=_unique_object)
+            body = decode_unique(text)
         except (ValueError, RecursionError):
             return
         if not isinstance(body, dict) or not isinstance(body.get("summary"), str):
@@ -67,8 +59,7 @@ def _decode(item, window, granularity):
     first = body.get("occurred_from")
     last = body.get("occurred_to", first)
     if (first is not None or last is not None) and not (
-        type(first) is type(last) is int and 0 < first <= last < 253402300800000000
-    ):
+        type(first) is type(last) is int and 0 < first <= last < 253402300800000000):
         return
     if window and (first is None or first < window["from_us"] or last >= window["until_us"]):
         return
@@ -85,8 +76,7 @@ def _decode(item, window, granularity):
                 return
         elif {str(e.get("w")): e.get("quote_sha256") for e in values if isinstance(e, dict)} != proof:
             return
-    # The deterministic writer may hit its byte cap mid-bullet. Only complete
-    # lines with a sealed attribution can be shown to the reader.
+    # Only complete bullets with sealed attribution survive a writer byte cap.
     if body.get("provider") == "deterministic" or text.startswith("- ["):
         for line in text.splitlines():
             match = _BULLET.fullmatch(line)
@@ -94,17 +84,14 @@ def _decode(item, window, granularity):
                 return
     return dict(item, text=text, occurred_from=first)
 
-
 def ordered_cards(items, window, *, granularity=None):
     """Prefer rollups. A bounded calendar request needs a fully contained episode."""
     episodes, others = [], []
     for item in items:
-        if (item.get("derived") is not True or item.get("instruction_authority") != "none"):
-            raise EvidenceChanged("invalid authority")
+        EvidenceChanged.when((item.get("derived") is not True or item.get("instruction_authority") != "none"), "invalid authority")
         if item["result_kind"] == "navigation":
             continue
-        card = _decode(item, window, granularity)
-        if card:
+        if (card := _decode(item, window, granularity)):
             (episodes if card["result_kind"] == "episode_rollup" else others).append(card)
     episodes.sort(key=lambda c: (c["occurred_from"] is None, c["occurred_from"] or 0, c["memo_id"]))
     return episodes + others

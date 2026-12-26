@@ -1,27 +1,24 @@
 """Explicit user turns, a session-local numbered view, and compare-before-erase."""
 
 from __future__ import annotations
-
 import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass
 from time import time_ns
-
 from .privacy import sanitize_evidence as sanitize_capture_text
 from .explicit import _IMPERATIVE, _UNDO, PROJECT, _Head, _safe, rejected
 from .signals import live_original
+from .incognito import control, strip_incognito_prefix
 from .turn_zero import requests_reference
+from ._validation import invalid_if
 
 _DELETE = re.compile(
-    r"^(?:请|帮我)?(?:删掉|删除|忘掉|忘记)\s*第\s*([1-9][0-9]?|[一二三四五六七八九十]|十[一二三四五六七八九]|二十)\s*条(?:\s+w=([1-9]\d{0,18}))?[。！!]?$"
-)
+    r"^(?:请|帮我)?(?:删掉|删除|忘掉|忘记)\s*第\s*([1-9][0-9]?|[一二三四五六七八九十]|十[一二三四五六七八九]|二十)\s*条(?:\s+w=([1-9]\d{0,18}))?[。！!]?$")
 _SHOW = re.compile(
-    r"^(?:请|帮我)?(?:看看|查看|列出|查查)?(?:你)?(?:记了|记得|记住了|记住的|记下了)?关于\s*(.{1,128}?)(?:的什么|的哪些内容|的记忆|的笔记|有哪些记忆|你记得什么)[?？。]?$"
-)
+    r"^(?:请|帮我)?(?:看看|查看|列出|查查)?(?:你)?(?:记了|记得|记住了|记住的|记下了)?关于\s*(.{1,128}?)(?:的什么|的哪些内容|的记忆|的笔记|有哪些记忆|你记得什么)[?？。]?$")
 _PREFS = re.compile(r"^(?:看看|查看|列出)?我(?:最近)?(?:有哪些|有什么|的)(?:长期)?偏好[?？。]?$")
 _RECENT = re.compile(r"^(?:查看记忆|(?:看看|查看|列出)?[你我]?(?:最近)?(?:记住了什么|记了什么|记忆列表|我的记忆))[?？。]?$")
-
 
 @dataclass(frozen=True, slots=True)
 class Selection:
@@ -33,18 +30,13 @@ class Selection:
     key: str = ""
     action: int = 0
 
-
 def _digest(item):
     return hashlib.sha256(json.dumps(item, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-
 _CONFIRM = re.compile(r"确认(?:删除|擦除|删掉)(?:\s+([0-9a-f]{8,64}))?[。.!！]?")
 _TARGET = r"(?:刚才(?:那条|那个)(?:记忆)?|[这那]条记忆|第\s*([1-9][0-9]?)\s*条(?:记忆)?)"
-_EDIT = re.compile(
-    rf"(?:把)?{_TARGET}(?:改为|改成|更正为)\s*(.+)"
-    rf"|更正{_TARGET}(?:为|成)\s*(.+)"
-    r"|(?:把|更正)记忆(?:里的|中的)?(.{1,200}?)(?:改成|改为|更正为|为)(.+)"
-)
+_EDIT = re.compile(rf"(?:把)?{_TARGET}(?:改为|改成|更正为)\s*(.+)" rf"|更正{_TARGET}(?:为|成)\s*(.+)"
+                   r"|(?:把|更正)记忆(?:里的|中的)?(.{1,200}?)(?:改成|改为|更正为|为)(.+)")
 _AMBIGUOUS = re.compile(r"(?:删除|删掉|忘掉|忘记|撤回|撤销|改一下|修改)(?:刚才)?(?:那条|那个|这条)[。！!]?")
 _MOD = re.compile(r"^(仅限本项目|只在本项目生效|本轮例外|仅限本轮)[，,：: ]*|[，,；; ]*(仅限本项目|只在本项目生效|本轮例外|仅限本轮)[。！!]?$")
 _SKIP = {"这次先跳过", "先跳过", "下次再说", "skip once"}
@@ -54,22 +46,19 @@ _STATUS = {"查看静音", "静音列表"}
 _FEEDBACK = _SKIP | _MUTE.keys() | _RESTORE.keys() | _STATUS | {"别推这个", "闭嘴", "dismiss"}
 _ASK = "【Shilu 请确认】请先查看记忆列表，再指定第几条和操作。"
 
-
 def _modifier(msg):
     match = _MOD.search(msg)
     return (_MOD.sub("", msg, count=1).strip(), match[1] or match[2]) if match else (msg, "")
-
 
 def is_explicit_turn(query):
     if not isinstance(query, str):
         return False
     msg = query.strip()
     body, mod = _modifier(msg)
-    return (msg.casefold() in _FEEDBACK or requests_reference(msg)
+    return (control(msg) is not None or strip_incognito_prefix(msg)[0]
+            or msg.casefold() in _FEEDBACK or requests_reference(msg)
             or any(p.fullmatch(msg) for p in (_CONFIRM, _SHOW, _PREFS, _RECENT, _DELETE, _AMBIGUOUS, _UNDO))
-            or bool(_IMPERATIVE.fullmatch(body) or _EDIT.fullmatch(body))
-            or (mod in ("本轮例外", "仅限本轮") and bool(body)))
-
+            or bool(_IMPERATIVE.fullmatch(body) or _EDIT.fullmatch(body)) or (mod in ("本轮例外", "仅限本轮") and bool(body)))
 
 def feedback(engine, msg, offered, *, kind=None, now_us=None):
     now = time_ns() // 1000 if now_us is None else now_us
@@ -93,14 +82,10 @@ def feedback(engine, msg, offered, *, kind=None, now_us=None):
     engine.feedback(selected, "dismiss", now_us=now)
     return dict(action="dismiss", kind=selected, echo=f"已永久静音该类提醒（{selected}）。")
 
-
 def _position(raw):
     if raw.isdecimal():
         return int(raw)
-    if raw == "二十":
-        return 20
-    return (11 if len(raw) == 2 else 1) + "一二三四五六七八九十".index(raw[-1])
-
+    return 20 if raw == "二十" else (11 if len(raw) == 2 else 1) + "一二三四五六七八九十".index(raw[-1])
 
 def summary_text(item):
     value = item["text"].strip()
@@ -111,13 +96,11 @@ def summary_text(item):
             return ""
     return " ".join(sanitize_capture_text(value).split()) if isinstance(value, str) else ""
 
-
 class MemoryConversation:
     """One authenticated session. Persist only opaque one-turn coordinates."""
 
     def __init__(self, client, host, *, session_id, writer, guard, logical, explicit=None, keys=None, state=None):
-        if not session_id or not session_id.strip():
-            raise ValueError("missing session")
+        invalid_if(not session_id or not session_id.strip(), "missing session")
         self.client, self.host, self.session_id = client, host, session_id
         self.explicit, self.keys = explicit, keys
         self.writer, self.guard, self.logical = writer, guard, logical
@@ -125,26 +108,22 @@ class MemoryConversation:
 
     def _memo_proofs(self, items, marker, active):
         # A missing proof hides its entire memo, including any other valid siblings.
-        ids = list(dict.fromkeys(e["w"] for i in items for e in i["proof"]))
-        verified = {}
+        ids, verified = list(dict.fromkeys(e["w"] for i in items for e in i["proof"])), {}
         selected = ids[:128]
         while selected:
             batch = selected[:6]
             del selected[:len(batch)]
             frame = self.host.internal("open", witnesses=batch, cursor=marker, length=8)
-            if frame["cursor"] != marker:
-                raise ValueError("stale view")
+            invalid_if(frame["cursor"] != marker, "stale view")
             hits = {h["w"]: h for h in frame["evidence"]}
-            if (len(hits) != len(frame["evidence"]) or not hits.keys() <= set(batch)
-                    or any(type(w) is not int for w in hits)):
-                raise ValueError("invalid proof coordinates")
+            invalid_if((len(hits) != len(frame["evidence"]) or not hits.keys() <= set(batch)
+                        or any(type(w) is not int for w in hits)), "invalid proof coordinates")
             if frame.get("reason") == "budget_truncated":
                 if not hits:
                     # Retry individually once. A still-truncated witness remains hidden.
                     for w in batch:
                         single = self.host.internal("open", witness=w, cursor=marker, length=8)
-                        if single["cursor"] != marker:
-                            raise ValueError("stale view")
+                        invalid_if(single["cursor"] != marker, "stale view")
                         if len(single["evidence"]) == 1:
                             hit, = single["evidence"]
                             if type(hit.get("w")) is int and hit["w"] == w:
@@ -175,16 +154,14 @@ class MemoryConversation:
                 rows.append((text, [choice]))
                 if len(rows) == 20:
                     break
-        groups = {}
-        items = self.client.view(query=query, limit=100)["items"]
+        groups, items = {}, self.client.view(query=query, limit=100)["items"]
         verified = self._memo_proofs(items, marker, active)
         for item in items:
             if any(verified.get(e["w"]) != e["quote_sha256"] for e in item["proof"]):
                 continue
             if item["result_kind"] == "navigation" or (prefs and item["result_kind"] != "preference"):
                 continue
-            text = summary_text(item)
-            if not text:
+            if not (text := summary_text(item)):
                 continue
             group = groups.setdefault(text, {})
             for entry in item["proof"]:
@@ -203,15 +180,12 @@ class MemoryConversation:
             first = choices[0]
             # Native view verifies all sealed proofs. Reopen the displayed excerpt at the pinned head.
             frame = self.host.internal("open", witness=first.witness, cursor=marker, length=160)
-            if frame["cursor"] != marker:
-                raise ValueError("stale view")
+            invalid_if(frame["cursor"] != marker, "stale view")
             if not frame["evidence"] and first.memo_id:
                 continue
             source, = frame["evidence"]
-            if (type(source["w"]) is not int or source["w"] != first.witness
-                    or source["namespace"] not in self.host.plan.namespaces
-                    or source["quote_sha256"] != first.quote_sha256):
-                raise ValueError("stale view")
+            invalid_if((type(source["w"]) is not int or source["w"] != first.witness
+                        or source["namespace"] not in self.host.plan.namespaces or source["quote_sha256"] != first.quote_sha256), "stale view")
             number = len(handles) + 1
             handles.append([asdict(c) for c in choices])
             visible.append(dict(number=number, text=text, w=first.witness,
@@ -219,25 +193,21 @@ class MemoryConversation:
                                 label="L1 原件" if first.key else "密封摘要",
                                 witnesses=[c.witness for c in choices], support_count=len(choices),
                                 derived=not first.key, instruction_authority="none"))
-        if self.host.coordinates()["prefix_root"] != marker:
-            raise ValueError("view changed before display")
+        invalid_if(self.host.coordinates()["prefix_root"] != marker, "view changed before display")
         self.state["last_view"] = handles
         return dict(items=visible, action="view")
 
     def _validate(self, chosen):
-        if self.host.coordinates()["prefix_root"] != chosen.input_root:
-            raise ValueError("canonical head changed")
+        invalid_if(self.host.coordinates()["prefix_root"] != chosen.input_root, "canonical head changed")
         if chosen.key:
             if not self.explicit:
                 raise PermissionError("missing authority")
             records = list(self.explicit.active_records([chosen.key], chosen.input_root))
-            if not records or records[0][1] != _Head(chosen.witness, chosen.quote_sha256, chosen.action):
-                raise ValueError("selection changed")
+            invalid_if(not records or records[0][1] != _Head(chosen.witness, chosen.quote_sha256, chosen.action), "selection changed")
             return records[0][2]
         item = self.client._run("memo", "unseal", "--memo-id", str(chosen.memo_id))
-        if (_digest(item) != chosen.memo_digest or
-                {"w": chosen.witness, "quote_sha256": chosen.quote_sha256} not in item["proof"]):
-            raise ValueError("selection changed")
+        invalid_if((_digest(item) != chosen.memo_digest or
+                    {"w": chosen.witness, "quote_sha256": chosen.quote_sha256} not in item["proof"]), "selection changed")
         return summary_text(item)
 
     def _plan(self, chosen, expected=None):
@@ -255,13 +225,11 @@ class MemoryConversation:
             selector = self.logical(host, chosen, row["namespace"])
             preview = host.forget(selector)
             match = re.fullmatch(r"targets=([1-9]\d*) plan=([0-9a-f]{64})", preview.strip())
-            if not match or host.coordinates()["prefix_root"] != chosen.input_root:
-                raise ValueError("stale erasure plan")
+            invalid_if(not match or host.coordinates()["prefix_root"] != chosen.input_root, "stale erasure plan")
             plan = dict(logical=selector, targets=int(match[1]), plan_hash=match[2])
             if expected is None:
                 return plan
-            if any(expected[k] != v for k, v in plan.items()):
-                raise ValueError("changed erasure plan")
+            invalid_if(any(expected[k] != v for k, v in plan.items()), "changed erasure plan")
             check()
             receipt = host.forget(selector, expected=match[2])
             if not receipt.startswith(preview.strip() + "\nrevoked seq="):
@@ -275,16 +243,13 @@ class MemoryConversation:
             return dict(plan, verified=True)
 
     def _delete(self, position, choices, witness=None):
-        if not 1 <= position <= len(choices):
-            raise ValueError("refresh the numbered view")
+        invalid_if(not 1 <= position <= len(choices), "refresh the numbered view")
         group = [Selection(**c) for c in choices[position - 1]]
         if witness is not None:
             group = [c for c in group if c.witness == int(witness)]
-        if not group:
-            raise ValueError("unknown witness")
+        invalid_if(not group, "unknown witness")
         if len(group) > 1:
-            # Each native plan commits against a single root. Never chain multiple
-            # destructive commands under one confirmation.
+            # Each confirmation binds a single destructive plan to one root.
             refs = "、".join(f"w={c.witness}" for c in group)
             self.state["last_view"] = choices
             return dict(action="disambiguate", echo=f"多个原件（{refs}），请指定「删除第{position}条 w=编号」再预览。")
@@ -305,11 +270,9 @@ class MemoryConversation:
         chosen = Selection(**plan["selection"])
         self._validate(chosen)
         receipt = self._plan(chosen, plan)
-        if not receipt["verified"] or receipt["targets"] != plan["targets"]:
-            raise ValueError("unverified erase")
+        invalid_if(not receipt["verified"] or receipt["targets"] != plan["targets"], "unverified erase")
         return dict(action="forgotten", number=plan["number"], w=chosen.witness, receipt=receipt,
-                    echo=f"已硬擦除第 {plan['number']} 条对应逻辑记录及依赖，共 {receipt['targets']} 个单元，"
-                         f"plan={plan['plan_hash']}，回读已清除。")
+                    echo=f"已硬擦除第 {plan['number']} 条对应逻辑记录及依赖，共 {receipt['targets']} 个单元，" f"plan={plan['plan_hash']}，回读已清除。")
 
     def turn(self, text, *, session_id, owner_direct=False, nonce=None):
         if session_id != self.session_id or owner_direct is not True:
@@ -322,8 +285,7 @@ class MemoryConversation:
         choices = prior.get("last_view", [])
         if remove := _DELETE.fullmatch(msg):
             return self._delete(_position(remove[1]), choices, remove[2])
-        term = _SHOW.fullmatch(msg)
-        prefs = bool(_PREFS.fullmatch(msg))
+        term, prefs = _SHOW.fullmatch(msg), bool(_PREFS.fullmatch(msg))
         if term or prefs or _RECENT.fullmatch(msg):
             return self._list(term[1].strip() if term else "", prefs)
         saved = prior.get("last_remember")
@@ -334,13 +296,11 @@ class MemoryConversation:
                 chosen = Selection(None, head.w, head.digest, "", self.host.coordinates()["prefix_root"],
                                    saved["key"], head.action)
                 self._validate(chosen)
-                if self.logical(self.host, chosen, self.explicit._namespace) != saved["logical"]:
-                    raise ValueError("undo record changed")
+                invalid_if(self.logical(self.host, chosen, self.explicit._namespace) != saved["logical"], "undo record changed")
         elif self.explicit:
             self.explicit._last = None
         body, modifier = _modifier(msg)
-        edit = _EDIT.fullmatch(body)
-        remember = _IMPERATIVE.fullmatch(body)
+        edit, remember = _EDIT.fullmatch(body), _IMPERATIVE.fullmatch(body)
         quote = (edit[2] or edit[4] or edit[6]) if edit else remember[1] if remember else body
         if (edit or remember) and not modifier:
             quote, modifier = _modifier(quote.strip())

@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import subprocess
 import zipfile
 import zlib
@@ -46,6 +47,23 @@ class Engines:
     asr: LocalASR | None = None
 
     @classmethod
+    def auto_local(cls, *, plugin=None):
+        import platform
+        from ._local_ocr import LocalPages, tesseract
+
+        engines=[]
+        if platform.system()=="Darwin":
+            try:
+                engines.append(cls.apple().ocr)
+            except (ImportError,RuntimeError,OSError):
+                pass
+        if command:=tesseract():
+            engines.append(command)
+        if plugin is not None:
+            engines.append(plugin)
+        return cls(LocalPages(engines) if engines else None)
+
+    @classmethod
     def apple(cls, *, visual=None, asr=None):
         from .ocr import AppleVisionOcrBackend
 
@@ -78,14 +96,21 @@ def locate(receipt, query, *, limit=5):
 
 @contextmanager
 def pdf(stream):
-    # /dev/fd may share offsets with the original file description on
-    # macOS. Invalidate buffered read-ahead on both sides of the renderer.
+    # Always render from the pinned input, without reopening a filesystem path.
     rewind_fd(stream)
     try:
         with _open_pdf(stream) as doc:
             yield doc
     finally:
         rewind_fd(stream)
+
+
+def _descriptor_pdf(stream):
+    # Preserve constant-memory reads on POSIX. Windows and in-memory inputs
+    # never attempt a descriptor pathname.
+    if os.name != "posix" or isinstance(stream,io.BytesIO):
+        return False
+    return os.path.exists(f"/dev/fd/{stream.fileno()}")
 
 
 @contextmanager
@@ -107,8 +132,13 @@ def _open_pdf(stream):
                     b"".join(raw.strip()[:-8].split()), validate=True
                 )
             doc = pymupdf.open(stream=raw, filetype="pdf")
+        elif prefix.startswith(b"%PDF") and _descriptor_pdf(stream):
+            doc=pymupdf.open(f"/dev/fd/{stream.fileno()}",filetype="pdf")
         elif prefix.startswith(b"%PDF"):
-            doc = pymupdf.open(f"/dev/fd/{stream.fileno()}", filetype="pdf")
+            raw=stream.read(32*MIB+1)
+            if len(raw)>32*MIB:
+                raise Boundary("pdf_size_limit")
+            doc=pymupdf.open(stream=raw,filetype="pdf")
         else:
             raise Corrupt("invalid_pdf")
     except (pymupdf.FileDataError, ValueError) as exc:
@@ -213,20 +243,22 @@ def _visual_block(out, coordinate, produce):
             if engines.ocr
             else ""
         )
+        if reason:=getattr(engines.ocr,"reason",None):
+            out.issues.add(reason)
         embedding = (
             vector(engines.visual.embed(image, mime_type="image/png"))
             if engines.visual
             else ()
         )
-        out.images[key] = (text, embedding)
-    text, embedding = out.images[key]
+        out.images[key] = (text, embedding, getattr(engines.ocr,"backend_id","unknown"))
+    text, embedding, backend_id = out.images[key]
     out.add(
         "ocr" if text else "page",
         coordinate,
         text,
         derived=True,
         vector=embedding,
-        image_sha256=key,
+        image_sha256=key, backend_id=backend_id,
     )
 
 

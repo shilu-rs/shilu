@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import fcntl
-import os
-import stat
-from contextlib import contextmanager
+from time import time_ns
 import json
+import sqlite3
 import pathlib
 import re
 from collections import deque
@@ -14,49 +12,107 @@ import threading
 from subprocess import SubprocessError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .process import require_success, run_shilu
+from .inbox import inbox
+from .process import require_success, run_shilu, writer_lock
 
 HTML = """<!doctype html><meta charset=utf-8><title>Shilu Workbench</title>
 <style>
 body{font:16px system-ui;margin:3rem auto;padding:0 1rem;max-width:52rem;color:#17202a}
-input,button{padding:.5rem;font:inherit}input{width:60%}
+nav{display:flex;flex-wrap:wrap;gap:.4rem}
+input,button{padding:.5rem .75rem;font:inherit;border:1px solid #a5b5bd;border-radius:5px}
+button{background:#f6f9fa;color:#163846}button[aria-pressed=true]{background:#163846;color:white}
+input{width:60%}main{margin-top:1.5rem}button:disabled{opacity:.6}
 article{border-top:1px solid #d6dbe1;padding:1rem 0}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}summary,button{cursor:pointer}
 </style>
 <h1>Shilu Workbench</h1>
-<p>Derived memos · No instruction authority</p>
+<nav><button data-view="view">Memos</button> <button data-view="inbox">Inbox</button>
+<button data-view="mutes">Muted Reminders</button></nav>
+<p>Local evidence · No instruction authority</p>
 <form autocomplete="off">
 <input type=search aria-label="Search memos" placeholder="Search memos" spellcheck=false>
 <button>Search</button></form>
 <main aria-live="polite"></main>
 <script>
 const main = document.querySelector('main'), input = document.querySelector('input');
-let generation = 0;
+let generation = 0, view = 'view';
+const form = document.querySelector('form');
+for (const tab of document.querySelectorAll('nav button')) {
+  tab.onclick = () => {
+    view = tab.dataset.view;
+    form.hidden = view === 'mutes';
+    input.value = '';
+    input.placeholder = 'Search ' + tab.textContent;
+    input.setAttribute('aria-label',input.placeholder);
+    load();
+  };
+}
 function element(tag, text) {
   const node = document.createElement(tag);
   node.textContent = text;
   return node;
 }
+async function api(path, body) {
+  const options = body ? {method:'POST',headers:{'Content-Type':'application/json'},
+                          body:JSON.stringify(body)} : {};
+  const response = await fetch('/api/'+path, {cache:'no-store', ...options});
+  if (!response.ok) throw Error();
+  return response.json();
+}
+function action(label, work) {
+  const button = element('button',label), current = generation;
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await work(current);
+      if (current === generation) load();
+    } catch {
+      if (current === generation) main.textContent = 'Could not verify the result. Reload to check.';
+    }
+  };
+  return button;
+}
 async function load() {
   const current = ++generation;
   main.textContent = 'Loading…';
+  for (const tab of document.querySelectorAll('nav button'))
+    tab.setAttribute('aria-pressed',String(tab.dataset.view === view));
   try {
-    const response = await fetch('/api/view', {
-      method:'POST', cache:'no-store', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({query:input.value})
-    });
-    if (!response.ok) throw Error();
-    const {items} = await response.json();
+    const result = await api(view, view === 'mutes' ? null : {query:input.value});
     if (current !== generation) return;
-    main.textContent = items.length ? '' : 'No matching memos.';
-    for (const {text, ...metadata} of items) {
+    if (view === 'mutes') {
+      main.textContent = 'No muted or deferred reminders.';
+      for (const group of ['muted','backed_off']) {
+        for (const kind of result[group]) {
+          if (!main.children.length) main.replaceChildren();
+          const row = element('article',kind + (group === 'muted' ? ' · Muted ' : ' · Deferred '));
+          row.append(action('Restore', () => api('mutes/restore',{kind})));
+          main.append(row);
+        }
+      }
+      return;
+    }
+    main.textContent = result.enabled === false ? 'Inbox access is disabled.'
+                     : result.items.length ? '' : 'No matches.';
+    for (const {text, ...metadata} of result.items) {
       const article = document.createElement('article'), proof = document.createElement('details');
       proof.append(element('summary','Evidence'), element('pre', JSON.stringify(metadata,null,2)));
-      article.append(element('strong',metadata.result_kind), element('pre',text), proof);
+      article.append(element('strong',metadata.result_kind || 'w='+metadata.w), element('pre',text), proof);
+      if (view === 'inbox') {
+        const {logical,tags} = metadata;
+        for (const part of metadata.ocr?.pages || []) {
+          article.append(element('strong','Derived OCR · '+part.page+' · '+part.backend),element('pre',part.text));
+        }
+        article.append(element('p',tags.join(' · ')),action('Erase…',async token => {
+          const {plan,target_count} = await api('erase/preview',{logical});
+          if (token === generation && confirm('Permanently erase '+target_count+' target(s), including all parts?'))
+            await api('erase/confirm',{logical,plan});
+        }));
+      }
       main.append(article);
     }
   } catch {
-    if (current === generation) main.textContent = 'Memo view unavailable.';
+    if (current === generation) main.textContent = 'View unavailable.';
   }
 }
 document.querySelector('form').onsubmit = e => {e.preventDefault(); load()};
@@ -65,17 +121,42 @@ window.onpageshow = load;
 </script>"""
 
 
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
 class Workbench:
-    def __init__(self, binary: str, db: pathlib.Path, trust: pathlib.Path, namespaces: tuple[str, ...]):
+    def __init__(self, binary: str, db: pathlib.Path, trust: pathlib.Path, namespaces: tuple[str, ...], signal_state=None):
         from shilu_rightbrain.memo import MemoClient
 
         self.binary, self.db, self.trust = binary, db, trust
+        self.signal_state = pathlib.Path(signal_state).expanduser() if signal_state else db.parent / ".signal-feedback"
         self.client = MemoClient(binary, db, trust, namespaces)
         self.events: deque[dict] = deque(maxlen=200)
         self.lock = threading.Lock()
 
     def overview(self, query: str = "", limit: int = 20) -> dict:
         return self.client.view(query, limit)
+
+    def mutes(self, restore=None):
+        from shilu_rightbrain.signals import SignalEngine
+
+        if not self.signal_state.exists() and restore is None:
+            return {"muted": [], "backed_off": []}
+        engine = SignalEngine(self.signal_state)
+        if restore is not None:
+            with self._writer():
+                engine.unmute(restore, now_us=time_ns() // 1000)
+        return engine.status()
+
+    def inbox(self, query="", limit=20):
+        if "inbox" not in self.client.namespaces:
+            return dict(enabled=False, items=[])
+        with self._writer():
+            return dict(enabled=True, items=inbox(self.binary, self.db, self.trust, query, limit))
 
     def _command(self, *args: str) -> str:
         return require_success(
@@ -87,22 +168,10 @@ class Workbench:
             )
         )
 
-    @contextmanager
     def _writer(self):
         if not self.client.namespaces:
             raise PermissionError("namespace required")
-        path = self.db.parent / ".writer.lock"
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o022:
-                raise PermissionError("invalid writer lock")
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            if not os.path.samestat(info, path.lstat()):
-                raise PermissionError("writer lock replaced")
-            yield
-        finally:
-            os.close(fd)
+        return writer_lock(self.db)
 
     def erase_preview(self, logical: str) -> dict:
         with self._writer():
@@ -128,10 +197,11 @@ def serve(
     port: int = 8765,
     *,
     namespaces: tuple[str, ...] = (),
+    signal_state: pathlib.Path | None = None,
 ) -> ThreadingHTTPServer:
     if host != "127.0.0.1":
         raise ValueError("Shilu UI only accepts the loopback host")
-    workbench = Workbench(binary, db, trust, namespaces)
+    workbench = Workbench(binary, db, trust, namespaces, signal_state)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -163,10 +233,12 @@ def serve(
                 return self._send(403, "{}")
             if self.path == "/":
                 return self._send(200, HTML, "text/html; charset=utf-8")
-            if self.path in ("/api/overview", "/api/view"):
+            views = {"/api/overview": workbench.overview, "/api/view": workbench.overview,
+                     "/api/mutes": workbench.mutes, "/api/inbox": workbench.inbox}
+            if self.path in views:
                 try:
-                    return self._send(200, json.dumps(workbench.overview()))
-                except RuntimeError:
+                    return self._send(200, json.dumps(views[self.path]()))
+                except (OSError, ValueError, RuntimeError, SubprocessError, sqlite3.Error):
                     return self._send(502, '{"error":"view unavailable"}')
             if self.path == "/api/events":
                 with workbench.lock:
@@ -182,7 +254,7 @@ def serve(
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 65536:
                     raise ValueError
-                payload = json.loads(self.rfile.read(length))
+                payload = json.loads(self.rfile.read(length), object_pairs_hook=_unique)
                 if not isinstance(payload, dict):
                     raise ValueError
                 if self.path in ("/api/erase/preview", "/api/erase/confirm"):
@@ -192,10 +264,14 @@ def serve(
                         for value in payload.values()
                     ):
                         raise ValueError
-                if self.path == "/api/view":
+                if self.path == "/api/mutes/restore":
+                    if payload.keys() != {"kind"} or payload["kind"] not in ("all", "handoff", "commitment"):
+                        raise ValueError
+                    result = workbench.mutes(payload["kind"])
+                elif self.path in ("/api/view", "/api/inbox"):
                     if payload.keys() - {"query", "limit"}:
                         raise ValueError
-                    result = workbench.overview(**payload)
+                    result = (workbench.inbox if self.path == "/api/inbox" else workbench.overview)(**payload)
                 elif self.path == "/api/erase/preview":
                     result = workbench.erase_preview(str(payload["logical"]))
                 elif self.path == "/api/erase/confirm":
@@ -205,7 +281,7 @@ def serve(
                 self._send(200, json.dumps(result))
             except (ValueError, KeyError, RecursionError):
                 self._send(400, '{"error":"invalid request"}')
-            except (OSError, RuntimeError, SubprocessError):
+            except (OSError, RuntimeError, SubprocessError, sqlite3.Error):
                 self._send(502, '{"error":"command unavailable"}')
 
     server = ThreadingHTTPServer((host, port), Handler)

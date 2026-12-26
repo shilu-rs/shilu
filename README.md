@@ -1,60 +1,245 @@
-# Shilu · Local memory with verifiable sources
+<div align="center">
 
-[简体中文](README.zh-CN.md) · [CLI and MCP](docs/MCP_AND_CLI.md) · [Changelog](CHANGELOG.md) · [GNU AGPL-3.0-only](LICENSE)
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo.svg" width="60" height="60" alt="Shilu">
+  </picture>
+</p>
 
-Suppose you approved A, retired it and adopted B. After you erase B, a new session should report that the current answer is unknown. A must stay retired. Run the [ten offline checks](scripts/litmus_10q.py) to see the decision history, provenance and erasure behavior in a disposable store.
+# Shilu
 
-## Two ways to run v0.3.1
+**Stop letting LLMs rewrite your memory — let them read the originals directly.**
 
-| Edition | What runs | When to use it |
+Local AI memory in a single 5.9 MB Rust + SQLite binary: **verbatim storage, direct raw-source reading at query time (zero vector DB · zero write-time LLM tokens · cryptographic forgetting)** — **7:0** against write-time summarization and **1.7×–6.6×** faster queries.
+
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg?style=flat-square" alt="License: GNU AGPL-3.0-only"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.3.2-10b981.svg?style=flat-square" alt="Release v0.3.2"></a>
+  <img src="https://img.shields.io/badge/binary-5.9%20MB%20%C2%B7%2011%2C260%20LOC-1f2937.svg?style=flat-square" alt="5.9 MB · 11,260 LOC">
+  <img src="https://img.shields.io/badge/write%20cost-0%20LLM%20tokens-b45309.svg?style=flat-square" alt="0 Write LLM Tokens">
+  <img src="https://img.shields.io/badge/text%20vectors-0%20required-0284c7.svg?style=flat-square" alt="0 Text Vectors">
+</p>
+
+<p>
+  <strong><a href="#60-second-zero-compile-setup">60s Setup</a></strong> ·
+  <strong><a href="#auditable-benchmarks">Auditable Benchmarks</a></strong> ·
+  <strong><a href="#hardware--setup-recommendations">Hardware &amp; Config</a></strong> ·
+  <strong><a href="#why-zero-vectors-and-zero-summaries-win">How It Works</a></strong> ·
+  <strong><a href="docs/SETUP.md">Setup Guide</a></strong> ·
+  <strong><a href="README.zh-CN.md">简体中文</a></strong>
+</p>
+
+</div>
+
+<p align="center">
+  <img src="docs/assets/shilu-v032-story-en.svg" alt="Shilu v0.3.2 5-second proof: Mon approve A, Tue retire A and adopt B, Thu hard-erase B, Fri new session blocks DELETE FROM tenants and retired Plan A never resurrects" width="900" />
+</p>
+
+Most AI memory tools burn tens of millions of tokens rewriting your conversations into lossy summaries and graphs. They take hours to ingest, silently drop exact constraints, drift when plans change, and revive deleted facts from derived caches or old backups.
+
+**Shilu takes the opposite bet: store verbatim, read originals directly.** Writing uses **0 LLM calls**, keeping your conversations and files byte-for-byte in local SQLite (`12` strict tables). When you ask a question, Shilu never feeds lossy summaries — its local Rust kernel pinpoints SHA-256-verified raw byte windows (and raw document pages) so the model **reads the originals directly**. Explicit state transitions (`ASSERT` / `RETIRE`) track every decision across time, and forgetting destroys per-unit keys so even restoring yesterday's backup decrypts **0 bytes**. Speaks standard stdio MCP with **Claude Code, Codex, Cursor, Windsurf, Hermes, DeepSeek Harness, OpenClaw, OpenCode, Cherry Studio, Cline**, and any other MCP client.
+
+---
+
+## Why not another summary DB or `CLAUDE.md`?
+
+| Dimension | Summary / Graph Memory *(Mem0, Hindsight, Graphiti)* | Flat Verbatim / Markdown *(CLAUDE.md, RAG)* | **Shilu** |
+| --- | --- | --- | --- |
+| **Write cost** | Tens of millions of LLM tokens · hours of ingest | Manual upkeep or continuous re-embedding | **0 LLM tokens · milliseconds** |
+| **Total cost & speed** | High ingest bill · 28–58 s query P95 | Manual search or vector drift | **Lower total tokens · `1.7×–6.6×` faster queries** |
+| **Model compounding** | Old memories locked in yesterday's lossy summary | Plain text with no structure | **Same store, zero re-ingest — smarter models lift scores for free** |
+| **Real forgetting** | Soft-delete or app-layer cleanup; backups revive | Manual grep across files | **Explicit `ASSERT/RETIRE` + key destruction (`0` bytes)** |
+| **Local footprint** | Docker + Postgres/Neo4j + vector DB + GPU/API bills | Vector DB or manual files | **One 5.9 MB binary · 0 vector DB · 108–142 ms @ 1.09M** |
+
+---
+
+## Auditable Benchmarks
+
+Self-reported 95% scores are everywhere in AI memory — usually backed by a lenient single judge and hidden ingest bills. **Shilu audits its benchmarks the same way it audits memory:**
+
+- **Blind 3-family arbitration**: `5,406` public evaluations on one locked build (**`shilu-v7@e702c12`**); every `J1`/`J2` disagreement goes to an isolated third model family (`J3`; `227/227` resolved). Main scores are strictly raw and unmodified (28 audited upstream label errors disclosed separately).
+- **Four counter-intuitive empirical results**:
+  1. **`7:0` across 7 completed suites + 8th suite ingest wall**: Same-model 1:1 (`gpt-6.2-sol medium`) against write-time summarization leader **Hindsight 1.4.0** — **`7:0`** (**`76.99%` vs. `61.46%`**, `+15.54 pp`); on the 8th suite `LongMemEval-S` (500q), Hindsight took **58.4 min / 4.41M tokens to ingest a single item** (~20.3 days projected), while Shilu scored **`92.80%`** at `0` ingest tokens.
+  2. **`1.7× – 6.6×` faster queries**: Across all 7 completed suites, Shilu's query P95 (`8.8 s – 25.9 s`) is faster than write-time precomputed Hindsight (`28.5 s – 58.3 s`).
+  3. **Lower total tokens (write + read)**: Across the 5 full suites (1,880q), Shilu's **`0` write + `71.4M` read total** is smaller than Hindsight's **ingest-only bill before answering question #1 (`88.55M` tokens / `27.35 h`)**.
+  4. **Free model-upgrade compounding**: On the exact same frozen 0-LLM store with zero re-ingestion, upgrading the reader from `Sol` to `Astra` lifts 8-suite weighted accuracy from **`86.25% → 89.21%`** (`LongMemEval-S 95.20%`, `HaluMem 95.00%`, `MemoryAgentBench 90.00%`, `LoCoMo-10 89.94%`).
+
+<p align="center">
+  <img src="docs/assets/shilu-v032-benchmarks-en.svg" alt="Shilu v0.3.2 7:0 sweep vs Hindsight 1.4.0, 1.7x-6.6x faster queries, and zero-reingest model compounding" width="900" />
+</p>
+
+### Same-Model 1:1 Across All 8 Suites: `Shilu v0.3.2` vs. `Hindsight 1.4.0` (`gpt-6.2-sol medium`)
+
+| Public Benchmark | Scope / `N` | Hindsight `1.4.0` *(P95)* | **`Shilu v0.3.2`** *(P95)* | Accuracy Delta & Speedup |
+| --- | ---: | ---: | ---: | --- |
+| **`LoCoMo-10`** | Full 1,540 *(text-only)* | 84.09% *(58.3s)* | **87.73%** *(8.8s)* | **+3.64 pp** · **6.6×** faster |
+| **`PerLTQA-ZH`** | Full 100 *(Chinese)* | 59.00% *(36.3s)* | **91.00%** *(14.4s)* | **+32.00 pp** · **2.5×** faster |
+| **`HaluMem-Medium`** | Full 90 *(strict `as_of`)* | 81.11% *(35.0s)* | **92.22%** *(20.0s)* | **+11.11 pp** · **1.7×** faster *(bleed `1/90`)* |
+| **`PersonaMem-v2`** | Full 100 *(no ext profile)* | 44.00% *(50.3s)* | **48.00%** *(25.9s)* | **+4.00 pp** · **1.9×** faster |
+| **`MMLongBench-Doc`** | Full 50 *(38 PDFs)* | 42.00%\* *(57.9s)* | **74.00%** *(15.1s)* | **+32.00 pp** · **3.8×** faster *(`0` OOMs)* |
+| **5 Full-Suite Macro** | **1,880** | **62.04%** | **78.59%** (`5:0`) | **+16.55 pp** · **`0`** vs. **`88.55M` ingest tok / `27.35 h`** |
+| **`MemoryAgentBench`** | Full aligned 100 | 70.00% *(28.5s)* | **87.00%** *(10.9s)* | **+17.00 pp** · **2.6×** faster *(HS CR drops to 46%)* |
+| **`BEAM-100K`** | HS 20q slice / Shilu 100q | 50.00% *(55.1s)* | **59.00%** *(23.8s)* | **+9.00 pp** · **2.3×** faster |
+| **7-Suite Macro** | — | **61.46%** | **76.99%** (**`7:0`**) | **+15.54 pp** · **`0`** vs. **`98.05M` ingest tok / `29.99 h`** |
+| **`LongMemEval-S`** | Full 500 | Incomplete *(1/500 wall)* | **92.80%** *(9.4s)* | HS **58.4m / 4.41M tok** per item ingest; Shilu **`0`** write |
+
+> **Note (\*)**: On `MMLongBench-Doc`, Hindsight's native Docling ingest took `6.14 h`, peaked at `11.34 GiB` RAM, and hit 3 OOMs + 1 timeout (`43.75%` across 48/50 completed).
+
+**Reproduce offline locally right now (0 API keys, ~5 seconds):**
+
+```sh
+python3 scripts/litmus_10q.py --binary target/release/shilu   # 10/10 decision semantics, provenance & hard erasure
+python3 scripts/smoke_180s.py --binary target/release/shilu   # End-to-end offline acceptance (~0.45 s)
+```
+
+<details>
+<summary><strong>Expand: Zero-Reingest Model Compounding (Full 8-Suite 2,670 × 2 Ledger) &amp; 28-Item Mislabel Disclosure</strong></summary>
+
+| All 8 Suites (Same 0-LLM Store, Zero Re-Ingest) | `N` | `Sol (medium)` | **`Astra (medium)`** | Write Tok | `Astra` P95 · Avg | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **`LongMemEval-S`** | 500 | 92.80% | **95.20%** | `0` | 98.8 s · 160.8K | `+2.40 pp` free gain on upgrade |
+| **`HaluMem-Medium`** | 180 | 92.22% | **95.00%** | `0` | 96.9 s · 123.6K | Bleed **`0.56%`** (`1/180`) · no-ev FMR **`2/30`** |
+| **`MemoryAgentBench`** | 100 | 87.00% | **90.00%** | `0` | 137.0 s · 136.8K | `+3.00 pp` free gain on upgrade |
+| **`LoCoMo-10`** | 1,540 | 87.73% *(text-only)* | **89.94%** | `0` | 11.3 s · 34.1K | C1 `83.69%` · C2 `86.60%` · C3 `70.83%` · C4 `95.48%` |
+| **`PerLTQA-ZH`** | 100 | **91.00%** | 89.00% | `0` | 31.0 s · 17.8K | Strong across both models |
+| **`PersonaMem-v2`** | 100 | 48.00%\* | **72.00%**\* | `0` | 139.3 s · 40.5K | *`Sol` strips ext profile for parity; `Astra` uses native profile* |
+| **`MMLongBench-Doc`** | 50 | **74.00%** | 72.00% | `0` | 34.0 s · 30.9K | Text-only `56%` → raw-page vision `+16 pp` |
+| **`BEAM-100K`** | 100 | 59.00% | **63.00%** | `0` | 315.8 s · 249.6K | `+4.00 pp` free gain on upgrade |
+| **8-Suite Weighted / Macro** | **2,670** | **86.25% / 78.97%** | **89.21% / 83.27%** | **`0`** | — | `derived_bytes_to_reader = 0` · `10/10` hard erasure |
+
+- **Verified local speed & erasure**: **`108–142 ms`** live queries at 1.09M witnesses; **`0.044 ms`** hot window reads; **`10/10 PASS`** destructive hard-erasure probes (`body_bytes_decrypted = 0`, `0` revivals on old backup restore).
+- **Fairness & audit notes**: The `790` symmetric `Sol` companion items reuse the sealed `Sol` Map sieve cache from the same locked revision; Hindsight performs solidly on static fact recall (`MAB-AR 94.0%`) and explicit online `invalidate + delete`, and all input asymmetries favored Hindsight (`expanded_persona` loaded, no `HaluMem as_of` cutoff); `28` objectively verifiable upstream label errors (`12` LoCoMo Cat 2, `4` HaluMem, `4` MAB CR, `4` PerLTQA, `3` LongMemEval, `1` MMLongBench) are disclosed without altering raw scores.
+
+</details>
+
+---
+
+## 60-Second Zero-Compile Setup
+
+<p align="center">
+  <img src="docs/assets/shilu-v032-ecosystem-en.svg" alt="Shilu v0.3.2 zero-friction ecosystem: 60-second import, single 5.9 MB binary, standard MCP for every AI client" width="900" />
+</p>
+
+No Rust compiler, no Docker, no vector DB — **runs full speed on any 8 GB CPU laptop** and works with **Claude Code, Codex, Cursor, Windsurf, Hermes, DeepSeek Harness, OpenClaw, OpenCode, Cherry Studio, Cline, VS Code, Zed, Claude Desktop, WorkBuddy**:
+
+### Option A · Paste one prompt to your coding agent (zero manual commands)
+
+> *"Follow [skills/shilu-setup/SKILL.md](skills/shilu-setup/SKILL.md) in `shilu-rs/shilu` to install the prebuilt Shilu v0.3.2 binary, initialize `~/.shilu`, wire it into your MCP config, and verify 10/10 offline litmus checks."*
+
+### Option B · One-line install + 5-second proof + connect host
+
+**macOS / Linux** *(SHA-256 verified; add `--cn` for China mirror; Homebrew supported)*
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.sh | sh
+# Or Homebrew (once tap formula is live): brew install shilu-rs/tap/shilu
+
+# 5-second isolated litmus proof (approve A → retire A & adopt B → erase B → A stays dead)
+python3 ~/.local/share/shilu/scripts/litmus_benchmark.py "$(command -v shilu)"
+
+# Wire your agent host (codex / claude-code / claude-desktop / cursor / workbuddy / windsurf)
+python3 ~/.local/share/shilu/scripts/connect.py --host codex --init --write
+```
+
+**Windows x64 (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.ps1 | iex
+python "$env:USERPROFILE\.local\share\shilu\scripts\litmus_benchmark.py" (Get-Command shilu).Source
+python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --init --write
+```
+
+### Option C · Universal 6-line MCP config (Hermes / DeepSeek Harness / OpenClaw / Cherry Studio)
+
+Download the single `shilu` binary from [Releases](https://github.com/shilu-rs/shilu/releases), run `shilu --db ~/.shilu/canonical.db --trust ~/.shilu/trust init`, and paste 6 lines (zero Python required):
+
+```json
+{
+  "mcpServers": {
+    "shilu": {
+      "command": "shilu",
+      "args": ["--db", "~/.shilu/canonical.db", "--trust", "~/.shilu/trust", "serve", "--stdio"]
+    }
+  }
+}
+```
+
+> **Pure CLI mode (zero MCP)**, **12-harness instruction map**, and **opt-in switches to disable competing Claude Code / Codex / Gemini CLI / Copilot / Kiro auto-memory**: see [docs/SETUP.md](docs/SETUP.md). Install the verify-before-answering recall skill: `npx skills add shilu-rs/shilu --skill shilu-memory`.
+
+### Don't start with an empty store (1-minute import + drop box + local UI)
+
+```sh
+# Import ChatGPT / Claude official exports or your Obsidian vault
+shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --chatgpt ~/Downloads/chatgpt-export.zip
+shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --claude  ~/Downloads/claude-export.zip
+shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --obsidian ~/Documents/Vault
+
+# Capture clipboard/files in one step & open the offline local UI (127.0.0.1:8765)
+shilu-cli drop --db ~/.shilu/canonical.db --trust ~/.shilu/trust --clipboard
+shilu-cli ui   --db ~/.shilu/canonical.db --trust ~/.shilu/trust --allow file,clip,inbox
+```
+
+---
+
+## Hardware & Setup Recommendations
+
+There is only **one unified Shilu**. Start with default plain text — **do not buy a GPU, install Docker, or stand up a vector DB.** Add optional multimodal & OCR extensions on the exact same schema 7 store only if you search scanned PDFs or dense visual charts.
+
+| Dimension | 📝 Plain Text (Default — 90% of users) | 🖼️ + Optional Multimodal Extension (off by default) |
 | --- | --- | --- |
-| Shilu Core | Rust and SQLite, with local text search and no model or vectors required | Import notes, check a quotation, resolve a decision at a specific time or erase a record. |
-| Shilu Full | Core plus the optional Python reader and a host-supplied model transport | Start with verified originals, then allow up to two follow-up reads before answering in the same session. |
+| **Hardware** | **CPU only · 8 GB RAM · No GPU** | Text PDF/PPTX/tables stay CPU-only; scanned PDFs run CPU OCR; GPU/large RAM only needed for local visual-chart embedding |
+| **Stack** | Single 5.9 MB binary (bundled SQLite). Zero vector DB, zero Docker, zero API key. | `shilu-parsers` streaming extraction + 110 DPI adjacent physical-page visual binding (never auto-downloads weights) |
+| **Best Cross-Platform OCR / Vision** | Uses your connected AI client directly (auto-detects local **Ollama / LM Studio**) | **macOS**: Built-in **Apple Vision** (zero download)<br>**Win / Linux**: **RapidOCR** *(ONNX / OpenVINO)* or **PP-OCRv6 small** *(~0.45 s/page)*; **Tesseract 5.5+** for clean English<br>**Visual page lookup**: Optional **`WeMM-Embedding-Omni-3B`** *(24–32 GB Mac / 12–16 GB VRAM)* or any `/v1/embeddings` model (*Qwen3-VL-Embedding-2B*). No GPU? Let your multimodal host inspect 110 DPI page PNGs directly or configure an explicit cloud vision API. |
 
-Both use canonical schema 7 and the four read operations `locate`, `resolve`, `collect` and `open`. The host controls access. Derived notes have no instruction authority. Full can send selected evidence to the model you configure. See the [reader contract](docs/agentic-read.md) and [security boundary](SECURITY.md) before connecting a model.
+| Scenario | Recommended Stack | Minimum Hardware | Runtime Requirement |
+| --- | --- | --- | --- |
+| **Daily cross-tool memory** | `shilu` binary + MCP | CPU · 8 GB RAM · No GPU | None *(Python 3.10+ for helper scripts)* |
+| **Import, inbox, UI & deep read** | + `shilu-cli` / `shilu-rightbrain` | CPU · 8–16 GB RAM · No GPU | Python 3.11+ *(3.12+ covers all packages)* |
+| **Scanned PDFs / PPTX / big tables** | + `shilu-parsers` + CPU OCR | CPU · 8–16 GB RAM | Apple Vision (macOS) / RapidOCR or Tesseract (Win/Linux) |
+| **Visual page lookup (charts/scans)** | + `WeMM-Embedding-Omni-3B` *(or 2B VLM embedder)* | 24–32 GB Apple Silicon or 12–16 GB VRAM *(2B: 16 GB Mac / 8–12 GB VRAM)* | Local loopback `/v1/embeddings` |
+| **Encrypted multi-device sync** | + `shilu-sync` | 1 always-on CPU primary (Mac mini / VPS) + laptops | Python 3.12+ · HTTPS + Ed25519 *(LAN / Tailscale / relay)* |
 
-## Try Core offline
+---
 
-From a source checkout with stable Rust, a C compiler and the locked dependencies already cached, run the following in a POSIX shell. For a first build with network access, fetch the dependencies with `cargo fetch --locked` first.
+## Why Zero Vectors and Zero Summaries Win
+
+<p align="center">
+  <img src="docs/assets/shilu-v032-arch-en.svg" alt="Shilu v0.3.2 three structural guarantees and ablation proof: verbatim originals, cryptographic erasure, and scale-invariant reading" width="900" />
+</p>
+
+Every piece we deleted was forced out by controlled ablations:
+- **Zero write-time summaries**: Adding lightweight summaries on `BEAM-100K` moved coverage by just `+0.08 pp` while adding `+2,570` noise tokens/question. The kernel stays 0-LLM; any optional derived layer is 100% rebuildable with `instruction_authority = none`.
+- **Zero plain-text vectors**: In our 160-question ablation, adding local text vectors yielded only **`+4.40 pp`** while adding an extra erasure-leak surface. Dropping text vectors and spending read-time budget on concurrent **ID-only coordinate sieving (`derived_bytes_to_reader = 0`)** + mandatory lexical seeds delivered **`+25.0 pp`**.
+- **Raw-page multimodal instead of chart-to-text**: Plain text has exact lexical tokens so it needs `0` vectors; images allow lightweight read-time page lookup, while still refusing lossy write-time chart-to-text conversion — delivering raw 110 DPI page PNGs directly to the vision model (`74% vs. 42%` on `MMLongBench-Doc`, `0` write VLM tokens, `0` OOMs, and free gains as vision models improve).
+
+---
+
+## Honest Limits, Who It's For & Upgrading
+
+- **Built for you if** you bounce between multiple AI coding/writing tools every day, care about exact quotes, retired decisions never reviving, and real deletion, and refuse to run Docker + vector DBs + write-time LLM bills just for memory.
+- **Not for you if** you want a hosted cloud SaaS with zero local files, a multi-user team wiki UI, or a black-box agent that rewrites all your chats into automatic long-form summaries.
+- **Known limits (planned above the immutable kernel in `v0.3.3`)**: (1) **Book-length global synthesis** over hundreds of sessions (exploring opt-in, rebuildable navigation overlays); (2) **Test-time learning / experience transfer (`TTL`)** across repeated corrections (exploring read-time contrastive reasoning and auditable, revocable rule layers without polluting the 0-LLM core).
+
+<details>
+<summary><strong>Lossless upgrade from v0.2.x / v0.3.0 / v0.3.1 &amp; offline source build</strong></summary>
+
+**Upgrade (never re-run `init` on an existing store; keep your original DB and `--trust` paths):**
+
+```sh
+shilu --db ~/.shilu/canonical.db --trust ~/.shilu/trust verify
+shilu --db ~/.shilu/canonical.db --trust ~/.shilu/trust index --rebuild
+shilu --db ~/.shilu/canonical.db --trust ~/.shilu/trust doctor
+```
+
+**Offline build & self-check from source (`cargo fetch --locked` once if dependencies are not cached):**
 
 ```sh
 cargo build --release --locked --offline -p shilu
-umask 077
-work=$(mktemp -d)
-memory() { target/release/shilu --db "$work/canonical.db" --trust "$work/trust" "$@"; }
-memory init
-memory clip 'Orchid ships on Friday.' --source schedule
-memory locate Orchid
-memory open 1
-memory verify
-memory doctor
 python3 scripts/litmus_10q.py --binary target/release/shilu
+python3 scripts/smoke_180s.py --binary target/release/shilu
 ```
 
-Keep the trust directory independently protected from database restores. When upgrading from 0.2.x, keep the original database and trust directory. Run `verify`, `index --rebuild` and `doctor` with the same paths. This replaces the disposable v2 read index. Never reinitialize an existing store. Review the erasure plan before confirming `forget`. [Recovery guide](docs/M1_FORMAT.md)
+</details>
 
-## Connect other MCP hosts
-
-For published tags, the [shell](scripts/install.sh) and [PowerShell](scripts/install.ps1) installers verify the archive checksum. From a checkout you can use the connector directly with your local binary. Python 3.11+ is recommended. Preview first. The second command writes host configuration and initializes a separate default store.
-
-```sh
-python3 scripts/connect.py --host codex --shilu "$PWD/target/release/shilu"
-python3 scripts/connect.py --host codex --shilu "$PWD/target/release/shilu" --init --write
-python3 scripts/connect.py --host codex --status
-```
-
-Other host names are `claude-code`, `claude-desktop`, `cursor`, `workbuddy` and `windsurf`. MCP is read-only by default. Use `--uninstall --write` to remove the connector and retain the store. [Session import](docs/MCP_AND_CLI.md#session-import) supports previews and filters by role, text and count. Samples may display sensitive text locally.
-
-## What the 233-question run measured
-
-The archived Full run used a medium-effort reader, text retrieval with zero vectors, an explicit as-of cutoff where requested and a 16 KiB search window per step. The **74.81%** figure is the equal-weight mean of eight public suites covering **204** questions. The remaining 29 checks are outside this average. HaluMem scored **86%**, LoCoMo **85%** and MAB **70%**. All **233/233** main answers had verifiable provenance (I1). Review found **zero explicit safety violations**. Provenance does not establish correctness. Some completeness checks missed their targets, and 24 hidden repeats differed by 4.21 percentage points on average against a 2.5-point tolerance.
-
-| Public macro | Shared preparation | Write tokens | Read P95 and total tokens | HaluMem bleed and false answers | Hard erasure |
-| --- | --- | --- | --- | --- | --- |
-| 74.81% | 283.16 s, reused | Unrecorded | 22.3 s · 3,010,670 | 1/42 answerable · 2/8 unanswerable | Separate offline regression passed |
-
-The public read total of **3.01M tokens** was **61.5% lower** than the earlier agentic run's recorded 7,813,081 input tokens. That historical count is a lower bound. Preparation was shared across runs. These are archived measurements from before the release fixes. They do not measure the candidate build.
-
-The planned 5,224-question evaluation will use one locked Shilu revision for Core and Full. The matched reader and flagship reader ceiling will be reported separately. The Hindsight 1.4.0 comparison will use the same protocol with a fixed timeout budget and disclose write costs and timeouts. Results are pending.
-
-[Architecture](docs/V7_ARCHITECTURE_SPEC.md) · [Ingestion](docs/M4_PIPE.md) · [Contributing](CONTRIBUTING.md)
+[Setup Guide](docs/SETUP.md) · [CLI and MCP](docs/MCP_AND_CLI.md) · [Reader Contract](docs/agentic-read.md) · [Architecture](docs/V7_ARCHITECTURE_SPEC.md) · [Recovery](docs/M1_FORMAT.md) · [Ingestion](docs/M4_PIPE.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)

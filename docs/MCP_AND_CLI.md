@@ -1,4 +1,4 @@
-# CLI and MCP reference · v0.3.1
+# CLI and MCP reference · v0.3.2
 
 Shilu provides **Evidence-First AI Memory** across Codex, Claude Code, Cursor,
 WorkBuddy, Claude Desktop, and Windsurf. Use the [installed connector](../README.md#connect-other-mcp-hosts)
@@ -75,6 +75,8 @@ memory resolve --json '{"subject":"Orchid","scope":"team","key":"launch","known_
 
 - `query` accepts up to 4096 UTF-8 bytes. `candidate_pool` is 1–512 per
   channel (default 96). `kind` restricts witness type, e.g. 1 for primary text.
+  `fields` supports `"excerpt"`, `"index"`, or `"outline"` (deterministic source time/turn outline).
+  `order` supports `"relevance"`, `"recent"`, or `"scan"` (time-cursor scan returning `exhausted`).
   `namespaces` narrows host grants. `external_coverage` is a caller-supplied
   label of up to 1024 bytes, default `unknown`.
 - `valid_at` is a UTC microsecond timestamp, default now. `known_at` is a

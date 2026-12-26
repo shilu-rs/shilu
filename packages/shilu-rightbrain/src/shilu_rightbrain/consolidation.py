@@ -1,11 +1,9 @@
 """Single-writer, host-driven background consolidation over sealed evidence."""
 from __future__ import annotations
-
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
 from typing import Any
-
 from .config import RightBrainConfig
 from .episode_periods import GRANULARITIES, _group_by_period, sanitize_capture_text
 from .history_hint import navigation_only
@@ -13,7 +11,7 @@ from .memo import MemoClient, MemoError
 from .operator_memo import MemoReuse, Source, has_visible_text, prepare
 from .operators import Rejection, RunReport, SubscriptionPool, YieldRun, single_writer
 from .scope import allowed_card_scopes
-
+from ._validation import invalid_if
 
 def compile_with_bisection(
     items: list[Any], compiler: Callable[[list[Any]], Any], *, retry: type[Exception] = Exception,
@@ -32,12 +30,9 @@ def compile_with_bisection(
         result = [part for part in (left, right) if part is not None]
         return result, bad_left + bad_right
 
-
-def should_run_consolidation(
-    *, last_run_us: int, now_us: int, unread_sessions: int, unread_witnesses: int,
-    min_interval_seconds: int = 3600, min_unread_sessions: int = 2, min_unread_witnesses: int = 10,
-    max_silence_seconds: int = 86_400,
-) -> tuple[bool, str]:
+def should_run_consolidation(*, last_run_us: int, now_us: int, unread_sessions: int, unread_witnesses: int,
+                             min_interval_seconds: int = 3600, min_unread_sessions: int = 2, min_unread_witnesses: int = 10,
+                             max_silence_seconds: int = 86_400) -> tuple[bool, str]:
     """Hybrid time-window x unread-volume watermark gate with zero-delta fast exit."""
     if unread_sessions <= 0 and unread_witnesses <= 0:
         return False, "zero_delta"
@@ -50,15 +45,12 @@ def should_run_consolidation(
         return True, "hybrid_watermark_reached"
     return False, "volume_below_threshold"
 
-
 def exceeds_net_wipe(current: int, target: int, *, revocation_rebuild: bool = False) -> bool:
     """The existing replacement guard excludes explicit revocation rebuilds."""
     return current > 0 and (current - target) / current > 0.30 and not revocation_rebuild
 
-
 class _BatchFailure(Exception):
     pass
-
 
 def _dispatch(pool: SubscriptionPool, batch: list[Source]) -> dict[int, str | Rejection]:
     """Treat malformed, missing or surplus output as failure of the whole batch."""
@@ -94,47 +86,26 @@ def _dispatch(pool: SubscriptionPool, batch: list[Source]) -> dict[int, str | Re
     except Exception as error:
         raise _BatchFailure from error
 
-
 class ConsolidationRunner:
-    """Call run() with a complete selection for the requested periods.
+    """Supply complete canonical rows and the prior accepted count for the same periods.
+    Scheduled calls pass last_run_us. All calls use the pool. No-signal decisions seal navigation
+    records only. Earlier proofs remain historical. Policy failures create no rows or progress."""
 
-    Supply full, unmodified canonical open rows with optional session_id,
-    mid_turn, occurred_us and explicit provenance. current_count is the prior
-    accepted count for this same selection (zero on first compile). A host with
-    no new work may pass an empty iterable. Pass last_run_us for scheduled
-    watermark gating, omit for on-demand work. Neither bypasses the pool.
-
-    The returned episode IDs describe this snapshot. Earlier proofs remain
-    valid historical memos. Model no-signal decisions persist as sealed navigation records.
-    Policy failures never create derived rows. Failed rows never advance a mark.
-    """
-
-    def __init__(
-        self, client: MemoClient, pool: SubscriptionPool, *, scope: str,
-        config: RightBrainConfig, batch_size: int = 8, max_calls: int = 32,
-    ):
-        if (type(batch_size) is not int or not 1 <= batch_size <= 32
-                or type(max_calls) is not int or max_calls < 1):
+    def __init__(self, client: MemoClient, pool: SubscriptionPool, *, scope: str,
+                 config: RightBrainConfig, batch_size: int = 8, max_calls: int = 32):
+        if (type(batch_size) is not int or not 1 <= batch_size <= 32 or type(max_calls) is not int or max_calls < 1):
             raise ValueError("invalid background batch limits")
         allowed_card_scopes(scope, False, config)
-        if (not isinstance(scope, str) or len(scope.encode()) > 256
-                or not scope.isprintable() or sanitize_capture_text(scope) != scope):
-            raise ValueError("invalid episode scope")
-        self.client = client
-        self.pool = pool
-        self.scope = scope
-        self.config = config
-        self.batch_size = batch_size
-        self.max_calls = max_calls
+        invalid_if((not isinstance(scope, str) or len(scope.encode()) > 256
+                    or not scope.isprintable() or sanitize_capture_text(scope) != scope), "invalid episode scope")
+        self.client, self.pool = client, pool
+        self.scope, self.config = scope, config
+        self.batch_size, self.max_calls = batch_size, max_calls
 
-    def run(
-        self, rows: Iterable[Mapping[str, Any]], *, current_count: int, periods: Sequence[str] = GRANULARITIES,
-        last_run_us: int | None = None, now_us: int | None = None,
-    ) -> RunReport:
-        if type(current_count) is not int or current_count < 0:
-            raise ValueError("invalid prior count")
-        if not set(periods) <= set(GRANULARITIES):
-            raise ValueError("invalid period")
+    def run(self, rows: Iterable[Mapping[str, Any]], *, current_count: int, periods: Sequence[str] = GRANULARITIES,
+            last_run_us: int | None = None, now_us: int | None = None) -> RunReport:
+        invalid_if(type(current_count) is not int or current_count < 0, "invalid prior count")
+        invalid_if(not set(periods) <= set(GRANULARITIES), "invalid period")
         report = RunReport()
         if isinstance(rows, Sequence) and not rows:
             return report
@@ -154,13 +125,11 @@ class ConsolidationRunner:
     def _sources(self, selection: list[Mapping[str, Any]], report: RunReport) -> dict[int, Source]:
         sessions = [str(r.get("session_id") or r.get("conversation_id") or "") for r in selection]
         active = {s for s, r in zip(sessions, selection) if s and r.get("mid_turn")}
-        sources = {}
-        seen = set()
+        sources, seen = {}, set()
         for session, row in zip(sessions, selection):
             self.pool.check()
             w = row.get("w")
-            if type(w) is not int or not 0 < w < 2**63 or w in seen:
-                raise ValueError("invalid or repeated canonical witness")
+            invalid_if(type(w) is not int or not 0 < w < 2**63 or w in seen, "invalid or repeated canonical witness")
             seen.add(w)
             if row.get("mid_turn") or session in active or (session and self.pool.mid_turn(session) is not False):
                 report.skipped.append(w)
@@ -172,10 +141,8 @@ class ConsolidationRunner:
                 sources[w] = src
         return sources
 
-    def _run(
-        self, selection: list[Mapping[str, Any]], current_count: int, periods: tuple[str, ...],
-        last_run_us: int | None, now_us: int | None, report: RunReport,
-    ) -> None:
+    def _run(self, selection: list[Mapping[str, Any]], current_count: int, periods: tuple[str, ...],
+             last_run_us: int | None, now_us: int | None, report: RunReport) -> None:
         sources = self._sources(selection, report)
         if exceeds_net_wipe(current_count, len(sources)):
             raise YieldRun("net_wipe")
@@ -183,8 +150,7 @@ class ConsolidationRunner:
             raise YieldRun("mid_turn" if report.skipped else "rejected")
         self.pool.check()
         cache = MemoReuse(self.client, self.pool.version, self.scope)
-        pending = []
-        summaries = {}
+        pending, summaries = [], {}
         for w, src in sources.items():
             self.pool.check()
             try:
@@ -205,16 +171,13 @@ class ConsolidationRunner:
                 unread_sessions=len({s.session for s in pending if s.session}), unread_witnesses=len(pending),
                 min_interval_seconds=cfg.weekly_interval_seconds if "week" in periods else cfg.monthly_interval_seconds,
                 min_unread_sessions=cfg.min_unread_sessions, min_unread_witnesses=cfg.min_unread_witnesses,
-                max_silence_seconds=cfg.max_silence_seconds,
-            )
+                max_silence_seconds=cfg.max_silence_seconds)
             if not ready:
                 raise YieldRun(reason)
 
-        verified = []
-        deferred = False
+        verified, deferred = [], False
         for src in pending:
-            # No more than this many independent requests could be admitted
-            # even if every dispatch succeeded without a retry.
+            # Even without retries the remaining budget bounds independent requests.
             if len(verified) >= self.max_calls * self.batch_size:
                 deferred = True
                 break
@@ -226,8 +189,7 @@ class ConsolidationRunner:
                     report.rejected[src.request.w] = Rejection.INVALID
             except MemoError:
                 report.failed.append(src.request.w)
-        # Only explicit rejections reduce the selection. Failed lookups and
-        # deferred work stay untouched until a later tick.
+        # Only explicit rejections shrink the selection. Defer failed lookups to a later tick.
         def would_wipe():
             return exceeds_net_wipe(current_count, sum(w not in report.rejected for w in sources))
 
@@ -258,10 +220,8 @@ class ConsolidationRunner:
 
         if periods and summaries and report.status != "call_limit" and not report.failed:
             self.pool.check()
-            levels = _group_by_period(
-                (dict(sources[w].metadata(), text=value) for w, value in summaries.items()),
-                scope=self.scope, config=self.config, page_size=32, granularities=periods,
-            )
+            levels = _group_by_period((dict(sources[w].metadata(), text=value) for w, value in summaries.items()),
+                                      scope=self.scope, config=self.config, page_size=32, granularities=periods)
             for cards in levels.values():
                 for card in cards:
                     basis = [sources[int(w)] for w in card["witnesses"]]
@@ -312,7 +272,6 @@ class ConsolidationRunner:
             if report.status == "call_limit":
                 break
         return accepted
-
 
 def _sessions(items: list[Source]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(src.session for src in items if src.session))

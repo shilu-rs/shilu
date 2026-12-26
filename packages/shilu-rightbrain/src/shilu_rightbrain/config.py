@@ -1,13 +1,13 @@
 """Public, external configuration for the standalone right-brain package."""
 from __future__ import annotations
-
 import json
 import os
 import stat
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
+from ._validation import invalid_if
 
 _ALLOWED_AUTHORITY = "none"
 
@@ -21,7 +21,6 @@ class RateLimit:
 class PluginConfig:
     s4_pages_briefing: bool = True
     episode_map: bool = False
-
 
 @dataclass(frozen=True, slots=True)
 class EpisodeMapConfig:
@@ -69,8 +68,7 @@ class RightBrainConfig:
             raise PermissionError("pay-as-you-go model targets are forbidden")
         if self.llm_mode == "disabled":
             raise RuntimeError("LLM mode is disabled")
-        if not clean:
-            raise ValueError("missing model routing target")
+        invalid_if(not clean, "missing model routing target")
         return clean
 
     def tier_for(self, tier: str) -> str:
@@ -93,8 +91,7 @@ def _strings(value: Any, name: str, *, required: bool = True) -> tuple[str, ...]
 
 def _positive(value: Any, name: str, default: int) -> int:
     value = default if value is None else value
-    if type(value) is not int or value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
+    invalid_if(type(value) is not int or value <= 0, f"{name} must be a positive integer")
     return value
 
 def _read(path: Path) -> dict[str, Any]:
@@ -112,12 +109,10 @@ def load_config(path: str | Path | None = None) -> RightBrainConfig:
     data = _read(selected)
     storage, scope, gateway = data.get("storage", {}), data.get("scope", {}), data.get("gateway", {})
     rate, plugins = data.get("rate_limit", {}), data.get("plugins", {})
-    s4 = data.get("s4_briefing", {})
-    ep_map = data.get("episode_map", {})
+    s4, ep_map = data.get("s4_briefing", {}), data.get("episode_map", {})
     env = os.environ
     mode = env.get("SHILU_RIGHTBRAIN_LLM_MODE", gateway.get("mode", "disabled")).casefold()
-    if mode not in {"disabled", "ollama", "lmstudio", "openai_compatible"}:
-        raise ValueError("llm mode must be disabled, ollama, lmstudio, or openai_compatible")
+    invalid_if(mode not in {"disabled", "ollama", "lmstudio", "openai_compatible"}, "llm mode must be disabled, ollama, lmstudio, or openai_compatible")
     endpoint = env.get("SHILU_RIGHTBRAIN_ENDPOINT", gateway.get("url", ""))
     model = env.get("SHILU_RIGHTBRAIN_MODEL", gateway.get("model", ""))
     return RightBrainConfig(
@@ -133,12 +128,8 @@ def load_config(path: str | Path | None = None) -> RightBrainConfig:
         plugins=PluginConfig(**{key: bool(plugins.get(key, getattr(PluginConfig(), key))) for key in PluginConfig.__dataclass_fields__}),
         s4_briefing=S4BriefingConfig(_positive(s4.get("ttl_minutes"), "ttl_minutes", 60)),
         episode_map=EpisodeMapConfig(
-            weekly_interval_seconds=_positive(ep_map.get("weekly_interval_seconds"), "weekly_interval_seconds", 7 * 86_400),
-            monthly_interval_seconds=_positive(ep_map.get("monthly_interval_seconds"), "monthly_interval_seconds", 30 * 86_400),
-            min_unread_sessions=_positive(ep_map.get("min_unread_sessions"), "min_unread_sessions", 2),
-            min_unread_witnesses=_positive(ep_map.get("min_unread_witnesses"), "min_unread_witnesses", 10),
-            max_silence_seconds=_positive(ep_map.get("max_silence_seconds"), "max_silence_seconds", 30 * 86_400),
-            max_card_bytes=_positive(ep_map.get("max_card_bytes"), "max_card_bytes", 1600),
+            **{f.name: _positive(ep_map.get(f.name), f.name, f.default)
+               for f in fields(EpisodeMapConfig) if type(f.default) is int},
             excluded_roots=_strings(ep_map.get("excluded_roots", []), "excluded_roots", required=False),
         ),
         llm_mode=mode, model=model, api_key_env=str(gateway.get("api_key_env", "")), storage_root=str(storage.get("root", "")),

@@ -1,6 +1,6 @@
-# Run with PowerShell on Windows. Options: --tag v0.3.1, --cn, --from-source
+# Run with PowerShell on Windows. Options: --tag v0.3.2, --cn, --from-source
 $ErrorActionPreference = 'Stop'
-$tag = 'v0.3.1'
+$tag = 'v0.3.2'
 $repo = 'https://github.com/shilu-rs/shilu'
 $mirror = $env:SHILU_MIRROR
 $sourceBuild = $false
@@ -20,6 +20,7 @@ $tmp = Join-Path $bin ('.shilu.' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 $share = Join-Path $prefix 'share/shilu'
 $helpers = @('scripts/connect.py', 'scripts/import_sessions.py', 'scripts/litmus_benchmark.py', 'skills/shilu-memory/SKILL.md')
+$optionalHelpers = @('skills/shilu-setup/SKILL.md', 'docs/SETUP.md')
 if ($tag -eq 'v0.2.0') { $helpers = @() }
 try {
     if ($sourceBuild) {
@@ -63,6 +64,16 @@ try {
         $path = Join-Path $share $file
         New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force | Out-Null
         Move-Item -LiteralPath (Join-Path $tmp "$name/$file") -Destination $path -Force
+    }
+    foreach ($file in $optionalHelpers) {
+        $src = Join-Path $tmp "$name/$file"
+        $path = Join-Path $share $file
+        if (Test-Path -LiteralPath $src -PathType Leaf) {
+            New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force | Out-Null
+            Move-Item -LiteralPath $src -Destination $path -Force
+        } elseif (Test-Path -LiteralPath $path -PathType Leaf) {
+            Remove-Item -LiteralPath $path -Force
+        }
     }
     Write-Output "Installed Shilu $tag in $bin"
     if (($env:Path -split ';') -notcontains $bin) {

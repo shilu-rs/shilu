@@ -1,6 +1,10 @@
-# Scoped read-first dialogue
+# Scoped reading (`read_full` & `unified_read`)
 
-Use `shilu_rightbrain.read_first.read_full` for native tool exchanges. The host supplies the authorized snapshot, verified first packet, model transport and current grant generation.
+Use `shilu_rightbrain.unified_read.unified_read` for scale-invariant snapshot-bound reading (and `shilu_rightbrain.read_first.read_full` for low-level native tool exchanges). The host supplies the authorized snapshot, verified seed, model transport and current grant generation.
+
+- **`mode="fast"`**: reads authorized stores `≤450 KiB` whole when possible and falls back to `read_full` (`≤16 KiB` seed, at most two follow-up tool calls) for larger stores.
+- **`mode="deep"`**: reads stores `≤450 KiB` whole; for `450 KiB – 1.05 MiB` (`scan`) or `>1.05 MiB` (`outline` + multi-branch neighborhood), runs concurrent two-pass verbatim ID coordinate sieving (`derived_bytes_to_reader = 0`, mandatory B0 seed retention) strictly bounded at `≤36,000` bytes (`audience="standard"`) or `≤32,000` bytes (`audience="decision"`).
+- **Visual binding**: physical-page PNGs (up to 8 pages, 110 DPI) are paired adjacently with `[Physical Page N]` text labels; PDFs `≤450 KiB` retain full text context and larger PDFs prioritize selected pages and ±1 neighbors within `36,000` bytes.
 
 ```python
 result = read_full(

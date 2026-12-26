@@ -5,7 +5,7 @@ backend-path = ["src"]
 
 [project]
 name = "shilu-cli"
-version = "0.3.1"
+version = "0.3.2"
 description = "Offline bootstrap, local importers, and workbench for Shilu v7"
 requires-python = ">=3.10"
 license = "AGPL-3.0-only"
@@ -15,3 +15,4 @@ shilu-cli = "shilu_cli:main"
 
 [project.optional-dependencies]
 view = ["shilu-rightbrain"]
+precedents = ["shilu-rightbrain>=0.3.2"]

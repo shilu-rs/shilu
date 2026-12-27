@@ -106,6 +106,9 @@ def request_ui(native, monkeypatch, request):
         handler.handle_one_request()
         head, data = handler.wfile.getvalue().split(b"\r\n\r\n", 1)
         assert b"Cache-Control: no-store" in head
+        assert b"X-Frame-Options: DENY" in head
+        assert b"Content-Security-Policy: default-src 'none'" in head
+        assert f"script-src 'sha256-{ui.SCRIPT_HASH}'".encode() in head
         return int(head.split()[1]), data.decode()
 
     return request
@@ -181,5 +184,194 @@ def test_inbox_erases_tags_and_body(request_ui, native):
     target = {"logical": receipt["logical"]}
     plan = json.loads(request_ui("/api/erase/preview", target)[1])
     assert plan["target_count"] >= 2
-    assert request_ui("/api/erase/confirm", dict(target, plan=plan["plan"]))[0] == 200
+    payload = dict(target, plan=plan["plan"])
+    result = _request(request_ui, "erase/confirm", payload)
+    assert result["verified"] and result["erased_count"] == plan["target_count"]
+    assert len(result["witnesses"]) >= 2
+    assert _request(request_ui, "erase/verify", payload)["bytes_decryptable"] == 0
     assert json.loads(request_ui("/api/inbox")[1])["items"] == []
+
+
+def _request(request_ui, path, payload=None):
+    status, data = request_ui("/api/" + path, payload)
+    assert status == 200, data
+    return json.loads(data)
+
+
+def test_timeline_scoped_bytes_and_safe_rendering(native, request_ui):
+    import hashlib
+
+    board = ui.Workbench(native.binary, native.db, native.trust, ("public",))
+    sample = "字" * 700 + '</script><img src=x onerror="doNotRun()">'
+    board._command("clip", sample, "--namespace", "public")
+    page = _request(request_ui, "timeline", {"limit": 1})
+    item, = page["items"]
+    assert item["text"] == sample and item["actions"] == []
+    assert item["namespace"] == "public" and item["recorded_us"] > 0
+    assert len(item["source"]) == len(item["logical"]) == 64
+    assert item["start_byte"] == 0 and item["end_byte"] == len(sample.encode())
+    assert item["quote_sha256"] == hashlib.sha256(sample.encode()).hexdigest()
+    older = _request(request_ui, "timeline", {"start": page["next_start"]})
+    assert older["next_start"] is None and older["items"][0]["logical"] == native.logical
+    assert _request(request_ui, "timeline", {"query": "synthetic"})["items"] == older["items"]
+    assert _request(request_ui, "timeline", {"query": "absent"})["items"] == []
+    assert ui.Workbench(native.binary, native.db, native.trust, ("other",)).timeline()["items"] == []
+    assert len(_request(request_ui, "timeline")["items"]) == 2
+    html = request_ui("/")[1]
+    assert "doNotRun" not in html and "innerHTML" not in html and "insertAdjacentHTML" not in html
+    assert "node('p',item.text,'quote')" in html and "el.textContent = text" in html
+    assert "http://" not in html and "https://" not in html
+    assert html.count("data-view=") == 4 and "Timeline &amp; Proof" in html
+    assert "0 Write Tokens" in html and "0 Text Vectors" in html
+    assert "Local Only (No Instruction Authority)" in html and "Revocation Epoch" in html
+
+
+def test_erase_and_requery_verify_retirement_against_native_state(native, request_ui):
+    board = ui.Workbench(native.binary, native.db, native.trust, ("public",))
+    address = dict(scope="demo", subject="Orchid", key="launch")
+    board._command("remember", "--json", json.dumps(dict(address, witness=1)))
+    newer = board._command("clip", "new launch date", "--namespace", "public")
+    logical = newer.split("logical=")[1].strip()
+    board._command("remember", "--json", json.dumps(dict(address, witness=2, op="SUPERSEDE", expected_head_w=1)))
+    current, previous = _request(request_ui, "timeline")["items"]
+    assert [a["op"] for a in current["actions"]] == ["RETIRE", "ASSERT"]
+    assert current["actions"][0]["target"] == 1 and current["actions"][1]["state"] == "active"
+    assert previous["actions"][0]["state"] == "retired"
+    assert _request(request_ui, "status")["revocation_epoch"] == 0
+    preview = _request(request_ui, "erase/preview", {"logical": logical})
+    assert preview["target_count"] == 1
+    payload = dict(logical=logical, plan=preview["plan"])
+    assert request_ui("/api/erase/verify", payload)[0] == 502
+    assert request_ui("/api/erase/confirm", dict(payload, plan="f" * 64))[0] == 502
+    assert _request(request_ui, "timeline")["items"] == [current, previous]
+    result = _request(request_ui, "erase/confirm", payload)
+    assert result["verified"] and result["bytes_decryptable"] == 0
+    assert result["revocation_epoch"] == result["erased_count"] == 1
+    assert result["verify"].startswith("PASS seq=")
+    assert f"epoch=1 journal={result['journal']}" in result["receipt"]
+    assert _request(request_ui, "status")["revocation_epoch"] == 1
+    assert request_ui("/api/erase/verify", dict(payload, logical=native.logical))[0] == 502
+    assert request_ui("/api/erase/verify", dict(payload, plan="0" * 64))[0] == 502
+    board._command("index", "--rebuild")
+    checked = _request(request_ui, "erase/verify", payload)
+    assert checked["verified"] and checked["witnesses"] == [2] and checked["bytes_decryptable"] == 0
+    assert checked["retired_actions"] == [1]
+    assert _request(request_ui, "timeline")["items"] == [previous]
+    resolved = json.loads(board._command("resolve", "--json", json.dumps(address)))
+    assert resolved["evidence"] == [] and resolved["unknown_after_erasure"]
+    assert "synthetic" not in json.dumps(checked) and "new launch" not in json.dumps(checked)
+    denied = ui.Workbench(native.binary, native.db, native.trust, ("other",))
+    with pytest.raises(RuntimeError):
+        denied.erase_verify(**payload)
+
+
+def test_committed_receipt_survives_failed_proof_and_cannot_fake_zero(native, request_ui, monkeypatch):
+    preview = _request(request_ui, "erase/preview", dict(logical=native.logical))
+    payload = dict(logical=native.logical, plan=preview["plan"])
+    original = ui.Workbench._frame
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("sensitive diagnostic")
+
+    with monkeypatch.context() as context:
+        context.setattr(ui.Workbench, "_frame", broken)
+        result = _request(request_ui, "erase/confirm", payload)
+        assert "revoked seq=" in result["receipt"] and result["verified"] is False
+        assert "bytes_decryptable" not in result
+        status, error = request_ui("/api/erase/verify", payload)
+        assert status == 502 and "sensitive diagnostic" not in error
+
+    def leaked(*args, **kwargs):
+        return dict(original(*args, **kwargs), body_bytes_decrypted=1)
+
+    with monkeypatch.context() as context:
+        context.setattr(ui.Workbench, "_frame", leaked)
+        assert request_ui("/api/erase/verify", payload)[0] == 502
+    assert _request(request_ui, "erase/verify", payload)["verified"]
+
+
+def test_new_routes_validate_scope_origin_and_input(native, request_ui, monkeypatch):
+    with pytest.raises(ValueError):
+        ui.serve(native.binary, native.db, native.trust, host="0.0.0.0", namespaces=("public",))
+    for path in ("/api/status", "/api/timeline", "/api/erase/verify"):
+        assert request_ui(path, host="attacker.example")[0] == 403
+        assert request_ui(path, {}, origin="null")[0] == 403
+    monkeypatch.setattr(ui, "run_shilu", lambda *a, **kw: pytest.fail("unexpected launch"))
+    for payload in ({"query": []}, {"limit": True}, {"limit": 65}, {"start": -1},
+                    {"query": "文" * 2000}, {"namespaces": ["other"]}, {"query": "\0"}):
+        assert request_ui("/api/timeline", payload)[0] == 400
+    for payload in ({}, {"logical": native.logical}, {"logical": native.logical, "plan": 0},
+                    {"logical": native.logical, "plan": "a" * 64, "w": 1}):
+        assert request_ui("/api/erase/verify", payload)[0] == 400
+
+
+def test_frontend_preserves_receipt_and_renders_requery(request_ui, native):
+    """Exercise the shipped receipt renderer with a tiny text-only DOM, if Node is available."""
+    import shutil
+
+    html = request_ui("/")[1]
+    assert "api('erase/preview'" in html and "api('erase/confirm'" in html
+    assert "showReceipt(data);" in html and "Verify Post-Erasure Re-Query" in html
+    assert "api('erase/verify'" in html and "data.receipt" in html and "data.verify" in html
+    assert "bytes decryptable" in html and "Verification pending" in html
+    if not shutil.which("node"):
+        return
+    preview = _request(request_ui, "erase/preview", dict(logical=native.logical))
+    payload = dict(logical=native.logical, plan=preview["plan"])
+    result = _request(request_ui, "erase/confirm", payload)
+    proof = _request(request_ui, "erase/verify", payload)
+    script = html.split("<script>")[1].split("</script>")[0]
+    helpers = script[script.index("function node("):script.index("async function api(")]
+    render = script[script.index("function showReceipt("):script.index("$('#cancel').onclick")]
+    harness = """
+const assert = require('node:assert/strict');
+const document = {createElement(tag) {return {
+  tag, textContent:'', children:[], isConnected:true, focus(){},
+  append(...x){this.children.push(...x)}, replaceChildren(...x){this.children=x},
+  text(){return [this.textContent,...this.children.map(c=>c.text())].join(' ')}
+}}};
+const receipt=node('section'), notice=node('p');
+const [data, proof, target] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+async function api(path,body) {
+  assert.equal(path,'erase/verify');
+  assert.deepEqual(body,target);
+  return proof;
+}
+(async () => {
+  showReceipt({...data,verified:false});
+  assert(receipt.text().includes(data.receipt) && !receipt.text().includes('0 bytes decryptable'));
+  showReceipt(data);
+  for (const value of [data.receipt,data.verify,'0 bytes decryptable','Revocation Epoch 0 → 1'])
+    assert(receipt.text().includes(value));
+  await receipt.children.find(x=>x.tag==='button').onclick();
+  assert(receipt.text().includes('Re-query passed') && receipt.text().includes(data.receipt));
+})().catch(err=>{console.error(err);process.exitCode=1});
+"""
+    subprocess.run(["node", "-e", helpers + render + harness], check=True, text=True,
+                   input=json.dumps([result, proof, payload]), timeout=10)
+
+
+def test_timeline_rejects_mismatched_evidence(native, request_ui, monkeypatch):
+    original = ui.Workbench._frame
+
+    def altered(*args, **kwargs):
+        frame = original(*args, **kwargs)
+        frame["evidence"][0]["quote_sha256"] = "0" * 64
+        return frame
+
+    monkeypatch.setattr(ui.Workbench, "_frame", altered)
+    status, body = request_ui("/api/timeline")
+    assert status == 502 and "synthetic" not in body
+
+
+def test_retirement_verification_fails_closed_on_active_projection(native, request_ui, monkeypatch):
+    board = ui.Workbench(native.binary, native.db, native.trust, ("public",))
+    address = dict(scope="demo", subject="Orchid", key="launch")
+    board._command("remember", "--json", json.dumps(dict(address, witness=1)))
+    retire = dict(address, text="retire plan", op="RETIRE", target=1, namespace="public")
+    logical = json.loads(board._command("remember", "--json", json.dumps(retire)))["logical"]
+    plan = _request(request_ui, "erase/preview", {"logical": logical})["plan"]
+    receipt = _request(request_ui, "erase/confirm", dict(logical=logical, plan=plan))
+    assert receipt["retired_actions"] == [1]
+    monkeypatch.setattr(ui, "_active", lambda *args: "active")
+    assert request_ui("/api/erase/verify", dict(logical=logical, plan=plan))[0] == 502

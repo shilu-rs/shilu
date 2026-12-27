@@ -28,6 +28,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Validate tag before building
         shell: bash
         run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
@@ -41,7 +44,8 @@ jobs:
           set -euo pipefail
           name="shilu-$GITHUB_REF_NAME-$TARGET"
           mkdir dist "$name"
-          cp README.md LICENSE "$name/"
+          cp README.md README.zh-CN.md LICENSE LICENSING_FAQ.md "$name/"
+          python scripts/package_cli.py "$name/shilu-cli.pyz"
           mkdir -p "$name/scripts" "$name/skills/shilu-memory" "$name/skills/shilu-setup" "$name/docs"
           cp scripts/connect.py scripts/import_sessions.py scripts/litmus_benchmark.py "$name/scripts/"
           cp skills/shilu-memory/SKILL.md "$name/skills/shilu-memory/"
@@ -49,9 +53,13 @@ jobs:
           cp docs/SETUP.md "$name/docs/"
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp "target/$TARGET/release/shilu.exe" "$name/"
+            python "$name/shilu-cli.pyz" demo --binary "$name/shilu.exe"
             7z a -tzip "dist/$name.zip" "$name"
           else
             cp "target/$TARGET/release/shilu" "$name/"
+            if [[ "$TARGET" == "$(rustc -vV | sed -n 's/^host: //p')" ]]; then
+              python "$name/shilu-cli.pyz" demo --binary "$name/shilu"
+            fi
             COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" "$name"
           fi
       - uses: actions/upload-artifact@v4

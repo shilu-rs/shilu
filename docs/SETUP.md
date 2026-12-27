@@ -4,6 +4,8 @@ Install a verified prebuilt binary (no Rust or C compiler required), connect you
 
 ## 1. Install `shilu` (zero-compile)
 
+For **`shilu-cli demo`, ZIP imports and the current connector**, use the [README installation](../README.md#install-and-try-the-offline-demo) from a source checkout with Python 3.11+. Older release archives, including v0.3.2, contain the native binary and legacy helpers only. The standalone commands below install the contents of the selected release.
+
 ### macOS & Linux (verified installer)
 
 ```sh
@@ -82,7 +84,7 @@ Preview first, then write config and initialize `~/.shilu/canonical.db`:
   python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --status
   ```
 
-Supported `--host` values: `codex`, `claude-code`, `claude-desktop`, `cursor`, `workbuddy`, `windsurf`. MCP is read-only by default; `--uninstall --write` removes the connector while preserving your store.
+The current connector automatically configures `codex`, `claude-code`, `cursor`, `windsurf` and `opencode`, plus `claude-desktop` and `workbuddy`. Run `--list-hosts` to check the installed helper. For [OpenClaw](https://docs.openclaw.ai/tools/mcp), `--host openclaw` prints a snippet for `mcp.servers` only. Verify manually in Settings → MCP. Automatic hosts use read-only access to `file,clip,obsidian,session,decisions,chatgpt,claude` by default. Narrow this with `--allow` when connecting. Use `--uninstall --write` to remove a connector and preserve your store.
 
 ### Option B: Pure CLI mode (no MCP required)
 

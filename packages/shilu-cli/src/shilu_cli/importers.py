@@ -7,6 +7,9 @@ import hashlib
 import json
 import pathlib
 import re
+import stat
+import zipfile
+import zlib
 from collections.abc import Iterable
 
 from .process import require_success, run_shilu, writer_lock
@@ -330,11 +333,10 @@ def _memories(namespace, data, group="memory"):
                   auto_parent=True, actor="owner")
 
 
-def _export_records(file, namespace):
-    data = json.loads(file.read_text(encoding="utf-8-sig"))
-    if file.name == "conversations.json":
+def _export_records(name, namespace, data):
+    if name == "conversations.json":
         parser = _conversations
-    elif file.name == "memories.json":
+    elif name == "memories.json":
         parser = _memories
     else:
         rows = data if isinstance(data, list) else [data]
@@ -346,25 +348,69 @@ def _export_records(file, namespace):
         yield record
 
 
+_EXPORT_NAMES = ("conversations.json", "memories.json")
+_MAX_EXPORT_BYTES = 512 * 1024 * 1024
+
+
+def _zip_records(path, namespace):
+    # No extraction, path joins or attachment reads. Reject ambiguous export sets.
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = {}
+            remaining = _MAX_EXPORT_BYTES
+            for item in archive.infolist():
+                parts = item.orig_filename.replace("\\", "/").split("/")
+                name = parts[-1].lower()
+                if name not in _EXPORT_NAMES:
+                    continue
+                if (any(part in ("", ".", "..") or ":" in part or "\0" in part for part in parts)
+                        or stat.S_ISLNK(item.external_attr >> 16) or item.flag_bits & 1
+                        or name in members):
+                    raise ValueError("unsafe or duplicate export member")
+                remaining -= item.file_size
+                if remaining < 0:
+                    raise ValueError("export JSON exceeds 512 MiB")
+                members[name] = item
+            if not members:
+                raise ValueError("no supported JSON in export")
+            budget = _MAX_EXPORT_BYTES
+            for name in _EXPORT_NAMES:
+                if name in members:
+                    with archive.open(members[name]) as stream:
+                        raw = stream.read(budget + 1)
+                    if len(raw) > budget:
+                        raise ValueError("export JSON exceeds 512 MiB")
+                    budget -= len(raw)
+                    yield from _export_records(name, namespace, json.loads(raw.decode("utf-8-sig")))
+    except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error) as exc:
+        raise ValueError("unreadable export ZIP") from exc
+
+
+def _json_records(path, namespace):
+    with path.open(encoding="utf-8-sig") as stream:
+        yield from _export_records(path.name, namespace, json.load(stream))
+
+
 def _export(binary, db, trust, path, namespace):
     path = pathlib.Path(path).expanduser()
     if path.is_symlink():
         raise PermissionError("symlinked export")
     records, errors = [], []
     if path.is_dir():
-        for name in ("conversations.json", "memories.json"):
+        for name in _EXPORT_NAMES:
             file = path / name
             if file.is_symlink() or not file.is_file():
                 continue
             try:
-                records.extend(_export_records(file, namespace))
+                records.extend(_json_records(file, namespace))
             except (OSError, ValueError, RecursionError):
                 errors.append(name)
     else:
         if not path.is_file():
             raise ValueError("regular export file required")
         try:
-            records.extend(_export_records(path, namespace))
+            reader = _zip_records if path.suffix.lower() == ".zip" or zipfile.is_zipfile(path) else _json_records
+            records.extend(reader(path, namespace))
         except RecursionError as exc:
             raise ValueError("export nesting too deep") from exc
     result = import_jsonl(binary, db, trust, records) if records else {"inserted": 0, "records": 0}

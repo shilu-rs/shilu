@@ -1,11 +1,13 @@
-# Run with PowerShell on Windows. Options: --tag v0.3.2, --cn, --from-source
+# Run with PowerShell on Windows. Options: --tag v0.3.2, --cn, --from-source, --with-cli
 $ErrorActionPreference = 'Stop'
 $tag = 'v0.3.2'
 $repo = 'https://github.com/shilu-rs/shilu'
 $mirror = $env:SHILU_MIRROR
 $sourceBuild = $false
+$withCli = $false
 for ($i = 0; $i -lt $args.Count; $i++) {
     switch ($args[$i]) {
+        '--with-cli' { $withCli = $true }
         '--cn' { if (!$mirror) { $mirror = 'https://ghfast.top' } }
         { $_ -clike 'v*' } { $tag = $_ }
         '--tag' { $i++; $tag = $args[$i] }
@@ -23,6 +25,11 @@ $helpers = @('scripts/connect.py', 'scripts/import_sessions.py', 'scripts/litmus
 $optionalHelpers = @('skills/shilu-setup/SKILL.md', 'docs/SETUP.md')
 if ($tag -eq 'v0.2.0') { $helpers = @() }
 try {
+    $cli = Join-Path $tmp 'shilu-cli.pyz'
+    if ($withCli) {
+        & python (Join-Path $PSScriptRoot 'package_cli.py') $cli
+        if ($LASTEXITCODE -ne 0) { throw 'CLI build failed' }
+    }
     if ($sourceBuild) {
         $name = 'source'
         & git clone --quiet --depth 1 --branch $tag $repo (Join-Path $tmp $name)
@@ -59,6 +66,21 @@ try {
         }
         $dest = Join-Path $bin 'shilu.exe'
         Move-Item -LiteralPath (Join-Path $tmp "$name/shilu.exe") -Destination $dest -Force
+    }
+    $bundled = Join-Path $tmp "$name/shilu-cli.pyz"
+    $builder = Join-Path $tmp "$name/scripts/package_cli.py"
+    if ($withCli) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'connect.py') -Destination (Join-Path $tmp "$name/scripts/connect.py") -Force
+    } elseif (Test-Path -LiteralPath $bundled -PathType Leaf) {
+        Move-Item -LiteralPath $bundled -Destination $cli
+    } elseif ($sourceBuild -and (Test-Path -LiteralPath $builder -PathType Leaf)) {
+        & python $builder $cli
+        if ($LASTEXITCODE -ne 0) { throw 'CLI build failed' }
+    }
+    if (Test-Path -LiteralPath $cli -PathType Leaf) {
+        Move-Item -LiteralPath $cli -Destination (Join-Path $bin 'shilu-cli.pyz') -Force
+        Set-Content -LiteralPath (Join-Path $bin 'shilu-cli.cmd') -Encoding ASCII -Value '@python "%~dp0shilu-cli.pyz" %*'
+        Write-Output 'Installed shilu-cli (Python 3.11+). Try shilu-cli demo'
     }
     foreach ($file in $helpers) {
         $path = Join-Path $share $file

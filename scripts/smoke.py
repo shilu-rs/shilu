@@ -142,6 +142,7 @@ def connectors(binary, root):
         "cursor": (".cursor/mcp.json", ".cursor"),
         "claude-desktop": (claude_desktop, None),
         "windsurf": (".codeium/windsurf/mcp_config.json", None),
+        "opencode": (".config/opencode/opencode.json", None),
     }
     for host, (config, base) in hosts.items():
         home = root / host
@@ -173,6 +174,9 @@ def connectors(binary, root):
         if host == "codex":
             initial = b'# keep\n[mcp_servers.other]\ncommand = "test"\n[settings]\nx = 42\n'
             parse, key = tomllib.loads, "mcp_servers"
+        elif host == "opencode":
+            initial = b'{"mcp":{"other":{"type":"local","command":["test"]}},"settings":{"x":42}}'
+            parse, key = json.loads, "mcp"
         else:
             initial = b'{"mcpServers":{"other":{"command":"test"}},"settings":{"x":42}}'
             parse, key = json.loads, "mcpServers"
@@ -191,12 +195,17 @@ def connectors(binary, root):
         doc = parse(path.read_text(encoding="utf-8"))
         entry = doc[key].pop("shilu")
         assert doc == parse(initial.decode())
-        assert entry["command"] == str(binary)
-        assert entry["args"] == ["--db", str(home / ".shilu/canonical.db"),
+        def argv(server):
+            if host == "opencode":
+                assert server["type"] == "local" and server["enabled"] and server["command"][0] == str(binary)
+                return server["command"][1:]
+            assert server["command"] == str(binary)
+            return server["args"]
+        assert argv(entry) == ["--db", str(home / ".shilu/canonical.db"),
                                  "--trust", str(home / ".shilu/trust"),
-                                 "--allow", "file,clip", "serve", "--stdio"]
+                                 "--allow", "file,clip,obsidian,session,decisions,chatgpt,claude", "serve", "--stdio"]
         connect("--init", "--write", "--allow-write", "--allow", "clip")
-        args = parse(path.read_text(encoding="utf-8"))[key]["shilu"]["args"]
+        args = argv(parse(path.read_text(encoding="utf-8"))[key]["shilu"])
         assert args[-4:] == ["clip", "serve", "--stdio", "--allow-write"]
         write_status = connect("--status")
         assert "mode=write-enabled" in write_status and "remember" in write_status
@@ -212,7 +221,12 @@ def connectors(binary, root):
         assert parse(path.read_text(encoding="utf-8"))[key]["shilu"] == entry
         connect("--uninstall", "--write")
         assert not parse(path.read_text(encoding="utf-8")) and (skill is None or not skill.exists())
-    print("PASS connector preview, backup, init, status, grants and uninstall on all six hosts")
+    manual = [sys.executable, script, "--host", "openclaw", "--shilu", binary]
+    snippet = json.loads(subprocess.check_output(manual, env=env, timeout=10))
+    assert "chatgpt,claude" in snippet["mcp"]["servers"]["shilu"]["args"][5]
+    status = subprocess.run([*manual, "--status"], env=env, capture_output=True, timeout=10)
+    assert status.returncode and b"snippet only" in status.stderr
+    print("PASS seven automatic connectors and OpenClaw manual snippet")
 
 
 if __name__ == "__main__":

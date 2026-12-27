@@ -528,7 +528,16 @@ impl App {
             "ping" => json!({}),
             "tools/list" => {
                 let mut tools = vec![];
-                for n in ["locate", "resolve", "collect", "open", "remember"] {
+                for (n, description) in [
+                    ("locate", "Find matching sources and witness IDs."),
+                    (
+                        "resolve",
+                        "Check a decision by scope, subject, key and time.",
+                    ),
+                    ("collect", "Gather matching evidence across sources."),
+                    ("open", "Read original text by witness ID or byte range."),
+                    ("remember", "Record a decision or change its status."),
+                ] {
                     if n == "remember" && !write {
                         continue;
                     }
@@ -551,6 +560,11 @@ impl App {
                             "items":{"type":"object","properties":{"w":{"type":"integer","minimum":1},
                             "offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":6000}},
                             "required":["w","offset","length"],"additionalProperties":false}}));
+                    } else {
+                        // Advertise open-only coordinates once to fit the 6000-byte frame.
+                        for key in ["witness", "witnesses", "before", "after"] {
+                            schema["properties"].as_object_mut().unwrap().remove(key);
+                        }
                     }
                     if n == "remember" {
                         schema = json!({"type":"object","properties":{"scope":{"type":"string"},"subject":{"type":"string"},"key":{"type":"string"},"witness":{"type":"integer"},"op":{"enum":["ASSERT","RETIRE","CHALLENGE","REINSTATE","SUPERSEDE"]},"target":{"type":"integer"},"valid_at":{"type":"integer"},"valid_to":{"type":"integer"},"expected_head_w":{"type":"integer"},"expected_sha256":{"type":"string","pattern":"^[0-9A-Fa-f]{64}$"}},"required":["scope","subject","key"],"oneOf":[{"required":["text"]},{"required":["witness"]}]});
@@ -558,7 +572,12 @@ impl App {
                             schema["properties"][k] = json!({"type":"string"});
                         }
                     }
-                    tools.push(json!({"name":n,"inputSchema":schema}))
+                    let read = n != "remember";
+                    tools.push(
+                        json!({"name":n,"description":description,"inputSchema":schema,
+                        "annotations":{"readOnlyHint":read,"idempotentHint":read,
+                            "destructiveHint":false,"openWorldHint":false}}),
+                    )
                 }
                 json!({"tools":tools})
             }

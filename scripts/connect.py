@@ -23,6 +23,8 @@ HOSTS = (
     "cursor",
     "claude-desktop",
     "windsurf",
+    "opencode",
+    "openclaw",
 )
 SKILL = Path("skills/shilu-memory/SKILL.md")
 SOURCE = Path(__file__).resolve().parents[1] / SKILL
@@ -37,6 +39,8 @@ def host_paths(host, home):
         return home / ".claude.json", home / ".claude" / SKILL
     if host == "cursor":
         return home / ".cursor/mcp.json", home / ".cursor" / SKILL
+    if host == "opencode":
+        return home / ".config/opencode/opencode.json", None
     if host == "windsurf":
         return home / ".codeium/windsurf/mcp_config.json", None
     if host == "claude-desktop":
@@ -59,17 +63,20 @@ def unique_object(items):
     return result
 
 
-def json_config(old, entry):
+def json_config(old, entry, host):
+    key = "mcp" if host == "opencode" else "mcpServers"
     doc = json.loads(old, object_pairs_hook=unique_object) if old.strip() else {}
-    if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
-        raise ValueError("Expected JSON objects for config and mcpServers")
-    servers = doc.setdefault("mcpServers", {})
+    if not isinstance(doc, dict) or not isinstance(doc.get(key, {}), dict):
+        raise ValueError(f"Expected JSON objects for config and {key}")
+    servers = doc.setdefault(key, {})
+    if host == "opencode" and entry:
+        entry = dict(type="local", command=[entry["command"], *entry["args"]], enabled=True)
     if entry is None:
         if "shilu" not in servers:
             return old
         del servers["shilu"]
         if not servers:
-            del doc["mcpServers"]
+            del doc[key]
     elif servers.get("shilu") == entry:
         return old
     else:
@@ -138,6 +145,15 @@ def read_entry(host, text):
                     entry[k] = json.loads(v.strip())
         return entry or None
     doc = json.loads(text, object_pairs_hook=unique_object)
+    if host == "opencode":
+        servers = doc.get("mcp") if isinstance(doc, dict) else None
+        entry = servers.get("shilu") if isinstance(servers, dict) else None
+        if not isinstance(entry, dict) or entry.get("type") != "local" or not entry.get("enabled", True):
+            return None
+        argv = entry.get("command")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+            return None
+        return {"command": argv[0], "args": argv[1:]}
     servers = doc.get("mcpServers") if isinstance(doc, dict) else None
     return servers.get("shilu") if isinstance(servers, dict) else None
 
@@ -182,6 +198,9 @@ def status(args):
                 mode = "write-enabled" if "--allow-write" in entry["args"] else "read-only"
                 allow = flag_value(entry["args"], "--allow") or "file,clip"
                 print(f"PASS config: {config} (mode={mode}, allow={allow})")
+                missing = {"chatgpt", "claude"} - set(allow.split(","))
+                if missing:
+                    print("INFO chat imports outside this grant:", ", ".join(sorted(missing)))
 
     if skill is None:
         print("INFO skill: n/a (MCP-only host)")
@@ -263,12 +282,7 @@ def status(args):
     print(f"PASS status: {args.host} is connected and verified")
 
 
-def connect(args):
-    home = Path.home()
-    config, skill = host_paths(args.host, home)
-    for path in (config, skill):
-        if path is not None and path.is_symlink():
-            raise ValueError(f"Refusing to replace symlink {path}")
+def server_args(args):
     db, trust = (Path(p).expanduser().absolute() for p in (args.db, args.trust))
     binary = shutil.which(args.shilu) or Path(args.shilu).expanduser()
     command = str(Path(binary).absolute())
@@ -276,10 +290,25 @@ def connect(args):
     argv = flags + ["--allow", args.allow, "serve", "--stdio"]
     if args.allow_write:
         argv.append("--allow-write")
+    return db, trust, command, flags, argv
+
+
+def connect(args):
+    home = Path.home()
+    config, skill = host_paths(args.host, home)
+    for path in (config, skill):
+        if path is not None and path.is_symlink():
+            raise ValueError(f"Refusing to replace symlink {path}")
+    db, trust, command, flags, argv = server_args(args)
     entry = None if args.uninstall else {"command": command, "args": argv}
     existed = config.exists()
     old = config.read_bytes() if existed else b""
-    update = toml_config if args.host == "codex" else json_config
+    if args.host == "opencode" and config.with_suffix(".jsonc").exists():
+        raise ValueError("Cannot safely merge opencode.jsonc")
+
+    def update(old, entry):
+        return toml_config(old, entry) if args.host == "codex" else json_config(old, entry, args.host)
+
     new = update(old.decode("utf-8"), entry).encode("utf-8")
     template = SOURCE.read_bytes() if skill is not None else None
     installed = skill.read_bytes() if (skill is not None and skill.exists()) else None
@@ -297,11 +326,12 @@ def connect(args):
         # Formatting a JSON file can change every line. Never echo unrelated secrets.
         print("Config:", config)
         if entry is None:
-            print("Remove mcp_servers.shilu" if args.host == "codex" else "Remove mcpServers.shilu")
+            key = {"codex": "mcp_servers", "opencode": "mcp"}.get(args.host, "mcpServers")
+            print(f"Remove {key}.shilu")
         elif args.host == "codex":
             print(toml_config("", entry), end="")
         else:
-            print(json_config("", entry), end="")
+            print(update("", entry), end="")
     else:
         print("Config unchanged:", config)
     change_skill = False
@@ -342,7 +372,7 @@ def main():
     installed = Path(fallback).expanduser()
     parser.add_argument("--shilu", default=str(installed) if installed.is_file()
                         else shutil.which("shilu") or fallback)
-    parser.add_argument("--allow", default="file,clip")
+    parser.add_argument("--allow", default="file,clip,obsidian,session,decisions,chatgpt,claude")
     parser.add_argument("--allow-write", action="store_true", help="Enable MCP remember")
     parser.add_argument("--write", action="store_true", help="Apply the preview")
     mode = parser.add_mutually_exclusive_group()
@@ -352,8 +382,18 @@ def main():
                       help="Verify host config, binary, store, and live MCP handshake")
     args = parser.parse_args()
     if args.list_hosts:
-        print(*HOSTS, sep="\n")
+        for name in HOSTS:
+            print(name, "snippet" if name == "openclaw" else "automatic")
         return
+    if args.host == "openclaw":
+        if args.write or args.uninstall or args.init:
+            parser.error("OpenClaw is snippet-only. Initialize the store separately.")
+        if args.status:
+            parser.exit(1, "MANUAL OpenClaw (snippet only). Verify in OpenClaw Settings > MCP.\n")
+        _, _, command, _, argv = server_args(args)
+        print(json.dumps({"mcp": {"servers": {"shilu": dict(command=command, args=argv)}}}, indent=2))
+        return
+    print(f"Host {args.host} (automatic)")
     if args.status and args.write:
         parser.error("--status cannot be combined with --write")
     try:

@@ -147,6 +147,24 @@ fn stdio_tool_policy_and_frame_recovery() {
             assert_eq!(resp[8]["id"], 5);
             assert_eq!(resp[8]["result"]["tools"], resp[1]["result"]["tools"]);
             let tools = resp[1]["result"]["tools"].as_array().unwrap();
+            for (i, name) in ["locate", "resolve", "collect", "open", "remember"]
+                .iter()
+                .enumerate()
+            {
+                let tool = tools.iter().find(|tool| tool["name"] == *name);
+                let read = i < 4;
+                if !read && !write {
+                    assert!(tool.is_none());
+                    continue;
+                }
+                let tool = tool.unwrap();
+                assert!(!tool["description"].as_str().unwrap().trim().is_empty());
+                assert_eq!(
+                    tool["annotations"],
+                    json!({"readOnlyHint": read, "idempotentHint":read,
+                    "destructiveHint":false,"openWorldHint":false})
+                );
+            }
             let open = tools.iter().find(|tool| tool["name"] == "open").unwrap();
             for key in ["query", "ranges", "page_token"] {
                 assert!(open["inputSchema"]["properties"][key].is_object());

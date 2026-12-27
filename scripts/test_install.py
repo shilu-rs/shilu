@@ -25,11 +25,15 @@ HELPERS = ("scripts/connect.py", "scripts/import_sessions.py", "scripts/litmus_b
 OPTIONAL_HELPERS = ("skills/shilu-setup/SKILL.md", "docs/SETUP.md")
 
 
-def check(root, system, arch, target, binary, include_optional=True):
+def check(root, system, arch, target, binary, include_optional=True, checkout=False):
     name = f"shilu-v0.3.2-{target}"
     exe = "shilu.exe" if "windows" in target else "shilu"
     bundle_helpers = (*HELPERS, *OPTIONAL_HELPERS) if include_optional else HELPERS
     files = [(binary, exe), *((SCRIPTS.parent / file, file) for file in bundle_helpers)]
+    if include_optional and not checkout:
+        cli = root / "shilu-cli.pyz"
+        subprocess.run([sys.executable, SCRIPTS / "package_cli.py", cli], check=True)
+        files.append((cli, cli.name))
     if exe.endswith(".exe"):
         archive = root / (name + ".zip")
         with zipfile.ZipFile(archive, "w") as z:
@@ -43,7 +47,8 @@ def check(root, system, arch, target, binary, include_optional=True):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (root / "SHA256SUMS.txt").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
     env = dict(os.environ, SHILU_MIRROR=MIRROR, HOME=str(root), USERPROFILE=str(root),
-               PATH=str(root) + os.pathsep + os.environ["PATH"])
+               PATH=os.pathsep.join([str(root), str(Path(sys.executable).parent), os.environ["PATH"]]))
+    env.pop("SHILU_BIN", None)
     if os.name == "nt":
         stub = root / "test.ps1"
         stub.write_text("""
@@ -54,7 +59,7 @@ function Invoke-WebRequest {
     Add-Content -LiteralPath requests -Value $Uri
     Copy-Item -LiteralPath (Split-Path $Uri -Leaf) -Destination $OutFile
 }
-& $args[0] --cn
+if ($args.Count -gt 1) { & $args[0] --cn --with-cli } else { & $args[0] --cn }
 """, encoding="ascii")
         cmd = ["pwsh", "-NoProfile", "-File", stub, SCRIPTS / "install.ps1"]
     else:
@@ -68,6 +73,8 @@ cp "${3##*/}" "$2"''',
             path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
             path.chmod(0o700)
         cmd = ["sh", SCRIPTS / "install.sh", "--cn"]
+    if checkout:
+        cmd.append("--with-cli")
     dest = root / ".local/bin" / exe
     for valid in (True, False):
         if not valid:
@@ -86,6 +93,13 @@ cp "${3##*/}" "$2"''',
         if valid:
             assert b"Add to PATH" in p.stdout and b"--host codex --init --write" in p.stdout
             assert all(host in p.stdout for host in (b"workbuddy", b"claude-code", b"cursor"))
+            if include_optional:
+                launcher = dest.with_name("shilu-cli.cmd" if os.name == "nt" else "shilu-cli")
+                demo = [launcher, "demo"]
+                if exe != binary.name:
+                    demo.extend(["--binary", dest])
+                output = subprocess.check_output(demo, cwd=root, env=env, timeout=30)
+                assert b"B decrypted 0 bytes" in output and b"unknown_after_erasure" in output
             connect = [sys.executable, share / "scripts/connect.py", "--host", "codex", "--write"]
             if exe != binary.name:  # Simulated Windows bundle on a POSIX runner
                 connect.extend(["--shilu", dest])
@@ -115,6 +129,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         same_root = Path(tmp).resolve()
         target = TARGETS[-1] if os.name == "nt" else TARGETS[0]
-        check(same_root, *target, binary, include_optional=True)
+        check(same_root, *target, binary, include_optional=True, checkout=True)
         check(same_root, *target, binary, include_optional=False)
-    print("PASS installer archive layout, helpers, optional setup docs, stale downgrade cleanup, skill, PATH hint, init/uninstall, checksums and corrupt download rejection")
+    print("PASS packaged CLI demo, checkout CLI demo, installer archive layout, helpers, optional setup docs, stale downgrade cleanup, skill, PATH hint, init/uninstall, checksums and corrupt download rejection")

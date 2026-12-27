@@ -7,14 +7,15 @@ import sys
 from subprocess import SubprocessError
 
 from . import drop, precedents
+from .demo import demo
 from .init import IMPORTERS, bootstrap, import_assets
 from .process import discover_binary
-from .ui import serve
 
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="shilu-cli")
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("demo", help="Try a disposable offline store").add_argument("--binary")
     init = sub.add_parser("init")
     ingest = sub.add_parser("import")
     ingest.set_defaults(import_kind="all")
@@ -22,7 +23,8 @@ def parser() -> argparse.ArgumentParser:
     drop.add_inputs(capture)
     init.add_argument("--rightbrain")
     init.add_argument("--openai-base-url")
-    init.add_argument("--hosts", default="claude,codex,cursor,opencode")
+    init.add_argument("--hosts", default="claude,codex,cursor,opencode",
+                      help="Automatic: claude-code (claude), codex, cursor, windsurf, opencode. Snippet: openclaw.")
     init.add_argument("--home")
     init.add_argument("--dry-run", action="store_true")
     init.add_argument("--import", dest="import_kind", choices=[*IMPORTERS, "all"])
@@ -64,8 +66,11 @@ def main(argv=None) -> int:
             data={}
         print(json.dumps(data,ensure_ascii=False))
         return 0
-    if args.command in ("init", "import", "drop"):
+    if args.command in ("demo", "init", "import", "drop"):
         try:
+            if args.command == "demo":
+                demo(discover_binary(args.binary))
+                return 0
             if args.command == "init":
                 result = bootstrap(args)
             else:
@@ -96,6 +101,7 @@ def main(argv=None) -> int:
             client = MemoClient(binary, db, trust, grants)
             print(json.dumps(client.view(args.query, args.limit), ensure_ascii=False))
             return 0
+        from .ui import serve
         server = serve(binary, db, trust, args.host, args.port, namespaces=grants, signal_state=args.signal_state)
     except (OSError, ValueError, MemoError):
         print("Shilu view unavailable. Check the command, scope and store.", file=sys.stderr)

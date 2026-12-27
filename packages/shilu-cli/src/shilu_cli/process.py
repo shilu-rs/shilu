@@ -19,7 +19,8 @@ def discover_binary(explicit: str | None = None) -> str:
         candidates.append(explicit)
     if os.environ.get("SHILU_BIN"):
         candidates.append(os.environ["SHILU_BIN"])
-    candidates.extend([str(pathlib.Path.home() / ".local/bin/shilu"), "target/release/shilu"])
+    exe = "shilu.exe" if os.name == "nt" else "shilu"
+    candidates.extend([str(pathlib.Path.home() / ".local/bin" / exe), f"target/release/{exe}"])
     found = shutil.which("shilu")
     if found:
         candidates.append(found)

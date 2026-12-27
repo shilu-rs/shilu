@@ -47,7 +47,7 @@ def test_native_host_schemas_and_idempotence(tmp_path):
     assert wire(home) == preview
     binary = '/tools/测试 "📝"/shilu'
     args = ["--db", str(home / "db"), "--trust", str(home / "trust"),
-            "--allow", "file,clip,obsidian,session,decisions", "serve", "--stdio"]
+            "--allow", "file,clip,obsidian,session,decisions,chatgpt,claude", "serve", "--stdio"]
     stdio = {"command": binary, "args": args}
     claude, codex, cursor, opencode = paths
     for path in (claude, cursor):

@@ -1,13 +1,15 @@
 #!/bin/sh
-# sh scripts/install.sh [v0.3.2] [--cn | --from-source]
+# sh scripts/install.sh [v0.3.2] [--cn | --from-source] [--with-cli]
 # SHILU_MIRROR is an HTTPS prefix prepended to the full GitHub archive URL.
 set -eu
 tag=v0.3.2
 repo=https://github.com/shilu-rs/shilu
 mirror=${SHILU_MIRROR:-}
 source_build=no
+with_cli=no
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --with-cli) with_cli=yes ;;
         --cn) mirror=${mirror:-https://ghfast.top} ;;
         v*) tag=$1 ;;
         --tag) shift; tag=${1:?missing tag} ;;
@@ -28,6 +30,12 @@ share="$prefix/share/shilu"
 helpers="scripts/connect.py scripts/import_sessions.py scripts/litmus_benchmark.py skills/shilu-memory/SKILL.md"
 optional_helpers="skills/shilu-setup/SKILL.md docs/SETUP.md"
 if [ "$tag" = v0.2.0 ]; then helpers=''; fi
+
+if [ "$with_cli" = yes ]; then
+    # Explicit checkout mode also works with old binary-only releases.
+    scripts=$(dirname "$0")
+    python3 "$scripts/package_cli.py" "$tmp/shilu-cli.pyz"
+fi
 
 if [ "$source_build" = yes ]; then
     name=source
@@ -74,14 +82,14 @@ else
     case "$archive" in
         *.zip)
             unzip -Z1 "$tmp/$archive" > "$tmp/members"
-            for file in $optional_helpers; do
+            for file in $optional_helpers shilu-cli.pyz; do
                 if grep -Fxq "$name/$file" "$tmp/members"; then set -- "$@" "$name/$file"; fi
             done
             unzip -q "$tmp/$archive" "$@" -d "$tmp"
             ;;
         *)
             tar -tzf "$tmp/$archive" > "$tmp/members"
-            for file in $optional_helpers; do
+            for file in $optional_helpers shilu-cli.pyz; do
                 if grep -Fxq "$name/$file" "$tmp/members"; then set -- "$@" "$name/$file"; fi
             done
             tar -xzf "$tmp/$archive" -C "$tmp" "$@"
@@ -89,6 +97,18 @@ else
     esac
     chmod 755 "$tmp/$name/$exe"
     mv -f "$tmp/$name/$exe" "$prefix/bin/$exe"
+fi
+if [ "$with_cli" = yes ]; then
+    cp "$scripts/connect.py" "$tmp/$name/scripts/connect.py"
+elif [ -f "$tmp/$name/shilu-cli.pyz" ]; then
+    mv "$tmp/$name/shilu-cli.pyz" "$tmp/shilu-cli.pyz"
+elif [ "$source_build" = yes ] && [ -f "$tmp/$name/scripts/package_cli.py" ]; then
+    python3 "$tmp/$name/scripts/package_cli.py" "$tmp/shilu-cli.pyz"
+fi
+if [ -f "$tmp/shilu-cli.pyz" ]; then
+    chmod 755 "$tmp/shilu-cli.pyz"
+    mv -f "$tmp/shilu-cli.pyz" "$prefix/bin/shilu-cli"
+    echo 'Installed shilu-cli (Python 3.11+). Try ~/.local/bin/shilu-cli demo'
 fi
 for file in $helpers; do
     mkdir -p "$share/${file%/*}"
@@ -110,5 +130,5 @@ esac
 if [ -n "$helpers" ]; then
     echo 'python3 ~/.local/share/shilu/scripts/connect.py --host codex --init --write'
     echo 'python3 ~/.local/share/shilu/scripts/connect.py --host codex --status'
-    echo 'Other --host choices: workbuddy, claude-code, cursor, claude-desktop, windsurf'
+    echo 'Other --host choices: workbuddy, claude-code, cursor, claude-desktop, windsurf. See --list-hosts for modes.'
 fi

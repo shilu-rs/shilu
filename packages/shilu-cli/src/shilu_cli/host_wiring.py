@@ -15,10 +15,13 @@ _PATHS = {
     "claude": ".claude.json",
     "codex": ".codex/config.toml",
     "cursor": ".cursor/mcp.json",
+    "windsurf": ".codeium/windsurf/mcp_config.json",
     "opencode": ".config/opencode/opencode.json",
 }
-HOSTS = tuple(_PATHS)
-_TAIL = ["--allow", "file,clip,obsidian,session,decisions", "serve", "--stdio"]
+HOSTS = (*_PATHS, "openclaw")
+_OLD_GRANTS = "file,clip,obsidian,session,decisions"
+DEFAULT_GRANTS = _OLD_GRANTS + ",chatgpt,claude"
+_TAIL = ["--allow", DEFAULT_GRANTS, "serve", "--stdio"]
 
 # Remove only exact fields emitted by the old writer in the same config file.
 _OLD_PREFIX = "Shilu recall policy: use the local MCP locate tool for memory evidence. Keep this block stable across turns."
@@ -30,6 +33,8 @@ class WiringResult:
     host: str
     files: list[str]
     backups: list[str]
+    mode: str = "automatic"
+    snippet: dict | None = None
 
 
 def _servers(config: dict, key: str) -> dict:
@@ -40,7 +45,8 @@ def _servers(config: dict, key: str) -> dict:
 
 def _managed(args) -> bool:
     return (isinstance(args, list) and len(args) == 8 and all(isinstance(a, str) for a in args)
-            and args[0] == "--db" and args[2] == "--trust" and args[4:] == _TAIL)
+            and args[0] == "--db" and args[2] == "--trust" and args[4:] in (
+                _TAIL, ["--allow", _OLD_GRANTS, "serve", "--stdio"]))
 
 
 def _unique_object(pairs):
@@ -71,7 +77,9 @@ def _json_config(host: str, raw: bytes | None, command: str, args: list[str]) ->
         if server and (server.get("type", "stdio") != "stdio" or "url" in server
                        or not isinstance(server.get("command"), str) or not _managed(server.get("args"))):
             raise ValueError("conflicting shilu server")
-        server.update(type="stdio", command=command, args=args)
+        server.update(command=command, args=args)
+        if host != "windsurf":
+            server["type"] = "stdio"
     migrated = False
     if host == "cursor":
         if server.get("description") == _OLD_TAIL:
@@ -235,6 +243,7 @@ def _install(path: pathlib.Path, original: bytes | None, updated: bytes) -> list
 def wire_hosts(home: pathlib.Path, hosts: list[str], binary: str, db: pathlib.Path,
                trust: pathlib.Path, *, dry_run: bool = False) -> list[WiringResult]:
     """Validate the whole request first. Each changed file is published atomically."""
+    hosts = ["claude" if h == "claude-code" else h for h in hosts]
     unknown = sorted(set(hosts) - set(HOSTS))
     if unknown:
         raise ValueError(f"unknown hosts: {', '.join(unknown)}")
@@ -252,6 +261,9 @@ def wire_hosts(home: pathlib.Path, hosts: list[str], binary: str, db: pathlib.Pa
     args = ["--db", database, "--trust", trust_path, *_TAIL]
     plans = []
     for host in dict.fromkeys(hosts):
+        if host == "openclaw":
+            plans.append((host, None, None, None))
+            continue
         path = home / _PATHS[host]
         if str(path) in paths:
             raise ValueError(f"config overlaps a Shilu path: {path}")
@@ -273,6 +285,10 @@ def wire_hosts(home: pathlib.Path, hosts: list[str], binary: str, db: pathlib.Pa
 
     results = []
     for host, path, original, updated in plans:
+        if host == "openclaw":
+            entry = {"command": command, "args": args}
+            results.append(WiringResult(host, [], [], "snippet", {"mcp": {"servers": {"shilu": entry}}}))
+            continue
         backups = []
         if not dry_run and original != updated:
             backups = _install(path, original, updated)

@@ -1,124 +1,77 @@
-"""A loopback-only, uncached view of scoped Rust memos."""
+"""Loopback evidence workbench. Only Rust opens quotes or changes the store."""
 
 from __future__ import annotations
 
-from time import time_ns
 import json
-import sqlite3
 import pathlib
 import re
-from collections import deque
+import sqlite3
 import threading
-from subprocess import SubprocessError
+from collections import deque
+from contextlib import closing, contextmanager
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from subprocess import SubprocessError
+from time import time_ns
 
+from ._ui_assets import HTML, SCRIPT_HASH
 from .inbox import inbox
 from .process import require_success, run_shilu, writer_lock
 
-HTML = """<!doctype html><meta charset=utf-8><title>Shilu Workbench</title>
-<style>
-body{font:16px system-ui;margin:3rem auto;padding:0 1rem;max-width:52rem;color:#17202a}
-nav{display:flex;flex-wrap:wrap;gap:.4rem}
-input,button{padding:.5rem .75rem;font:inherit;border:1px solid #a5b5bd;border-radius:5px}
-button{background:#f6f9fa;color:#163846}button[aria-pressed=true]{background:#163846;color:white}
-input{width:60%}main{margin-top:1.5rem}button:disabled{opacity:.6}
-article{border-top:1px solid #d6dbe1;padding:1rem 0}
-pre{white-space:pre-wrap;overflow-wrap:anywhere}summary,button{cursor:pointer}
-</style>
-<h1>Shilu Workbench</h1>
-<nav><button data-view="view">Memos</button> <button data-view="inbox">Inbox</button>
-<button data-view="mutes">Muted Reminders</button></nav>
-<p>Local evidence · No instruction authority</p>
-<form autocomplete="off">
-<input type=search aria-label="Search memos" placeholder="Search memos" spellcheck=false>
-<button>Search</button></form>
-<main aria-live="polite"></main>
-<script>
-const main = document.querySelector('main'), input = document.querySelector('input');
-let generation = 0, view = 'view';
-const form = document.querySelector('form');
-for (const tab of document.querySelectorAll('nav button')) {
-  tab.onclick = () => {
-    view = tab.dataset.view;
-    form.hidden = view === 'mutes';
-    input.value = '';
-    input.placeholder = 'Search ' + tab.textContent;
-    input.setAttribute('aria-label',input.placeholder);
-    load();
-  };
-}
-function element(tag, text) {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  return node;
-}
-async function api(path, body) {
-  const options = body ? {method:'POST',headers:{'Content-Type':'application/json'},
-                          body:JSON.stringify(body)} : {};
-  const response = await fetch('/api/'+path, {cache:'no-store', ...options});
-  if (!response.ok) throw Error();
-  return response.json();
-}
-function action(label, work) {
-  const button = element('button',label), current = generation;
-  button.onclick = async () => {
-    button.disabled = true;
-    try {
-      await work(current);
-      if (current === generation) load();
-    } catch {
-      if (current === generation) main.textContent = 'Could not verify the result. Reload to check.';
-    }
-  };
-  return button;
-}
-async function load() {
-  const current = ++generation;
-  main.textContent = 'Loading…';
-  for (const tab of document.querySelectorAll('nav button'))
-    tab.setAttribute('aria-pressed',String(tab.dataset.view === view));
-  try {
-    const result = await api(view, view === 'mutes' ? null : {query:input.value});
-    if (current !== generation) return;
-    if (view === 'mutes') {
-      main.textContent = 'No muted or deferred reminders.';
-      for (const group of ['muted','backed_off']) {
-        for (const kind of result[group]) {
-          if (!main.children.length) main.replaceChildren();
-          const row = element('article',kind + (group === 'muted' ? ' · Muted ' : ' · Deferred '));
-          row.append(action('Restore', () => api('mutes/restore',{kind})));
-          main.append(row);
-        }
-      }
-      return;
-    }
-    main.textContent = result.enabled === false ? 'Inbox access is disabled.'
-                     : result.items.length ? '' : 'No matches.';
-    for (const {text, ...metadata} of result.items) {
-      const article = document.createElement('article'), proof = document.createElement('details');
-      proof.append(element('summary','Evidence'), element('pre', JSON.stringify(metadata,null,2)));
-      article.append(element('strong',metadata.result_kind || 'w='+metadata.w), element('pre',text), proof);
-      if (view === 'inbox') {
-        const {logical,tags} = metadata;
-        for (const part of metadata.ocr?.pages || []) {
-          article.append(element('strong','Derived OCR · '+part.page+' · '+part.backend),element('pre',part.text));
-        }
-        article.append(element('p',tags.join(' · ')),action('Erase…',async token => {
-          const {plan,target_count} = await api('erase/preview',{logical});
-          if (token === generation && confirm('Permanently erase '+target_count+' target(s), including all parts?'))
-            await api('erase/confirm',{logical,plan});
-        }));
-      }
-      main.append(article);
-    }
-  } catch {
-    if (current === generation) main.textContent = 'View unavailable.';
-  }
-}
-document.querySelector('form').onsubmit = e => {e.preventDefault(); load()};
-window.onpagehide = () => {++generation; main.replaceChildren(); input.value = ''};
-window.onpageshow = load;
-</script>"""
+_FAILURES = (OSError, RuntimeError, SubprocessError, sqlite3.Error, ValueError,
+             KeyError, TypeError, IndexError, OverflowError, RecursionError)
+
+
+def _readonly(path):
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA trusted_schema=OFF")
+    db.execute("BEGIN")
+    return closing(db)
+
+
+def _head(db):
+    row = db.execute("SELECT s,lower(hex(chain_root)) FROM batch ORDER BY s DESC LIMIT 1").fetchone()
+    epoch = db.execute("SELECT coalesce(max(v),0) FROM revocation").fetchone()[0]
+    return (row[0], row[1], epoch) if row else (0, None, epoch)
+
+
+def _check(condition):
+    if not condition:
+        raise RuntimeError("inconsistent proof")
+
+
+def _active(index, action, now):
+    # Consult Rust's materialized valid-time slice, including surviving RETIRE edges.
+    row = index.execute("""
+        SELECT m.a,m.challenged FROM actions a JOIN state_slice x USING(scope,subject,key)
+        LEFT JOIN state_member m ON m.bundle_id=x.bundle_id AND m.a=a.a
+        WHERE a.a=? AND x.valid_from<=? AND (x.valid_to IS NULL OR x.valid_to>?)
+    """, (action, now, now)).fetchone()
+    _check(row is not None)
+    return "inactive" if row[0] is None else "challenged" if row[1] else "active"
+
+
+def _actions(db, index, w, now):
+    actions = []
+    for a in db.execute("""
+        SELECT a,op,target_a,valid_from,valid_to FROM authority_action
+        WHERE basis_w=? OR value_w=? ORDER BY a
+    """, (w, w)):
+        op = {1: "ASSERT", 2: "RETIRE", 3: "CHALLENGE", 4: "REINSTATE"}[a["op"]]
+        state = None
+        if a["valid_from"] > now:
+            state = "scheduled"
+        elif a["valid_to"] is not None and a["valid_to"] <= now:
+            state = "expired"
+        elif op == "ASSERT":
+            state = _active(index, a["a"], now)
+            if state == "inactive" and db.execute("""
+                SELECT 1 FROM authority_action WHERE target_a=? AND op=2 AND valid_from<=?
+            """, (a["a"], now)).fetchone():
+                state = "retired"
+        actions.append(dict(id=a["a"], op=op, target=a["target_a"], state=state))
+    return actions
 
 
 def _unique(pairs):
@@ -158,13 +111,13 @@ class Workbench:
         with self._writer():
             return dict(enabled=True, items=inbox(self.binary, self.db, self.trust, query, limit))
 
-    def _command(self, *args: str) -> str:
+    def _command(self, *args: str, input_text=None) -> str:
         return require_success(
             run_shilu(
                 self.binary,
                 self.db,
                 self.trust,
-                ["--allow=" + ",".join(self.client.namespaces), *args],
+                ["--allow=" + ",".join(self.client.namespaces), *args], input_text=input_text,
             )
         )
 
@@ -173,20 +126,173 @@ class Workbench:
             raise PermissionError("namespace required")
         return writer_lock(self.db)
 
+    def status(self):
+        with _readonly(self.db) as db:
+            seq, _, epoch = _head(db)
+            return dict(revocation_epoch=epoch, sequence=seq)
+
+    def _frame(self, op, head, **request):
+        data = self._command(op, "--json", "-", input_text=json.dumps(dict(request, cursor=head[1])))
+        frame = json.loads(data, object_pairs_hook=_unique)
+        _check((frame["searchable_s"], frame["cursor"], frame["revocation_epoch"]) == head)
+        return frame
+
+    @contextmanager
+    def _projection(self, head):
+        with _readonly(pathlib.Path(str(self.db) + ".read") / "read.db") as connection:
+            stamp = connection.execute("SELECT s,lower(hex(root)),epoch FROM manifest").fetchone()
+            _check(stamp and tuple(stamp) == head)
+            yield connection
+
+    def _quote(self, row, head):
+        # Physical coordinates come from the witness. Open offsets are quote-relative.
+        data = bytearray()
+        digest = None
+        length = row["end_byte"] - row["start_byte"]
+        while len(data) < length:
+            frame = self._frame("open", head, witness=row["w"], offset=len(data), length=2048)
+            part, = frame["evidence"]
+            digest = digest or part["quote_sha256"]
+            _check(part["w"] == row["w"] and part["namespace"] == row["namespace"]
+                   and part["source"] == row["source"] and part["kind"] == 1
+                   and part["instruction_authority"] == "none" and not part["derived"]
+                   and part["total_bytes"] == length and part["offset"] == len(data)
+                   and part["quote_sha256"] == digest)
+            chunk = part["text"].encode() if "text" in part else bytes.fromhex(part["bytes_hex"])
+            _check(chunk and sha256(chunk).hexdigest() == part["range_sha256"])
+            data.extend(chunk)
+        _check(len(data) == length and sha256(data).hexdigest() == digest)
+        return dict(row, text=data.decode(), quote_sha256=digest, observed_us=part["observed_us"],
+                    head_erased=part.get("head_erased", False), is_latest=part.get("is_latest", True))
+
+    def timeline(self, query="", limit=20, start=0):
+        if (type(limit) is not int or not 1 <= limit <= 64 or type(start) is not int
+                or not 0 <= start < 2**63 or not isinstance(query, str)
+                or len(query.encode()) > 4096 or "\0" in query):
+            raise ValueError("invalid timeline request")
+        with self._writer(), _readonly(self.db) as db:
+            head = _head(db)
+            args = list(self.client.namespaces)
+            where = "r.namespace IN (" + ",".join("?" for _ in args) + ")"
+            more = None
+            if query.strip() and head[0]:
+                frame = self._frame("locate", head, query=query, kind=1, order="recent",
+                                    fields="index", limit=limit, start=start)
+                hits = [item["w"] for item in frame["evidence"]]
+                where += " AND w.w IN (" + ",".join("?" for _ in hits) + ")"
+                args.extend(hits)
+                more = frame.get("next_start")
+                if more is not None and not start < more <= 1024:
+                    more = None
+            elif start:
+                where += " AND w.w < ?"
+                args.append(start)
+            rows = db.execute(f"""
+                SELECT w.w,w.start_byte,w.end_byte,b.recorded_us,r.namespace,
+                       lower(hex(r.source)) source,lower(hex(u.logical_record)) logical
+                FROM witness w JOIN unit u ON w.u=u.u JOIN unit_key k ON k.u=u.u
+                JOIN revision r ON w.r=r.r JOIN batch b ON w.s=b.s
+                WHERE k.status=0 AND r.access_label='local' AND w.kind=1 AND {where}
+                ORDER BY w.w DESC LIMIT ?
+            """, [*args, limit + 1]).fetchall()
+            if len(rows) > limit:
+                more = rows[limit - 1]["w"]
+            items = [self._quote(row, head) for row in rows[:limit]]
+            if items:
+                now = time_ns() // 1000
+                with self._projection(head) as index:
+                    for item in items:
+                        item["actions"] = _actions(db, index, item["w"], now)
+            return dict(items=items, revocation_epoch=head[2], next_start=more)
+
     def erase_preview(self, logical: str) -> dict:
         with self._writer():
             output = self._command("forget", "--logical", logical)
-        line = output.strip().splitlines()[-1]
-        parts = dict(item.split("=", 1) for item in line.split() if "=" in item)
-        return {"logical": logical, "target_count": int(parts["targets"]), "plan": parts["plan"]}
+        match = re.fullmatch(r"targets=([1-9]\d*) plan=([a-f0-9]{64})", output.strip())
+        _check(match)
+        return {"logical": logical, "target_count": int(match[1]), "plan": match[2]}
+
+    def _retired(self, db, index, seq):
+        # Only consider chains touched by this erasure and visible to this reader.
+        now = time_ns() // 1000
+        rows = db.execute("""
+            WITH affected AS (
+                SELECT DISTINCT scope,subject,key FROM authority_action a
+                JOIN witness w ON a.basis_w=w.w JOIN unit_key k ON k.u=w.u
+                WHERE k.destroyed_s=?
+            )
+            SELECT DISTINCT a.a,r.namespace,r.access_label FROM affected
+            JOIN authority_action a USING(scope,subject,key)
+            JOIN authority_action t ON t.target_a=a.a AND t.op=2 AND t.valid_from<=?
+            JOIN witness w ON w.w=a.value_w JOIN revision r ON r.r=w.r
+            WHERE a.op=1 AND a.valid_from<=? AND (a.valid_to IS NULL OR a.valid_to>?)
+              AND t.authority>=a.authority
+              AND NOT EXISTS (
+                SELECT 1 FROM authority_action q JOIN witness qw ON q.basis_w=qw.w
+                JOIN unit_key qk ON qw.u=qk.u
+                WHERE q.op=4 AND q.target_a=a.a AND q.authority>=a.authority AND qk.status=0
+                  AND q.a>t.a AND q.valid_from<=? AND (q.valid_to IS NULL OR q.valid_to>?)
+              )
+            ORDER BY a.a
+        """, (seq, now, now, now, now, now))
+        retired = []
+        for row in rows:
+            if row["namespace"] in self.client.namespaces and row["access_label"] == "local":
+                _check(_active(index, row["a"], now) == "inactive")
+                retired.append(row["a"])
+        return retired
+
+    def _requery(self, logical, plan):
+        verification = self._command("verify").strip()
+        with _readonly(self.db) as db:
+            head = _head(db)
+            _check(verification.startswith(f"PASS seq={head[0]} root={head[1]} "))
+            rev = db.execute("""
+                SELECT s,v,lower(hex(journal_hash)) FROM revocation WHERE selector=? AND plan_hash=?
+            """, (bytes.fromhex(logical), bytes.fromhex(plan))).fetchone()
+            _check(rev is not None)
+            seq, epoch, journal = rev
+            rows = db.execute("""
+                SELECT u.u,w.w,r.namespace,r.access_label,k.status FROM unit_key k
+                JOIN unit u ON k.u=u.u JOIN revision r ON r.r=u.r LEFT JOIN witness w ON w.u=u.u
+                WHERE k.destroyed_s=? ORDER BY w.w
+            """, (seq,)).fetchall()
+            _check(rows and all(r["status"] == 1 and r["namespace"] in self.client.namespaces
+                                and r["access_label"] == "local" for r in rows))
+            witnesses = [r["w"] for r in rows if r["w"] is not None]
+            _check(witnesses)
+            decrypted = 0
+            for w in witnesses:
+                frame = self._frame("open", head, witness=w, offset=0, length=4096)
+                decrypted += frame["body_bytes_decrypted"]
+                _check(frame["evidence"] == [] and decrypted == 0 and frame["pieces"] == 0
+                       and frame["metadata_bytes_decrypted"] == 0)
+            with self._projection(head) as index:
+                retired = self._retired(db, index, seq)
+            return dict(verify=verification, revocation_epoch=epoch, current_epoch=head[2],
+                        erased_count=len({r["u"] for r in rows}), journal=journal, sequence=seq,
+                        witnesses=witnesses, bytes_decryptable=decrypted, retired_actions=retired, verified=True)
+
+    def erase_verify(self, logical, plan):
+        with self._writer():
+            return self._requery(logical, plan)
 
     def erase_confirm(self, logical: str, plan: str) -> dict:
         with self._writer():
-            receipt = self._command("forget", "--logical", logical, "--expected", plan)
-            verification = self._command("verify")
-        with self.lock:
-            self.events.append({"type": "erasure"})
-        return {"logical": logical, "plan": plan, "receipt": receipt.strip(), "verify": verification.strip()}
+            receipt = self._command("forget", "--logical", logical, "--expected", plan).strip()
+            with self.lock:
+                self.events.append({"type": "erasure"})
+            # A failed follow-up must never lose an already committed receipt.
+            result = dict(logical=logical, plan=plan, receipt=receipt, verify="", verified=False)
+            try:
+                proof = self._requery(logical, plan)
+                _check(receipt == (f"targets={proof['erased_count']} plan={plan}\n"
+                                   f"revoked seq={proof['sequence']} epoch={proof['revocation_epoch']} "
+                                   f"journal={proof['journal']}"))
+                result.update(proof)
+            except _FAILURES:
+                pass
+            return result
 
 
 def serve(
@@ -225,6 +331,9 @@ def serve(
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "default-src 'none'; connect-src 'self'; "
+                             "style-src 'unsafe-inline'; script-src 'sha256-" + SCRIPT_HASH +
+                             "'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             self.end_headers()
             self.wfile.write(data)
 
@@ -233,12 +342,13 @@ def serve(
                 return self._send(403, "{}")
             if self.path == "/":
                 return self._send(200, HTML, "text/html; charset=utf-8")
-            views = {"/api/overview": workbench.overview, "/api/view": workbench.overview,
+            views = {"/api/status": workbench.status, "/api/timeline": workbench.timeline,
+                     "/api/overview": workbench.overview, "/api/view": workbench.overview,
                      "/api/mutes": workbench.mutes, "/api/inbox": workbench.inbox}
             if self.path in views:
                 try:
                     return self._send(200, json.dumps(views[self.path]()))
-                except (OSError, ValueError, RuntimeError, SubprocessError, sqlite3.Error):
+                except _FAILURES:
                     return self._send(502, '{"error":"view unavailable"}')
             if self.path == "/api/events":
                 with workbench.lock:
@@ -257,7 +367,7 @@ def serve(
                 payload = json.loads(self.rfile.read(length), object_pairs_hook=_unique)
                 if not isinstance(payload, dict):
                     raise ValueError
-                if self.path in ("/api/erase/preview", "/api/erase/confirm"):
+                if self.path in ("/api/erase/preview", "/api/erase/confirm", "/api/erase/verify"):
                     fields = {"logical"} if self.path.endswith("/preview") else {"logical", "plan"}
                     if payload.keys() != fields or any(
                         not isinstance(value, str) or re.fullmatch(r"[0-9a-fA-F]{64}", value) is None
@@ -272,6 +382,12 @@ def serve(
                     if payload.keys() - {"query", "limit"}:
                         raise ValueError
                     result = (workbench.inbox if self.path == "/api/inbox" else workbench.overview)(**payload)
+                elif self.path == "/api/timeline":
+                    if payload.keys() - {"query", "limit", "start"}:
+                        raise ValueError
+                    result = workbench.timeline(**payload)
+                elif self.path == "/api/erase/verify":
+                    result = workbench.erase_verify(**payload)
                 elif self.path == "/api/erase/preview":
                     result = workbench.erase_preview(str(payload["logical"]))
                 elif self.path == "/api/erase/confirm":
@@ -281,7 +397,7 @@ def serve(
                 self._send(200, json.dumps(result))
             except (ValueError, KeyError, RecursionError):
                 self._send(400, '{"error":"invalid request"}')
-            except (OSError, RuntimeError, SubprocessError, sqlite3.Error):
+            except _FAILURES:
                 self._send(502, '{"error":"command unavailable"}')
 
     server = ThreadingHTTPServer((host, port), Handler)

@@ -1,5 +1,4 @@
 <div align="center">
-
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
@@ -20,17 +19,36 @@ Local AI memory in a single 5.9 MB Rust + SQLite binary: **verbatim storage, dir
   <img src="https://img.shields.io/badge/write%20cost-0%20LLM%20tokens-b45309.svg?style=flat-square" alt="0 Write LLM Tokens">
   <img src="https://img.shields.io/badge/text%20vectors-0%20required-0284c7.svg?style=flat-square" alt="0 Text Vectors">
 </p>
+</div>
+
+## Install and try the offline demo
+
+Requires Python 3.11+. Run the block for your OS from the root of the unpacked [source tree](https://github.com/shilu-rs/shilu/archive/refs/heads/main.zip). The installer verifies the prebuilt kernel and packages the CLI locally. The demo uses a disposable store and leaves host settings alone.
+
+**macOS / Linux**
+
+```sh
+sh scripts/install.sh --with-cli && export PATH="$HOME/.local/bin:$PATH" && shilu-cli demo
+```
+
+**Windows x64 · PowerShell**
+
+```powershell
+& .\scripts\install.ps1 --with-cli
+$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+shilu-cli demo
+```
+
+The demo opens the original, approves A, replaces it with B, erases B and rebuilds the index. Look for `B decrypted 0 bytes` and `unknown_after_erasure`. A is still history and stays retired. See the [licensing FAQ](LICENSING_FAQ.md).
 
 <p>
-  <strong><a href="#60-second-zero-compile-setup">60s Setup</a></strong> ·
+  <strong><a href="#60-second-zero-compile-setup">Connect a host</a></strong> ·
   <strong><a href="#auditable-benchmarks">Auditable Benchmarks</a></strong> ·
   <strong><a href="#hardware--setup-recommendations">Hardware &amp; Config</a></strong> ·
   <strong><a href="#why-zero-vectors-and-zero-summaries-win">How It Works</a></strong> ·
   <strong><a href="docs/SETUP.md">Setup Guide</a></strong> ·
   <strong><a href="README.zh-CN.md">简体中文</a></strong>
 </p>
-
-</div>
 
 <p align="center">
   <img src="docs/assets/shilu-v032-story-en.svg" alt="Shilu v0.3.2 5-second proof: Mon approve A, Tue retire A and adopt B, Thu hard-erase B, Fri new session blocks DELETE FROM tenants and retired Plan A never resurrects" width="900" />
@@ -121,63 +139,40 @@ python3 scripts/smoke_180s.py --binary target/release/shilu   # End-to-end offli
   <img src="docs/assets/shilu-v032-ecosystem-en.svg" alt="Shilu v0.3.2 zero-friction ecosystem: 60-second import, single 5.9 MB binary, standard MCP for every AI client" width="900" />
 </p>
 
-No Rust compiler, no Docker, no vector DB — **runs full speed on any 8 GB CPU laptop** and works with **Claude Code, Codex, Cursor, Windsurf, Hermes, DeepSeek Harness, OpenClaw, OpenCode, Cherry Studio, Cline, VS Code, Zed, Claude Desktop, WorkBuddy**:
+**Automatic setup** supports Claude Code (`claude-code`), Codex, Cursor, Windsurf and OpenCode. **OpenClaw is snippet-only.** Merge `mcp.servers.shilu` into your configuration and check Settings → MCP. No file is written and no automatic connection is claimed.
 
-### Option A · Paste one prompt to your coding agent (zero manual commands)
-
-> *"Follow [skills/shilu-setup/SKILL.md](skills/shilu-setup/SKILL.md) in `shilu-rs/shilu` to install the prebuilt Shilu v0.3.2 binary, initialize `~/.shilu`, wire it into your MCP config, and verify 10/10 offline litmus checks."*
-
-### Option B · One-line install + 5-second proof + connect host
-
-**macOS / Linux** *(SHA-256 verified; add `--cn` for China mirror; Homebrew supported)*
+The example uses Codex. Substitute your host and review the preview before applying. Status checks the config, store and stdio handshake. Default read-only access covers `file,clip,obsidian,session,decisions,chatgpt,claude`. Hosts may send retrieved text to their models. To restrict access, add `--allow file,clip` to both preview and write commands.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.sh | sh
-# Or Homebrew (once tap formula is live): brew install shilu-rs/tap/shilu
-
-# 5-second isolated litmus proof (approve A → retire A & adopt B → erase B → A stays dead)
-python3 ~/.local/share/shilu/scripts/litmus_benchmark.py "$(command -v shilu)"
-
-# Wire your agent host (codex / claude-code / claude-desktop / cursor / workbuddy / windsurf)
-python3 ~/.local/share/shilu/scripts/connect.py --host codex --init --write
+connector="$HOME/.local/share/shilu/scripts/connect.py"
+python3 "$connector" --list-hosts
+python3 "$connector" --host codex
+python3 "$connector" --host codex --init --write
+python3 "$connector" --host codex --status
 ```
-
-**Windows x64 (PowerShell)**
 
 ```powershell
-irm https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.ps1 | iex
-python "$env:USERPROFILE\.local\share\shilu\scripts\litmus_benchmark.py" (Get-Command shilu).Source
-python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --init --write
+$connector = "$env:USERPROFILE\.local\share\shilu\scripts\connect.py"
+python "$connector" --host codex
+python "$connector" --host codex --init --write
+python "$connector" --host codex --status
 ```
 
-### Option C · Universal 6-line MCP config (Hermes / DeepSeek Harness / OpenClaw / Cherry Studio)
+Print the OpenClaw snippet with `python3 "$connector" --host openclaw`. For an existing store, keep its original `--db` and `--trust`. See the [setup guide](docs/SETUP.md).
 
-Download the single `shilu` binary from [Releases](https://github.com/shilu-rs/shilu/releases), run `shilu --db ~/.shilu/canonical.db --trust ~/.shilu/trust init`, and paste 6 lines (zero Python required):
+### Import chat history
 
-```json
-{
-  "mcpServers": {
-    "shilu": {
-      "command": "shilu",
-      "args": ["--db", "~/.shilu/canonical.db", "--trust", "~/.shilu/trust", "serve", "--stdio"]
-    }
-  }
-}
-```
-
-> **Pure CLI mode (zero MCP)**, **12-harness instruction map**, and **opt-in switches to disable competing Claude Code / Codex / Gemini CLI / Copilot / Kiro auto-memory**: see [docs/SETUP.md](docs/SETUP.md). Install the verify-before-answering recall skill: `npx skills add shilu-rs/shilu --skill shilu-memory`.
-
-### Don't start with an empty store (1-minute import + drop box + local UI)
+Initialize the store above first. On macOS / Linux, choose the import line you need and use your actual filename. Direct JSON, export directories and ZIPs are supported. Only `conversations.json` and `memories.json` are read from ZIPs, up to 512 MiB combined uncompressed. Pass explicit grants when querying the native CLI directly.
 
 ```sh
-# Import ChatGPT / Claude official exports or your Obsidian vault
-shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --chatgpt ~/Downloads/chatgpt-export.zip
-shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --claude  ~/Downloads/claude-export.zip
-shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --obsidian ~/Documents/Vault
-
-# Capture clipboard/files in one step & open the offline local UI (127.0.0.1:8765)
-shilu-cli drop --db ~/.shilu/canonical.db --trust ~/.shilu/trust --clipboard
-shilu-cli ui   --db ~/.shilu/canonical.db --trust ~/.shilu/trust --allow file,clip,inbox
+db="$HOME/.shilu/canonical.db"
+trust="$HOME/.shilu/trust"
+shilu-cli import --db "$db" --trust "$trust" --chatgpt "$HOME/Downloads/chatgpt-export.zip"
+shilu-cli import --db "$db" --trust "$trust" --claude "$HOME/Downloads/claude-export.zip"
+shilu-cli import --db "$db" --trust "$trust" --obsidian "$HOME/Documents/Vault"
+shilu --db "$db" --trust "$trust" --allow chatgpt,claude,obsidian locate "Orchid"
+shilu-cli drop --db "$db" --trust "$trust" --clipboard
+shilu-cli ui --db "$db" --trust "$trust" --allow file,clip,obsidian,session,decisions,chatgpt,claude,inbox
 ```
 
 ---

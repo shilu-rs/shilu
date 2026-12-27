@@ -1,5 +1,4 @@
 <div align="center">
-
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
@@ -20,17 +19,36 @@
   <img src="https://img.shields.io/badge/写期成本-0%20LLM%20Token-b45309.svg?style=flat-square" alt="0 Write LLM Tokens">
   <img src="https://img.shields.io/badge/纯文本向量-0%20依赖-0284c7.svg?style=flat-square" alt="0 Text Vectors">
 </p>
+</div>
+
+## 安装并运行离线演示
+
+需要 Python 3.11+。在[源码包](https://github.com/shilu-rs/shilu/archive/refs/heads/main.zip)解压后的根目录运行下方对应命令。安装器校验预编译内核，并从当前源码打包 CLI。演示只用临时库，不改宿主配置。
+
+**macOS / Linux**
+
+```sh
+sh scripts/install.sh --with-cli && export PATH="$HOME/.local/bin:$PATH" && shilu-cli demo
+```
+
+**Windows x64 · PowerShell**
+
+```powershell
+& .\scripts\install.ps1 --with-cli
+$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+shilu-cli demo
+```
+
+演示会查回原件、批 A、改 B、删 B 并重建索引。核对输出中的 `B decrypted 0 bytes` 和 `unknown_after_erasure`。A 仍可作为历史查阅，不再生效。见[许可常见问题](LICENSING_FAQ.md)。
 
 <p>
-  <strong><a href="#60-秒零编译上手">60 秒上手</a></strong> ·
+  <strong><a href="#60-秒零编译上手">连接宿主</a></strong> ·
   <strong><a href="#可审计跑分">可审计跑分</a></strong> ·
   <strong><a href="#硬件与配置推荐">硬件与配置</a></strong> ·
   <strong><a href="#为什么零向量零摘要反而更准">核心机制</a></strong> ·
   <strong><a href="docs/SETUP.md">接入指南</a></strong> ·
   <strong><a href="README.md">English</a></strong>
 </p>
-
-</div>
 
 <p align="center">
   <img src="docs/assets/shilu-v032-story-zh.svg" alt="实录 Shilu v0.3.2 5 秒看懂：周一批 A、周二废 A 改批 B、周四硬擦除 B、周五新会话拦住 DELETE FROM tenants 且废案 A 永不复活" width="900" />
@@ -121,63 +139,40 @@ python3 scripts/smoke_180s.py --binary target/release/shilu   # 端到端离线�
   <img src="docs/assets/shilu-v032-ecosystem-zh.svg" alt="实录 Shilu v0.3.2 零摩擦生态图：1 分钟导入旧记录、5.9 MB 单文件本地真源、标准 MCP 通吃主流 AI 工具" width="900" />
 </p>
 
-无需 Rust 编译器、无需 Docker、无需向量库，**普通 8 GB 轻薄本纯 CPU 即装即用**；原生通吃 **Claude Code、Codex、Cursor、Windsurf、Hermes、DeepSeek Harness、OpenClaw、OpenCode、Cherry Studio、Cline、VS Code、Zed、Claude Desktop、WorkBuddy**：
+**自动接线**支持 Claude Code（`claude-code`）、Codex、Cursor、Windsurf 和 OpenCode。**OpenClaw 只生成配置片段**，将 `mcp.servers.shilu` 合并到自己的配置，再到 Settings → MCP 核对。它不会写入配置，也不会报告自动接线成功。
 
-### 方式 A · 复制 1 句话发给你的 AI 助手（零手敲命令）
-
-> *“帮我按 `shilu-rs/shilu` 的 [skills/shilu-setup/SKILL.md](skills/shilu-setup/SKILL.md) 安装预编译版 Shilu v0.3.2，初始化 `~/.shilu`，接进当前 MCP 配置，并运行 10 题离线照妖镜验证通过。”*
-
-### 方式 B · 一行安装 + 5 秒自证 + 接入宿主
-
-**macOS / Linux**（自动校验 SHA-256；国内加速加 `--cn`；支持 Homebrew）
+下面用 Codex 演示。把 `codex` 换成目标宿主，确认预览再执行写入。自检读取配置、验证库并握手。默认授权宿主只读 `file,clip,obsidian,session,decisions,chatgpt,claude`，宿主可将检索内容发给自己的模型。需要缩小范围时，在预览和写入命令中都加 `--allow file,clip`。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.sh | sh -s -- --cn
-# 或 Homebrew（待 tap 发布后）：brew install shilu-rs/tap/shilu
-
-# 5 秒隔离临时库自证（批准 A → 改批 B → 擦除 B → A 永不复活）
-python3 ~/.local/share/shilu/scripts/litmus_benchmark.py "$(command -v shilu)"
-
-# 接入编码宿主（支持 codex / claude-code / claude-desktop / cursor / workbuddy / windsurf）
-python3 ~/.local/share/shilu/scripts/connect.py --host codex --init --write
+connector="$HOME/.local/share/shilu/scripts/connect.py"
+python3 "$connector" --list-hosts
+python3 "$connector" --host codex
+python3 "$connector" --host codex --init --write
+python3 "$connector" --host codex --status
 ```
-
-**Windows x64（PowerShell）**
 
 ```powershell
-irm https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.ps1 | iex
-python "$env:USERPROFILE\.local\share\shilu\scripts\litmus_benchmark.py" (Get-Command shilu).Source
-python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --init --write
+$connector = "$env:USERPROFILE\.local\share\shilu\scripts\connect.py"
+python "$connector" --host codex
+python "$connector" --host codex --init --write
+python "$connector" --host codex --status
 ```
 
-### 方式 C · 任意 MCP 客户端 6 行即连（Hermes / DeepSeek Harness / OpenClaw / Cherry Studio）
+单独输出 OpenClaw 片段可用 `python3 "$connector" --host openclaw`。已有库请沿用原来的 `--db` 和 `--trust`。更多选项见[接入指南](docs/SETUP.md)。
 
-从 [Releases](https://github.com/shilu-rs/shilu/releases) 下载单文件 `shilu`，初始化 `shilu --db ~/.shilu/canonical.db --trust ~/.shilu/trust init` 后粘贴 6 行即可（零 Python 依赖）：
+### 导入聊天记录
 
-```json
-{
-  "mcpServers": {
-    "shilu": {
-      "command": "shilu",
-      "args": ["--db", "~/.shilu/canonical.db", "--trust", "~/.shilu/trust", "serve", "--stdio"]
-    }
-  }
-}
-```
-
-> **零 MCP 纯 CLI 模式**、**12 大宿主规则路径**与**关闭 Claude Code / Codex / Gemini CLI / Copilot / Kiro 竞争性 Auto-Memory 的精确开关**见 [docs/SETUP.md](docs/SETUP.md)；一行装“先核原件再回答”召回规范：`npx skills add shilu-rs/shilu --skill shilu-memory`。
-
-### 1 分钟告别“空记忆库”（迁入旧记录 + 随手丢 + 本地工作台）
+首次使用先按上面步骤建库。下例适用于 macOS / Linux，按需选一条导入命令并替换为实际文件名。支持原始 JSON、导出目录和 ZIP。ZIP 仅读取 `conversations.json`、`memories.json`，两者解压后合计上限 512 MiB。原生 CLI 直接查询时显式指定授权。
 
 ```sh
-# 一键迁入 ChatGPT / Claude 官方导出包或 Obsidian 笔记库
-shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --chatgpt ~/Downloads/chatgpt-export.zip
-shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --claude  ~/Downloads/claude-export.zip
-shilu-cli import --db ~/.shilu/canonical.db --trust ~/.shilu/trust --obsidian ~/Documents/Vault
-
-# 随手收集剪贴板 / 文件，并打开纯本地离线界面（127.0.0.1:8765）
-shilu-cli drop --db ~/.shilu/canonical.db --trust ~/.shilu/trust --clipboard
-shilu-cli ui   --db ~/.shilu/canonical.db --trust ~/.shilu/trust --allow file,clip,inbox
+db="$HOME/.shilu/canonical.db"
+trust="$HOME/.shilu/trust"
+shilu-cli import --db "$db" --trust "$trust" --chatgpt "$HOME/Downloads/chatgpt-export.zip"
+shilu-cli import --db "$db" --trust "$trust" --claude "$HOME/Downloads/claude-export.zip"
+shilu-cli import --db "$db" --trust "$trust" --obsidian "$HOME/Documents/Vault"
+shilu --db "$db" --trust "$trust" --allow chatgpt,claude,obsidian locate "Orchid"
+shilu-cli drop --db "$db" --trust "$trust" --clipboard
+shilu-cli ui --db "$db" --trust "$trust" --allow file,clip,obsidian,session,decisions,chatgpt,claude,inbox
 ```
 
 ---

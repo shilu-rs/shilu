@@ -15,6 +15,8 @@ from .process import discover_binary
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="shilu-cli")
     sub = p.add_subparsers(dest="command", required=True)
+    from . import litmus
+    litmus.configure(sub.add_parser("litmus", help="Run five independent memory probes"))
     sub.add_parser("demo", help="Try a disposable offline store").add_argument("--binary")
     init = sub.add_parser("init")
     ingest = sub.add_parser("import")
@@ -50,6 +52,8 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
+    if args.command == "litmus":
+        return args.run_litmus(args)
     if args.command in ("precedents","hook"):
         try:
             data = precedents.execute(args,discover_binary(args.binary),pathlib.Path(args.db),

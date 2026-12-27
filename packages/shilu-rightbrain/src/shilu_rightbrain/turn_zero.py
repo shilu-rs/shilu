@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal
 from .incognito import is_incognito_turn
+from .hygiene_filters import user_text
 from .memo import _digest, _identifier
 from .signals import bound_original
 from ._validation import invalid_if
@@ -130,7 +131,9 @@ def requests_reference(request: str, *, avoid=False, state=None) -> bool:
     """An explicit style request yields to current formatting and neutrality constraints."""
     if type(request) is not str or avoid or is_incognito_turn(request, state):
         return False
-    msg = request.strip()
+    msg = user_text(request)
+    if is_incognito_turn(msg, state):
+        return False
     match = _REFERENCE.match(msg)
     return bool(match and not _OVERRIDE.search(msg[match.end():]))
 

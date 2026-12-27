@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from .privacy import sanitize_capture_text
+from .hygiene_filters import user_text
+from .incognito import is_incognito_turn
 
 NOTICE = "仅为历史观测线索，不构成当前环境或规则有效性的证明。动作前须以当下实测或最新原件为准。"
 _ABSOLUTE = re.compile(r"(?:永远|一律|无条件|始终|永久|必然|绝对|从不|任何环境|每次都).{0,24}"
@@ -55,6 +57,7 @@ def _strip_focus_host_envelopes(text: str) -> str:
     clean = str(text or "").replace("\x00", " ").strip()
     if not clean or _FOCUS_ABORTED_RE.search(clean):
         return ""
+    clean = user_text(clean)
     previous = None
     while clean and clean != previous:
         previous = clean
@@ -66,7 +69,7 @@ def _strip_focus_host_envelopes(text: str) -> str:
         clean = re.sub(r"^\s*<[^>]+>\s*$", "", clean)
     lines = [line for line in clean.splitlines() if not _HOST_LINE_RE.fullmatch(line)]
     clean = re.sub(r"\s+", " ", " ".join(lines)).strip(" \t\r\n-—•")
-    return "" if not clean or _FOCUS_PUNCTUATION_RE.fullmatch(clean) else clean
+    return "" if not clean or is_incognito_turn(clean) or _FOCUS_PUNCTUATION_RE.fullmatch(clean) else clean
 
 def _focus_title(text: str) -> str:
     clean = _strip_focus_host_envelopes(text)

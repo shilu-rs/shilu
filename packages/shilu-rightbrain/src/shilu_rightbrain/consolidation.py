@@ -1,5 +1,6 @@
 """Single-writer, host-driven background consolidation over sealed evidence."""
 from __future__ import annotations
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
@@ -12,6 +13,42 @@ from .operator_memo import MemoReuse, Source, has_visible_text, prepare
 from .operators import Rejection, RunReport, SubscriptionPool, YieldRun, single_writer
 from .scope import allowed_card_scopes
 from ._validation import invalid_if
+
+OVERRIDE = "若与原件或最新提交冲突，必须以原件或最新提交覆写本条。"
+_RULE = re.compile(r"IF[ \t]+([^→]+?)[ \t]+→[ \t]+([^→]+)")
+_OMISSION = re.compile(
+    r"其[余他](?:条款|内容|部分)?(?:均)?(?:保持)?不变|同前|同上|省略|略去|"
+    r"(?:^|[\W_])略(?:$|[\W_])|\bunchanged\b|\bas before\b|…|\.{3}",
+    re.I,
+)
+
+
+def validate_card(card: str, *, previous="", explicit_delete=False, min_retention=0.7):
+    """One complete rule plus literal override per line. Count content without boilerplate."""
+    if not 0 < min_retention <= 1 or type(explicit_delete) is not bool:
+        raise ValueError("invalid card policy")
+    if not card.strip():
+        return () if explicit_delete else ("empty_card",)
+    errors = []
+    for i, line in enumerate(card.splitlines(), 1):
+        if not line.strip():
+            continue
+        body = line.strip().removesuffix(OVERRIDE).strip()
+        if not line.strip().endswith(OVERRIDE) or OVERRIDE in body:
+            errors.append((i, "missing_override"))
+        match = _RULE.fullmatch(body)
+        if not match or not all(re.search(r"\w", s) for s in match.groups()):
+            errors.append((i, "invalid_rule"))
+        if not explicit_delete and _OMISSION.search(body):
+            errors.append((i, "omission"))
+
+    def size(text):
+        return len(re.sub(r"\s+|^IF\b|→", "", text.replace(OVERRIDE, ""), flags=re.M))
+
+    if not explicit_delete and size(card) < min_retention * size(previous):
+        errors.append("collapse")
+    return tuple(errors)
+
 
 def compile_with_bisection(
     items: list[Any], compiler: Callable[[list[Any]], Any], *, retry: type[Exception] = Exception,
@@ -150,20 +187,7 @@ class ConsolidationRunner:
             raise YieldRun("mid_turn" if report.skipped else "rejected")
         self.pool.check()
         cache = MemoReuse(self.client, self.pool.version, self.scope)
-        pending, summaries = [], {}
-        for w, src in sources.items():
-            self.pool.check()
-            try:
-                hit = cache.summary(src)
-                if hit is not None:
-                    report.reused.append(w)
-                    summaries[w] = hit
-                elif cache.no_signal(src):
-                    report.rejected[w] = Rejection.NO_SIGNAL
-                else:
-                    pending.append(src)
-            except MemoError:
-                report.failed.append(w)
+        pending, summaries = self._lookup(cache, sources, report)
         cfg = self.config.episode_map
         if pending and last_run_us is not None:
             ready, reason = should_run_consolidation(
@@ -201,6 +225,54 @@ class ConsolidationRunner:
         summaries.update(fresh)
         if would_wipe():
             raise YieldRun("net_wipe")
+        self._guard_rules(cache, verified, fresh, report)
+        self._seal(cache, sources, verified, fresh, summaries, periods, report)
+
+    def _lookup(self, cache, sources, report):
+        pending, summaries = [], {}
+        for w, src in sources.items():
+            self.pool.check()
+            try:
+                hit = cache.summary(src)
+                if hit is not None and src.rule_id and validate_card(
+                        hit, previous=src.previous_card, explicit_delete=src.explicit_delete):
+                    report.failed.append(w)
+                    raise YieldRun("partial_failure")
+                if hit is not None:
+                    report.reused.append(w)
+                    summaries[w] = hit
+                elif cache.no_signal(src):
+                    report.rejected[w] = Rejection.NO_SIGNAL
+                else:
+                    pending.append(src)
+            except MemoError:
+                report.failed.append(w)
+        return pending, summaries
+
+    def _guard_rules(self, cache, verified, fresh, report):
+        """Check every rule before any seal, including a model's no-signal decision."""
+        previous = {}
+        for src in sorted(verified, key=lambda s: s.request.w):
+            w = src.request.w
+            if not src.rule_id or (w not in fresh and w not in report.rejected):
+                continue
+            key = cache.rule_key(src)
+            value = fresh.get(w, "")
+            try:
+                if key not in previous:
+                    previous[key] = cache.previous_rule(src)
+                valid = (value or report.rejected.get(w) is Rejection.NO_SIGNAL) and not any(
+                    validate_card(value, previous=prior, explicit_delete=src.explicit_delete)
+                    for prior in (previous[key], src.previous_card))
+            except MemoError:
+                valid = False
+            if not valid:
+                report.rejected.pop(w, None)
+                report.failed.append(w)
+                raise YieldRun("partial_failure")
+            previous[key] = value
+
+    def _seal(self, cache, sources, verified, fresh, summaries, periods, report):
         for source in verified:
             if report.rejected.get(source.request.w) is Rejection.NO_SIGNAL:
                 self.pool.check(_sessions([source]))

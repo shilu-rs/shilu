@@ -57,7 +57,17 @@ def _validate_track2_frame(frame, *, start: int, prev_total: int | None, seen_ke
 
 def _pages(session, query, limit, fields="outline", **filters):
     seen, start, total, filtered = set(), 0, None, False
-    key = (lambda r: (r.get("namespace"), r.get("source"))) if fields == "outline" else (lambda r: r["w"])
+
+    def key(r):
+        if fields == "outline" and "last_w" in r:
+            last = r["last_w"]
+            EvidenceChanged.when(type(last) is not int or not r["w"] <= last < 2**63, "invalid outline endpoint")
+            times = [r[k] for k in ("first_occurred_us", "last_occurred_us") if k in r]
+            EvidenceChanged.when(any(type(t) is not int for t in times) or times != sorted(times),
+                                 "invalid outline times")
+            return (r["namespace"], r["source"])
+        return r["w"]
+
     while limit is None or len(seen) < limit:
         count = 64 if limit is None else min(64, limit - len(seen))
         frame = session.request("locate", query=query, limit=count, start=start, fields=fields, kind=1, **filters)

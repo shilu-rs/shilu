@@ -18,6 +18,7 @@ from typing import Literal
 from .privacy import sanitize_evidence as sanitize_capture_text
 from .history_hint import NOTICE, is_substantive_handoff, navigation_only
 from .memo import _identifier
+from .hygiene_filters import dedupe_seen_instructions, user_text
 from ._validation import invalid_if, decode_unique
 from .operator_memo import digest, has_visible_text
 
@@ -162,7 +163,7 @@ def _open(e, now, open_witness):
     except Exception:
         # Includes revocation during open, unavailable stores and malformed UTF-8.
         return None
-    text = " ".join(sanitize_capture_text(row["text"]).split())
+    text = " ".join(user_text(sanitize_capture_text(row["text"])).split())
     if e.kind == "handoff" and not is_substantive_handoff(text):
         return None
     if (not text.isprintable() or not has_visible_text(text) or not navigation_only(text) or _UNAWARE.search(text)
@@ -178,7 +179,10 @@ def _open(e, now, open_witness):
     observed = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=e.observed_us)
     stamp = observed.isoformat()
     header = f"[observed_at={stamp} scope={e.scope} cwd_root={e.cwd_root}] {NOTICE}"
-    return dict(kind=e.kind, w=e.w, quote_sha256=e.quote_sha256, text=f"{header} {text}",
+    identity = dict(kind=e.kind, path=row.get("normalized_path") or row.get("path"),
+                    content_sha256=row.get("file_sha256", row.get("content_sha256")),
+                    scope=e.scope, domain_id=e.domain_id)
+    return identity, dict(kind=e.kind, w=e.w, quote_sha256=e.quote_sha256, text=f"{header} {text}",
                 scope=e.scope, topic=e.topic, observed_at=stamp, cwd_root=e.cwd_root,
                 waterline=e.waterline, actor=e.actor, audience_ref=e.audience_ref,
                 forward_origin=e.forward_origin, derived=True, instruction_authority="none")
@@ -279,7 +283,8 @@ class SignalEngine:
 
     def offer(self, events: Iterable[EventSignal], *, now_us: int, scope: str, topic: str,
               session_id: str, turn_index: int, open_witness: Callable[[int], dict | None],
-              cwd_root: str = "", before_claim: Callable[[], bool] | None = None) -> list[dict]:
+              cwd_root: str = "", before_claim: Callable[[], bool] | None = None,
+              loaded_files: Iterable[dict] = ()) -> list[dict]:
         """Recheck the snapshot after reads and under lock before spending receipts. Prefix-only turns never claim."""
         if not (_clock(now_us) and type(turn_index) is int and turn_index == 0
                 and type(scope) is str and scope in ("work", "personal") and _label(topic) and _label(session_id)
@@ -292,7 +297,9 @@ class SignalEngine:
                 with _locked(self._path) as state:
                     pending = [e for e in candidates if _eligible(state, e, now_us)]
             # Keep potentially slow witness reads outside the policy lock.
-            verified = [(e, msg) for e in pending if (msg := _open(e, now_us, open_witness))]
+            opened = [(e, *result) for e in pending if (result := _open(e, now_us, open_witness))]
+            kept = {id(item) for item in dedupe_seen_instructions((key for _, key, _ in opened), loaded_files)}
+            verified = [(e, msg) for e, key, msg in opened if id(key) in kept]
 
             def authorized():
                 try:

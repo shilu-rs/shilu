@@ -1,5 +1,6 @@
 """Snapshot-bound reading. Model transports are provided by the caller at query time."""
 import re
+from copy import deepcopy
 from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -14,6 +15,8 @@ from ._turn_window import _window
 from ._validation import require
 from ._working_set import _proof
 from .packetizer import _render
+from .p0_exit_gate import ExitReceipt, ExitRejected, Status, exit_gate
+from .decision_receipt import PositiveRead
 from .privacy import evidence_ranges, sanitize_evidence
 from .read_first import _pin, encode, image_parts, packet_hash, read_full, sha
 from .region import render_region
@@ -77,26 +80,44 @@ def _branches(question):
 
 
 def _neighborhood(session, question, seeds):
-    scores = Counter()
+    scores, spans = Counter(), {}
     for j, term in enumerate(_branches(question)):
-        for field, order in (("outline", "relevance"), ("index", "scan" if j % 2 else "recent")):
-            frame = session.request("locate", query=term, fields=field, order=order, kind=1, limit=16)
-            for rank, row in enumerate(frame["evidence"]):
-                scores[row["w"]] += (1 if j else 3) / (2 + rank)
-    picked, room = dict.fromkeys(seeds), 450_000
+        # The native frame can end well before the requested number of sources.
+        outlines, _, _ = session.outline(term, limit=None, order="relevance")
+        for rank, row in enumerate(outlines):
+            span = {key: row[key] for key in ("namespace", "source", "w", "last_w",
+                    "first_occurred_us", "last_occurred_us") if key in row}
+            for w in dict.fromkeys((row["w"], row.get("last_w", row["w"]))):
+                scores[w] += (1 if j else 3) / (2 + rank)
+                spans.setdefault(w, span)
+        frame = session.request("locate", query=term, fields="index",
+                                order="scan" if j % 2 else "recent", kind=1, limit=16)
+        for rank, row in enumerate(frame["evidence"]):
+            scores[row["w"]] += (1 if j else 3) / (2 + rank)
+    picked, adjacent, room = dict.fromkeys(seeds), {}, 450_000
     for w in dict.fromkeys([*seeds, *(w for w, _ in scores.most_common())]):
         if room < 64:
             break
         rows = _window(session, w, 12)
         anchor = rows[w]
+        if w in spans:
+            EvidenceChanged.when(any(anchor[k] != spans[w][k] for k in ("source", "namespace")),
+                                 "outline endpoint changed source")
         for row in sorted(rows.values(), key=lambda r: abs(r["w"] - w)):
             if row["w"] in picked or any(row[k] != anchor[k] for k in ("source", "namespace")):
                 continue
             cost = row["total_bytes"] + 48
-            if cost <= room:
-                picked[row["w"]] = None
+            if row["w"] != w:
+                adjacent.setdefault(row["w"], cost)
+            elif cost <= room:
+                picked[w] = None
                 room -= cost
-    return list(picked)
+    # Spend remaining space on context only after considering ranked endpoints.
+    for w, cost in adjacent.items():
+        if w not in picked and cost <= room:
+            picked[w] = None
+            room -= cost
+    return list(picked), list({span["w"]: span for w, span in spans.items() if w in picked}.values())
 
 
 def _frame(row, decision, cap=None, *, minimal=False):
@@ -193,14 +214,136 @@ def _visual_lines(session, lines, proof, base, pages, decision):
     return _lines(session, list(caps), decision, caps)
 
 
+def _deep_packet(session, question, ids, size, base, tools, decision, policy, sieve, pdf, pages,
+                 whole_max_bytes, full_scan_max_bytes, gated):
+    spans, sizes, guard = [], {}, session.guard
+    if ids is None:
+        require(_host_supports(session.host, "supports_outline"), "outline required")
+        ids, spans = _neighborhood(session, question, base + tools)
+    EvidenceChanged.when(not set(base + tools) <= set(ids), "seed outside scoped scan")
+    counts, images, caps, omitted = [], (), {}, []
+    route = "visual" if pdf else "whole"
+    if pdf:
+        if gated:
+            receipts = {page: {} for page in pages}
+            images = tuple(render_region(pdf, page, dpi=110, receipt=receipts[page]) for page in pages)
+            sizes = {p: (r["width"], r["height"]) for p, r in receipts.items()}
+        else:
+            images = tuple(render_region(pdf, page, dpi=110) for page in pages)
+        policy += " Cite supplied physical pages as [Page N]."
+    elif size is None or size > whole_max_bytes:
+        route = "neighborhood" if size is None or size > full_scan_max_bytes else "sieve"
+        require(callable(sieve), "sieve transport required")
+        candidates, _ = _lines(session, ids, decision, caps)
+        EvidenceChanged.when(any(f"w{w}" not in candidates for w in base), "private seed")
+        caps = _seed_caps(candidates, base, decision, session.opened)
+        omitted, base = base[len(caps):], list(caps)
+        for w in omitted:
+            del candidates[f"w{w}"]
+        for w, cap in caps.items():
+            candidates[f"w{w}"], _ = _frame(session.opened[w], decision, cap)
+            EvidenceChanged.when(not candidates[f"w{w}"], "seed metadata exceeds budget")
+
+        sources = {f"w{w}": (row["namespace"], row["source"]) for w, row in session.opened.items()}
+
+        def invoke(*args):
+            guard()
+            return sieve(*args)
+        keep, counts = select(question, candidates, {f"w{w}" for w in base}, {f"w{w}" for w in tools} & candidates.keys(),
+                              decision, invoke, sources=sources)
+        ids = [int(k[1:]) for k in candidates if k in keep]
+        fresh = DeepSession(session.host, session.bounds["namespaces"], session.bounds.get("known_at"), session.stamp, guard)
+        fresh.call_limit, fresh.max_capture_parts = session.call_limit, session.max_capture_parts
+        fresh.identities = session.identities
+        session = fresh
+    lines, proof = _lines(session, ids, decision, caps)
+    EvidenceChanged.when(any(f"w{w}" not in lines for w in base), "private seed")
+    if counts:
+        EvidenceChanged.when(lines.keys() != keep or any(candidates[k] != line for k, line in lines.items()), "changed selection")
+    if pdf and sum(len(line.encode()) + 1 for line in lines.values()) > whole_max_bytes + 1:
+        lines, proof = _visual_lines(session, lines, proof, base, pages, decision)
+        omitted = [w for w in base if f"w{w}" not in lines]
+        base = [w for w in base if f"w{w}" in lines]
+    packet = "\n".join(lines.values())
+    if route in ("sieve", "neighborhood"):
+        limit = 32_000 if decision else 36_000
+        require(len(packet.encode()) <= limit, "final evidence packet exceeds budget")
+    elif route == "visual":
+        require(len(packet.encode()) <= max(36_000, whole_max_bytes), "final evidence packet exceeds budget")
+    return session, route, policy, packet, proof, base, omitted, counts, images, sizes, spans
+
+
+def _visible(binding):
+    for item in binding.get("proof", binding.get("first_pass", {})).values():
+        for span in item["visible_ranges"]:
+            yield item, span["offset"], span["length"], span["range_sha256"]
+    for view in binding.get("tool_views", {}).values():
+        if view["raw_offset"] is not None:
+            yield view["parent"], view["raw_offset"], view["raw_length"], view["raw_sha256"]
+
+
+def _verified_delivery(session, binding, ranges):
+    """Check supplied quotes against actual byte windows, never the export packet."""
+    visible = {}
+    for item, start, length, digest in _visible(binding):
+        visible.setdefault((item["namespace"], item["w"]), []).append((item, start, length, digest))
+    for p in ranges:
+        if not isinstance(p, PositiveRead) or not p.verified_shape():
+            return False
+        for item, start, length, digest in visible.get((p.domain.namespace, p.w), ()):
+            if (p.offset, p.length, p.range_sha256) == (start, length, digest):
+                break
+            if start <= p.offset and p.offset + p.length <= start + length:
+                # Authenticate a shorter literal quote inside a visible interval.
+                rows = session.open([p.w])
+                if not rows or rows[0]["quote_sha256"] != item["quote_sha256"]:
+                    return False
+                raw = rows[0]["text"].encode()
+                if sha(raw[p.offset:p.offset + p.length]) == p.range_sha256:
+                    break
+        else:
+            return False
+    return True
+
+
+def _publish(result, session, question, exit_bindings, sizes=None):
+    if exit_bindings is None:
+        return result
+    answer, receipt = result["answer"], result["binding"]
+    supplied = exit_bindings(answer, deepcopy(receipt))
+    try:
+        fields = dict(supplied)
+        ranges = tuple(fields.pop("delivered_ranges", ()))
+        pages = receipt.get("pages") or None
+        if "pages" in fields and tuple(fields.pop("pages") or ()) != tuple(pages or ()):
+            raise ExitRejected(ExitReceipt(Status.OUT_OF_SCOPE, None, "invalid_pages", None))
+        if not _verified_delivery(session, receipt, ranges):
+            raise ExitRejected(ExitReceipt(Status.OUT_OF_SCOPE, None, "invalid_delivery", None))
+        checked = exit_gate(answer, pages=pages, page_sizes=sizes,
+                            delivered_ranges=ranges, **fields)
+    except (TypeError, KeyError, AttributeError):
+        raise ExitRejected(ExitReceipt(Status.OUT_OF_SCOPE, None, "malformed_binding", None)) from None
+    if checked.answer is None:
+        raise ExitRejected(checked)
+    session.check(question[:650])
+    session.guard()
+    return dict(result, answer=checked.answer)
+
+
 def unified_read(host, question: str, *, seed: dict, now: datetime, namespaces: Sequence[str],
                  binding: Callable[[], object], reader: Transport, sieve: Transport | None = None,
                  mode: Literal["fast", "deep"] = "fast", audience: Literal["standard", "decision"] = "standard",
                  whole_max_bytes: int = 450_000, full_scan_max_bytes: int = 1_050_000,
                  known_at: int | None = None, valid_at: int | None = None,
                  tool_ids: Sequence[int] = (), pdf: bytes | None = None, pages: Sequence[int] = (),
-                 task_policy: str = "") -> dict:
-    """Use an execute_query seed. Optional tool coordinates must belong to the same snapshot."""
+                 task_policy: str = "", exit_bindings: Callable[[str, dict], dict] | None = None) -> dict:
+    """Optionally gate publication with a trusted host callback (answer, binding copy).
+
+    Return subject, domain, claims, packet and delivered_ranges for exit_gate.
+    Only the reader's actual images and visible byte ranges can back the claims.
+    Rejections and refusals raise ExitRejected with a non-publishable receipt.
+    """
+    pages = tuple(pages)
     started = perf_counter()
     require(mode in ("fast", "deep") and audience in ("standard", "decision"), "invalid read policy")
     require(0 <= whole_max_bytes <= full_scan_max_bytes and callable(binding), "invalid bounds")
@@ -234,55 +377,10 @@ def unified_read(host, question: str, *, seed: dict, now: datetime, namespaces: 
         result = read_full(view, reader=(policy, question), seed=initial, call=reader, now=now,
                            namespaces=grants, binding=binding, known_at=known_at)
         guard()
-        return dict(result, route="fast", derived_bytes_to_reader=0)
-    if ids is None:
-        require(_host_supports(view, "supports_outline"), "outline required")
-        ids = _neighborhood(session, question, base + tools)
-    EvidenceChanged.when(not set(base + tools) <= set(ids), "seed outside scoped scan")
-    counts, images, caps, omitted = [], (), {}, []
-    route = "visual" if pdf else "whole"
-    if pdf:
-        images = tuple(render_region(pdf, page, dpi=110) for page in pages)
-        policy += " Cite supplied physical pages as [Page N]."
-    elif size is None or size > whole_max_bytes:
-        route = "neighborhood" if size is None or size > full_scan_max_bytes else "sieve"
-        require(callable(sieve), "sieve transport required")
-        candidates, _ = _lines(session, ids, decision, caps)
-        EvidenceChanged.when(any(f"w{w}" not in candidates for w in base), "private seed")
-        caps = _seed_caps(candidates, base, decision, session.opened)
-        omitted, base = base[len(caps):], list(caps)
-        for w in omitted:
-            del candidates[f"w{w}"]
-        for w, cap in caps.items():
-            candidates[f"w{w}"], _ = _frame(session.opened[w], decision, cap)
-            EvidenceChanged.when(not candidates[f"w{w}"], "seed metadata exceeds budget")
-
-        sources = {f"w{w}": (row["namespace"], row["source"]) for w, row in session.opened.items()}
-
-        def invoke(*args):
-            guard()
-            return sieve(*args)
-        keep, counts = select(question, candidates, {f"w{w}" for w in base}, {f"w{w}" for w in tools} & candidates.keys(),
-                              decision, invoke, sources=sources)
-        ids = [int(k[1:]) for k in candidates if k in keep]
-        fresh = DeepSession(view, grants, known_at, stamp, guard)
-        fresh.call_limit, fresh.max_capture_parts = session.call_limit, session.max_capture_parts
-        fresh.identities = session.identities
-        session = fresh
-    lines, proof = _lines(session, ids, decision, caps)
-    EvidenceChanged.when(any(f"w{w}" not in lines for w in base), "private seed")
-    if counts:
-        EvidenceChanged.when(lines.keys() != keep or any(candidates[k] != line for k, line in lines.items()), "changed selection")
-    if pdf and sum(len(line.encode()) + 1 for line in lines.values()) > whole_max_bytes + 1:
-        lines, proof = _visual_lines(session, lines, proof, base, pages, decision)
-        omitted = [w for w in base if f"w{w}" not in lines]
-        base = [w for w in base if f"w{w}" in lines]
-    packet = "\n".join(lines.values())
-    if route in ("sieve", "neighborhood"):
-        limit = 32_000 if decision else 36_000
-        require(len(packet.encode()) <= limit, "final evidence packet exceeds budget")
-    elif route == "visual":
-        require(len(packet.encode()) <= max(36_000, whole_max_bytes), "final evidence packet exceeds budget")
+        return _publish(dict(result, route="fast", derived_bytes_to_reader=0), session, question, exit_bindings)
+    session, route, policy, packet, proof, base, omitted, counts, images, sizes, spans = _deep_packet(
+        session, question, ids, size, base, tools, decision, policy, sieve, pdf, pages,
+        whole_max_bytes, full_scan_max_bytes, exit_bindings is not None)
     content = [dict(type="text", text=question + "\n\n"), dict(type="text", text=packet), *image_parts(images, pages)]
     messages = [dict(role="system", content=policy), dict(role="user", content=content)]
     digest = sha(encode(messages))
@@ -296,9 +394,12 @@ def unified_read(host, question: str, *, seed: dict, now: datetime, namespaces: 
             and not response.get("tool_calls") and digest == sha(encode(messages)), "invalid final read")
     receipt = dict(source="final.deep", route=route, audience=audience, snapshot=list(stamp), known_at=known_at,
                    valid_at=valid_at, boundary=initial.get("boundary"), proof=proof, baseline=base, omitted_seeds=omitted,
-                   delivered_ws=[int(k[1:]) for k in lines], window_counts=counts, total_store_bytes=size,
+                   delivered_ws=[int(k[1:]) for k in proof], window_counts=counts, total_store_bytes=size,
                    packet_bytes=len(packet.encode()), packet=packet_hash(packet, images, pages), pages=list(pages),
                    messages_sha=digest, derived_bytes_to_reader=0, answer_sha256=sha(answer.encode()),
                    wall_ms=round((perf_counter() - started) * 1000))
-    return dict(answer=answer, route=route, derived_bytes_to_reader=0, text=packet,
-                binding=dict(receipt, binding=sha(encode(receipt))))
+    if spans:
+        receipt["outline_spans"] = spans
+    result = dict(answer=answer, route=route, derived_bytes_to_reader=0, text=packet,
+                  binding=dict(receipt, binding=sha(encode(receipt))))
+    return _publish(result, session, question, exit_bindings, sizes)

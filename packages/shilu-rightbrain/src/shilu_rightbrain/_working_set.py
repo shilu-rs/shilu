@@ -245,6 +245,14 @@ def attest_seed(run):
             raise EvidenceChanged("unknown seed frame")
         EvidenceChanged.when(ref in results, "duplicate frame")
         results[ref]={"line":pos,"rendered_sha256":_sha(line.encode())}
+        if ref.startswith("w"):
+            # A clipped or masked seed never attests the entire parent as visible.
+            prefix = body if body == expected else body[:-1]
+            original = run.session.opened[wid]["text"]
+            results[ref]["visible_ranges"] = []
+            if prefix and original.startswith(prefix):
+                raw = prefix.encode()
+                results[ref]["visible_ranges"].append(dict(offset=0, length=len(raw), range_sha256=_sha(raw)))
     EvidenceChanged.when(set(results)!=run.seed_refs or captions != len(run.media.images), "incomplete seed binding")
     return results
 

@@ -109,13 +109,14 @@ class _View:
         frame = self._request(op, grants, **kw)
         rows = frame["evidence"]
         if op == "locate":
-            ids = [w for r in rows for w in (r["w"], *r.get("context_ws", ()))]
+            ids = [w for r in rows for w in (r["w"], r.get("last_w", r["w"]), *r.get("context_ws", ()))]
             EvidenceChanged.when(any(type(w) is not int or not 0 < w < 2**63 for w in ids), "invalid linked witness")
             flags = self.lookup([w for w in ids if w not in self.seen], grants)
             frame = dict(frame, **{k: bool(frame.get(k) or v) for k, v in flags.items()})
             EvidenceChanged.when(any(_same(r) != self.seen[r["w"]][0] for r in rows), "index identity changed")
             kept = [dict(r, context_ws=[w for w in r["context_ws"] if self.allowed(w)])
-                    if "context_ws" in r else r for r in rows if self.allowed(r["w"])]
+                    if "context_ws" in r else r for r in rows
+                    if self.allowed(r["w"]) and self.allowed(r.get("last_w", r["w"]))]
             if len(kept) != len(rows):
                 frame = dict(frame, boundary_filtered=True)
                 frame.pop("total", None)

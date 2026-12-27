@@ -1,6 +1,6 @@
-# Run with PowerShell on Windows. Options: --tag v0.3.2, --cn, --from-source, --with-cli
+# Run with PowerShell on Windows. Options: --tag v0.3.3, --cn, --from-source, --with-cli
 $ErrorActionPreference = 'Stop'
-$tag = 'v0.3.2'
+$tag = 'v0.3.3'
 $repo = 'https://github.com/shilu-rs/shilu'
 $mirror = $env:SHILU_MIRROR
 $sourceBuild = $false

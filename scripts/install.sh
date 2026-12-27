@@ -1,8 +1,8 @@
 #!/bin/sh
-# sh scripts/install.sh [v0.3.2] [--cn | --from-source] [--with-cli]
+# sh scripts/install.sh [v0.3.3] [--cn | --from-source] [--with-cli]
 # SHILU_MIRROR is an HTTPS prefix prepended to the full GitHub archive URL.
 set -eu
-tag=v0.3.2
+tag=v0.3.3
 repo=https://github.com/shilu-rs/shilu
 mirror=${SHILU_MIRROR:-}
 source_build=no

@@ -14,8 +14,8 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg?style=flat-square" alt="License: GNU AGPL-3.0-only"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.3.2-10b981.svg?style=flat-square" alt="Release v0.3.2"></a>
-  <img src="https://img.shields.io/badge/单二进制-5.9%20MB%20%C2%B7%2011%2C260%20LOC-1f2937.svg?style=flat-square" alt="5.9 MB · 11,260 LOC">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.3.3-10b981.svg?style=flat-square" alt="Release v0.3.3"></a>
+  <img src="https://img.shields.io/badge/单二进制-5.9%20MB%20%C2%B7%2011%2C284%20LOC-1f2937.svg?style=flat-square" alt="5.9 MB · 11,284 LOC">
   <img src="https://img.shields.io/badge/写期成本-0%20LLM%20Token-b45309.svg?style=flat-square" alt="0 Write LLM Tokens">
   <img src="https://img.shields.io/badge/纯文本向量-0%20依赖-0284c7.svg?style=flat-square" alt="0 Text Vectors">
 </p>
@@ -23,23 +23,23 @@
 
 ## 安装并运行离线演示
 
-需要 Python 3.11+。在[源码包](https://github.com/shilu-rs/shilu/archive/refs/heads/main.zip)解压后的根目录运行下方对应命令。安装器校验预编译内核，并从当前源码打包 CLI。演示只用临时库，不改宿主配置。
+`v0.3.3` 预编译发布包已同时内嵌经 SHA-256 校验的 `shilu` 内核与 `shilu-cli`（需要 Python 3.11+）。演示只用临时库，不改宿主配置。
 
 **macOS / Linux**
 
 ```sh
-sh scripts/install.sh --with-cli && export PATH="$HOME/.local/bin:$PATH" && shilu-cli demo
+curl -fsSL https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.sh | sh && export PATH="$HOME/.local/bin:$PATH" && shilu-cli demo
 ```
 
 **Windows x64 · PowerShell**
 
 ```powershell
-& .\scripts\install.ps1 --with-cli
+irm https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.ps1 | iex
 $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 shilu-cli demo
 ```
 
-演示会查回原件、批 A、改 B、删 B 并重建索引。核对输出中的 `B decrypted 0 bytes` 和 `unknown_after_erasure`。A 仍可作为历史查阅，不再生效。见[许可常见问题](LICENSING_FAQ.md)。
+演示会查回原件、批 A、改 B、删 B 并重建索引。核对输出中的 `B decrypted 0 bytes` 和 `unknown_after_erasure`。A 仍可作为历史查阅，不再生效。亦可体验 5 行薄封装 [Python SDK](packages/shilu-sdk-py/README.md) 与 [TypeScript SDK](packages/shilu-sdk-ts/README.md)、交互式原件工作台（`shilu-cli ui`）、前提失效校验回执（`shilu-cli receipt`）、中立五轴黑盒[照妖镜协议](docs/LITMUS_PROTOCOL.md)（`shilu-cli litmus`）、公开社区 [RFC](docs/rfcs/RFC-001-long-range-understanding.md) 与[许可常见问题](LICENSING_FAQ.md)。
 
 <p>
   <strong><a href="#60-秒零编译上手">连接宿主</a></strong> ·

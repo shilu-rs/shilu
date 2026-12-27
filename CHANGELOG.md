@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.3.3] · 2026-12-27
+
+First-minute developer experience overhaul, live premise-invalidation receipts (`DecisionReceipt`), default visual page-escape exit gate, 5-line thin Python & TypeScript SDKs, interactive Evidence Workbench UI, vendor-neutral 5-axis black-box `litmus` suite, and open community RFCs — keeping schema 7, 12 strict tables, 15 native CLI commands, zero text vectors, zero write-time LLM calls, and `GNU AGPL-3.0-only` unchanged.
+
+### First-Minute DX, MCP Ergonomics & Interactive Evidence Workbench
+
+- **Native MCP tool descriptions & `annotations` (`crates/shilu`)**: Populate `readOnlyHint`, `idempotentHint`, `destructiveHint`, and `openWorldHint` across all five MCP tools while staying well below the 6,000-byte frame limit (`4,967 B` read-only / `5,740 B` writable).
+- **In-memory ZIP import & 6-host wiring (`shilu-cli`)**: Support direct ChatGPT and Claude `.zip` exports in memory (with Zip Slip, duplicate-member, UTF-8 BOM, and actual decompressed-byte budget guards), include chat namespaces in default host grants, unify automatic wiring for Claude Code, Codex, Cursor, Windsurf, and OpenCode plus official config snippet generation for OpenClaw.
+- **Bundled CLI & offline demo**: Release archives now bundle `shilu-cli.pyz` alongside the verified `shilu` binary so `install.sh` / `install.ps1` install both in one step; add `shilu-cli demo` exercising approve A → replace with B → hard-erase B (`0 bytes decrypted`) → verify A never resurrects.
+- **Interactive Evidence Workbench (`shilu-cli ui`)**: Rebuild the loopback-only, zero-CDN, CSP-hashed (`textContent`-only) UI with warm-paper/dark themes, verbatim timeline & `ASSERT`/`RETIRE` state inspector, two-step hard erasure displaying the cryptographic journal receipt, and one-click post-erasure zero-resurrection re-query.
+- **Licensing clarity**: Add plain-language [LICENSING_FAQ.md](LICENSING_FAQ.md) clarifying `GNU AGPL-3.0-only` boundaries for personal, internal, and commercial use.
+
+### Live Premise-Invalidation Receipts, Default Visual Exit Gate & Rightbrain Hardening
+
+- **4-state `DecisionReceipt` & live premise-invalidation loop (`shilu-rightbrain`, `shilu-cli`, Python/TS SDKs)**: Introduce `DecisionReceipt` (`VALID`, `INVALIDATED`, `MUST_REREAD`, `UNVERIFIABLE`) and wire live `shilu-cli receipt issue/check`, `m.issue_receipt` / `m.check_receipt` (Python), and `m.issueReceipt` / `m.checkReceipt` (TypeScript) over the native binary with optional external watermark floor protection against backup rollback. Whenever a bound premise is superseded, retired, conflicted, or hard-erased, dependent conclusions immediately flip to `INVALIDATED` (`reusable: false`, `conclusion: null`) with structured cause evidence.
+- **Default visual page-escape exit gate (`unified_read`)**: Enforce `audit_pages` by default in visual mode (`OUT_OF_SCOPE` and `MALFORMED_PAGE` unconditionally raise `ExitRejected` even without host `exit_bindings`), alongside full structured `p0_exit_gate` support for both fast and deep paths.
+- **Hygiene guardrails & `outline` endpoint/pagination fix**: Port derived-only envelope/tool-output hygiene filters, rule-card silent-truncation validation, signal deduplication, local `ZoneInfo` briefing clocks, and fix `outline` multi-page / `last_w` endpoint preservation without mutating canonical originals.
+
+### 5-Line Thin SDKs, Vendor-Neutral Litmus Protocol & Open RFCs
+
+- **Thin Python (`packages/shilu-sdk-py`) & TypeScript (`packages/shilu-sdk-ts`) SDKs**: Zero-dependency wrappers over the native `shilu` binary (`ingest`, `read`, `verify`, `forget_preview`/`forget_confirm`, `issue_receipt`/`check_receipt`, `mcp_config`), with real store-root + per-witness `open` `quote_sha256` verification and zero direct SQLite access.
+- **Vendor-neutral 5-axis `shilu-cli litmus --adapter` ([LITMUS_PROTOCOL.md](docs/LITMUS_PROTOCOL.md))**: JSONL black-box harness evaluating erasure non-resurrection, backup rollback resistance, write cost/latency, provenance/anti-fabrication, and scope isolation independently (no composite overall winner score), shipping built-in `shilu`, `markdown`, and `summary-cache` adapters plus `cmd:` external adapter support.
+- **Public Community RFCs**: Publish [RFC-001](docs/rfcs/RFC-001-long-range-understanding.md) (Long-Range Understanding) and [RFC-002](docs/rfcs/RFC-002-test-time-learning.md) (Test-Time Learning & Repeat Mistakes), disclosing proxy failure funnels and strict falsification gates.
+
 ## [0.3.2] · 2026-12-27
 
 Scale-invariant unified reading engine (`unified_read`), zero-LLM Rust `outline`/`scan` read operators, single-step capture (`shilu-cli drop`), incognito/precedent ergonomics, and strict budget & visual page-binding guarantees — keeping schema 7, four public read primitives, zero text vectors, and zero write-time LLM calls unchanged.

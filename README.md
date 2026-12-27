@@ -14,8 +14,8 @@ Local AI memory in a single 5.9 MB Rust + SQLite binary: **1 kernel + 3 universa
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg?style=flat-square" alt="License: GNU AGPL-3.0-only"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.3.2-10b981.svg?style=flat-square" alt="Release v0.3.2"></a>
-  <img src="https://img.shields.io/badge/binary-5.9%20MB%20%C2%B7%2011%2C260%20LOC-1f2937.svg?style=flat-square" alt="5.9 MB · 11,260 LOC">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.3.3-10b981.svg?style=flat-square" alt="Release v0.3.3"></a>
+  <img src="https://img.shields.io/badge/binary-5.9%20MB%20%C2%B7%2011%2C284%20LOC-1f2937.svg?style=flat-square" alt="5.9 MB · 11,284 LOC">
   <img src="https://img.shields.io/badge/write%20cost-0%20LLM%20tokens-b45309.svg?style=flat-square" alt="0 Write LLM Tokens">
   <img src="https://img.shields.io/badge/text%20vectors-0%20required-0284c7.svg?style=flat-square" alt="0 Text Vectors">
 </p>
@@ -23,23 +23,23 @@ Local AI memory in a single 5.9 MB Rust + SQLite binary: **1 kernel + 3 universa
 
 ## Install and try the offline demo
 
-Requires Python 3.11+. Run the block for your OS from the root of the unpacked [source tree](https://github.com/shilu-rs/shilu/archive/refs/heads/main.zip). The installer verifies the prebuilt kernel and packages the CLI locally. The demo uses a disposable store and leaves host settings alone.
+Prebuilt `v0.3.3` release archives bundle both the verified native `shilu` binary and `shilu-cli` (requires Python 3.11+). The demo uses a disposable store and leaves host settings alone.
 
 **macOS / Linux**
 
 ```sh
-sh scripts/install.sh --with-cli && export PATH="$HOME/.local/bin:$PATH" && shilu-cli demo
+curl -fsSL https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.sh | sh && export PATH="$HOME/.local/bin:$PATH" && shilu-cli demo
 ```
 
 **Windows x64 · PowerShell**
 
 ```powershell
-& .\scripts\install.ps1 --with-cli
+irm https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.ps1 | iex
 $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 shilu-cli demo
 ```
 
-The demo opens the original, approves A, replaces it with B, erases B and rebuilds the index. Look for `B decrypted 0 bytes` and `unknown_after_erasure`. A is still history and stays retired. See the [licensing FAQ](LICENSING_FAQ.md).
+The demo opens the original, approves A, replaces it with B, erases B and rebuilds the index. Look for `B decrypted 0 bytes` and `unknown_after_erasure`. A is still history and stays retired. Also explore the 5-line [Python SDK](packages/shilu-sdk-py/README.md) &amp; [TypeScript SDK](packages/shilu-sdk-ts/README.md), interactive Evidence Workbench (`shilu-cli ui`), live premise-invalidation receipts (`shilu-cli receipt`), vendor-neutral 5-axis [Litmus protocol](docs/LITMUS_PROTOCOL.md) (`shilu-cli litmus`), community [RFCs](docs/rfcs/RFC-001-long-range-understanding.md), and the [licensing FAQ](LICENSING_FAQ.md).
 
 <p>
   <strong><a href="#60-second-zero-compile-setup">Connect a host</a></strong> ·

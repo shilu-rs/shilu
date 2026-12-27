@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
-RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.3.2"
+RELEASE = "https://github.com/shilu-rs/shilu/releases/download/v0.3.3"
 MIRROR = "https://mirror.invalid"
 TARGETS = [
     ("Darwin", "arm64", "aarch64-apple-darwin"),
@@ -26,7 +26,7 @@ OPTIONAL_HELPERS = ("skills/shilu-setup/SKILL.md", "docs/SETUP.md")
 
 
 def check(root, system, arch, target, binary, include_optional=True, checkout=False):
-    name = f"shilu-v0.3.2-{target}"
+    name = f"shilu-v0.3.3-{target}"
     exe = "shilu.exe" if "windows" in target else "shilu"
     bundle_helpers = (*HELPERS, *OPTIONAL_HELPERS) if include_optional else HELPERS
     files = [(binary, exe), *((SCRIPTS.parent / file, file) for file in bundle_helpers)]

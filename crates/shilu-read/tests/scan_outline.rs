@@ -31,13 +31,7 @@ fn temp_store() -> Result<(Files, Store, Index)> {
     Ok((files, s, index))
 }
 
-fn read_with(
-    s: &Store,
-    index: &Index,
-    op: &str,
-    grants: &[&str],
-    args: Value,
-) -> Result<Value> {
+fn read_with(s: &Store, index: &Index, op: &str, grants: &[&str], args: Value) -> Result<Value> {
     let request: Request = serde_json::from_value(args)?;
     let grant_set: BTreeSet<String> = grants.iter().map(|g| (*g).into()).collect();
     let plan = request.plan(s, &grant_set)?;
@@ -340,22 +334,84 @@ fn scan_and_outline_enforce_isolation_erasure_and_fail_closed_bounds() -> Result
 
     // Fail-closed invalid option combinations.
     let capped = json!({"query":"", "order":"scan","fields":"index","max_per_family":1});
-    assert!(read_with(&s, &index, "locate", &["ok"], capped).unwrap_err().to_string().contains("max_per_family"));
-    assert!(read_with(&s, &index, "locate", &["ok"], json!({"query": "phoenix", "order": "scan", "fields": "excerpt"})).is_err());
-    assert!(read_with(&s, &index, "locate", &["ok"], json!({"query": "phoenix", "order": "scan", "fields": "index", "collapse": "source"})).is_err());
-    assert!(read_with(&s, &index, "locate", &["ok"], json!({"query": "phoenix", "fields": "outline", "start": 1})).is_err());
-    assert!(read_with(&s, &index, "open", &["ok"], json!({"witness": 1, "fields": "outline"})).is_err());
+    assert!(
+        read_with(&s, &index, "locate", &["ok"], capped)
+            .unwrap_err()
+            .to_string()
+            .contains("max_per_family")
+    );
+    assert!(
+        read_with(
+            &s,
+            &index,
+            "locate",
+            &["ok"],
+            json!({"query": "phoenix", "order": "scan", "fields": "excerpt"})
+        )
+        .is_err()
+    );
+    assert!(
+        read_with(
+            &s,
+            &index,
+            "locate",
+            &["ok"],
+            json!({"query": "phoenix", "order": "scan", "fields": "index", "collapse": "source"})
+        )
+        .is_err()
+    );
+    assert!(
+        read_with(
+            &s,
+            &index,
+            "locate",
+            &["ok"],
+            json!({"query": "phoenix", "fields": "outline", "start": 1})
+        )
+        .is_err()
+    );
+    assert!(
+        read_with(
+            &s,
+            &index,
+            "open",
+            &["ok"],
+            json!({"witness": 1, "fields": "outline"})
+        )
+        .is_err()
+    );
     Ok(())
 }
 
 #[test]
 fn r1_regressions_historical_heads_revision_chain_perspective_and_frame_sizing() -> Result<()> {
     let (_files, mut s, mut index) = temp_store()?;
-    let mut a_v1 = make_rev("ok", "src-a", "1", "nebula signal v1", "revision_chain", 1_700_000_000_000_000);
+    let mut a_v1 = make_rev(
+        "ok",
+        "src-a",
+        "1",
+        "nebula signal v1",
+        "revision_chain",
+        1_700_000_000_000_000,
+    );
     a_v1.units[0].logical = b"a-v1".to_vec();
-    let mut a_v2 = make_rev("ok", "src-a", "2", "nebula signal v2", "revision_chain", 1_700_000_001_000_000);
+    let mut a_v2 = make_rev(
+        "ok",
+        "src-a",
+        "2",
+        "nebula signal v2",
+        "revision_chain",
+        1_700_000_001_000_000,
+    );
     a_v2.units[0].logical = b"a-v2".to_vec();
-    let mut b_doc = make_rev("ok", "src-b", "1", "nebula signal live", "revision_chain", 1_700_000_002_000_000);
+    let mut b_doc = make_rev(
+        "ok",
+        "src-b",
+        "1",
+        "nebula signal live",
+        "revision_chain",
+        1_700_000_002_000_000,
+    );
     b_doc.units[0].logical = b"b-v1".to_vec();
     s.commit_keyed_revisions(&[
         (hash(10u64.to_be_bytes()), a_v1),
@@ -406,11 +462,32 @@ fn r1_regressions_historical_heads_revision_chain_perspective_and_frame_sizing()
 
     // Blocker #7: perspective_in reports exact unknown_count matching lexical::rank.
     let (_f2, mut s2, mut idx2) = temp_store()?;
-    let mut u_rev = make_rev("ok", "p-u", "1", "quartz match u", "structured_primary", 1_700_000_010_000_000);
+    let mut u_rev = make_rev(
+        "ok",
+        "p-u",
+        "1",
+        "quartz match u",
+        "structured_primary",
+        1_700_000_010_000_000,
+    );
     u_rev.units[0].private = br#"{"family_kind":"structured_primary","audience":["u"]}"#.to_vec();
-    let mut v_rev = make_rev("ok", "p-v", "1", "quartz match v", "structured_primary", 1_700_000_010_000_000);
+    let mut v_rev = make_rev(
+        "ok",
+        "p-v",
+        "1",
+        "quartz match v",
+        "structured_primary",
+        1_700_000_010_000_000,
+    );
     v_rev.units[0].private = br#"{"family_kind":"structured_primary","audience":["v"]}"#.to_vec();
-    let m_rev = make_rev("ok", "p-m", "1", "quartz match missing", "structured_primary", 1_700_000_010_000_000);
+    let m_rev = make_rev(
+        "ok",
+        "p-m",
+        "1",
+        "quartz match missing",
+        "structured_primary",
+        1_700_000_010_000_000,
+    );
     s2.commit_keyed_revisions(&[
         (hash(20u64.to_be_bytes()), u_rev),
         (hash(21u64.to_be_bytes()), v_rev),
@@ -447,18 +524,34 @@ fn r1_regressions_historical_heads_revision_chain_perspective_and_frame_sizing()
     idx3.sync(&s3)?;
     let grants: BTreeSet<String> = ["ok".into()].into();
     for (req_val, cov_len) in [
-        (json!({"query": "cobalt", "fields": "index", "order": "scan", "kind": 1, "limit": 32, "external_coverage": "c".repeat(67)}), 67),
-        (json!({"query": "cobalt", "fields": "outline", "kind": 1, "limit": 32, "external_coverage": "c".repeat(113)}), 113),
+        (
+            json!({"query": "cobalt", "fields": "index", "order": "scan", "kind": 1, "limit": 32, "external_coverage": "c".repeat(67)}),
+            67,
+        ),
+        (
+            json!({"query": "cobalt", "fields": "outline", "kind": 1, "limit": 32, "external_coverage": "c".repeat(113)}),
+            113,
+        ),
     ] {
         let req: Request = serde_json::from_value(req_val)?;
         let plan = req.plan(&s3, &grants)?;
         let mut buf = Vec::new();
-        idx3.prepare(&s3, "locate", &req, &plan, Host::Mcp(json!("x".repeat(126))), None)?
-            .emit(&s3, &mut buf)?;
+        idx3.prepare(
+            &s3,
+            "locate",
+            &req,
+            &plan,
+            Host::Mcp(json!("x".repeat(126))),
+            None,
+        )?
+        .emit(&s3, &mut buf)?;
         assert!(buf.len() <= 6000, "cov_len={cov_len} exceeded 6000");
         let parsed: Value = serde_json::from_slice(&buf)?;
         let sc = &parsed["result"]["structuredContent"];
-        assert!(!sc["evidence"].as_array().unwrap().is_empty(), "blank page for cov_len={cov_len}");
+        assert!(
+            !sc["evidence"].as_array().unwrap().is_empty(),
+            "blank page for cov_len={cov_len}"
+        );
         assert!(sc["next_start"].as_u64().is_some());
         assert_eq!(sc["exhausted"], false);
     }
@@ -469,17 +562,41 @@ fn r1_regressions_historical_heads_revision_chain_perspective_and_frame_sizing()
     ] {
         let req: Request = serde_json::from_value(req_val)?;
         let plan = req.plan(&s3, &grants)?;
-        assert!(idx3.prepare(&s3, "locate", &req, &plan, Host::Raw, None).is_err());
+        assert!(
+            idx3.prepare(&s3, "locate", &req, &plan, Host::Raw, None)
+                .is_err()
+        );
     }
 
     // R2 #3: pre-collapse unknown_count matches lexical::rank on superseded revisions (current & historical).
     let (_f4, mut s4, mut idx4) = temp_store()?;
-    let mut c_v1 = make_rev("ok", "rc-aud", "1", "amber token v1", "revision_chain", 1_700_000_010_000_000);
+    let mut c_v1 = make_rev(
+        "ok",
+        "rc-aud",
+        "1",
+        "amber token v1",
+        "revision_chain",
+        1_700_000_010_000_000,
+    );
     c_v1.units[0].logical = b"rc-v1".to_vec();
-    let mut c_v2 = make_rev("ok", "rc-aud", "2", "amber token v2", "revision_chain", 1_700_000_011_000_000);
+    let mut c_v2 = make_rev(
+        "ok",
+        "rc-aud",
+        "2",
+        "amber token v2",
+        "revision_chain",
+        1_700_000_011_000_000,
+    );
     c_v2.units[0].logical = b"rc-v2".to_vec();
     c_v2.units[0].private = br#"{"family_kind":"revision_chain","audience":["u"]}"#.to_vec();
-    let other_rev = make_rev("ok", "other-src", "1", "unrelated", "structured_primary", 1_700_000_012_000_000);
+    let other_rev = make_rev(
+        "ok",
+        "other-src",
+        "1",
+        "unrelated",
+        "structured_primary",
+        1_700_000_012_000_000,
+    );
     s4.commit_keyed_revisions(&[
         (hash(40u64.to_be_bytes()), c_v1),
         (hash(41u64.to_be_bytes()), c_v2),
@@ -489,7 +606,8 @@ fn r1_regressions_historical_heads_revision_chain_perspective_and_frame_sizing()
     for cut in [None, Some(2i64)] {
         let mut lex_req = json!({"query": "amber", "perspective_in": ["u"], "collapse": "revision_chain", "kind": 1});
         let mut scan_req = json!({"query": "amber", "fields": "index", "order": "scan", "perspective_in": ["u"], "collapse": "revision_chain", "kind": 1});
-        let mut out_req = json!({"query": "amber", "fields": "outline", "perspective_in": ["u"], "kind": 1});
+        let mut out_req =
+            json!({"query": "amber", "fields": "outline", "perspective_in": ["u"], "kind": 1});
         if let Some(k) = cut {
             lex_req["known_at"] = json!(k);
             scan_req["known_at"] = json!(k);

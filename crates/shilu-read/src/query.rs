@@ -808,6 +808,7 @@ impl Index {
     ) -> Result<Pending> {
         self.prepare_with(s, op, r, p, host, view, fit_prefix)
     }
+    #[allow(clippy::too_many_arguments)]
     fn prepare_with(
         &self,
         s: &Store,

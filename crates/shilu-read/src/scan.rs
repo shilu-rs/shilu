@@ -111,7 +111,7 @@ fn build_scope(r: &Request, collapse_revisions: bool, historical: bool) -> Resul
 fn bind_scope<'a>(
     sc: &'a ScopeSql,
     p: &'a ReadPlan,
-    scopes: &'a String,
+    scopes: &'a dyn ToSql,
     kind: &'a Option<Id>,
     with_audience: bool,
 ) -> Vec<(&'a str, &'a dyn ToSql)> {
@@ -138,7 +138,7 @@ fn erased_match_exists(
     db: &Connection,
     sc: &ScopeSql,
     p: &ReadPlan,
-    scopes: &String,
+    scopes: &dyn ToSql,
     kind: &Option<Id>,
 ) -> Result<bool> {
     if sc.empty_query {
@@ -167,7 +167,7 @@ fn unknown_audience_count(
     db: &Connection,
     sc: &ScopeSql,
     p: &ReadPlan,
-    scopes: &String,
+    scopes: &dyn ToSql,
     kind: &Option<Id>,
 ) -> Result<usize> {
     if sc.audience_json.is_none() || sc.empty_query {
@@ -232,6 +232,7 @@ fn set_pagination(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shrink_to_fit(
     body: &mut Value,
     deps: &mut Vec<Id>,
@@ -288,12 +289,15 @@ struct HistDoc {
     latest_r: Id,
 }
 
+type RawHistRow = (Id, String, Option<Hash>, Id, Id, Option<Id>, Id, Id);
+
+#[allow(clippy::too_many_arguments)]
 fn historical_candidates(
     db: &Connection,
     s: &Store,
     sc: &ScopeSql,
     p: &ReadPlan,
-    scopes: &String,
+    scopes: &dyn ToSql,
     kind: &Option<Id>,
     collapse_revisions: bool,
     require_source: bool,
@@ -310,7 +314,7 @@ fn historical_candidates(
         sc.sql
     );
     let bindings = bind_scope(sc, p, scopes, kind, true);
-    let raw: Vec<(Id, String, Option<Hash>, Id, Id, Option<Id>, Id, Id)> = db
+    let raw: Vec<RawHistRow> = db
         .prepare_cached(&q)?
         .query_map(bindings.as_slice(), |row| {
             Ok((

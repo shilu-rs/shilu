@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shilu"
+version = "0.3.3"
+description = "Local memory and verifiable citations via the native Shilu CLI"
+requires-python = ">=3.10"
+readme = "README.md"
+license = "AGPL-3.0-only"
+dependencies = []
+
+[tool.setuptools]
+include-package-data = false
+packages = ["shilu"]
+package-dir = {"" = "src"}
+
+[tool.setuptools.package-data]
+shilu = ["_bin/shilu", "_bin/shilu.exe"]
+
+[tool.pytest.ini_options]
+addopts = "-p no:cacheprovider"

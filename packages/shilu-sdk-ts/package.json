@@ -1,0 +1,29 @@
+{
+  "name": "shilu",
+  "version": "0.3.3",
+  "description": "Local memory and verifiable citations via the native Shilu CLI",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "files": ["dist"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./adapters": { "types": "./dist/adapters.d.ts", "import": "./dist/adapters.js" }
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepack": "npm run build",
+    "test": "node --test test/sdk.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "typescript": "^5.9.3"
+  },
+  "optionalDependencies": {
+    "@shilu-rs/darwin-arm64": "0.3.3",
+    "@shilu-rs/darwin-x64": "0.3.3",
+    "@shilu-rs/linux-x64": "0.3.3",
+    "@shilu-rs/linux-arm64": "0.3.3",
+    "@shilu-rs/win32-x64": "0.3.3"
+  }
+}

@@ -157,3 +157,27 @@ test("do not return a proof if a post-erasure open reports decrypted bytes", t =
   m.open = (...args) => ({ ...open(...args), body_bytes_decrypted: 1 });
   assert.throws(() => m.forgetConfirm(logical, plan), /Erasure committed but proof incomplete/);
 });
+
+for (const change of ["superseded", "conflict", "erased"]) {
+  test(`decision receipt invalidated when premise is ${change}`, t => {
+    const dir = temp(t);
+    const m = new Memory(dir, { binary });
+    const first = m.remember({ ...slot, text: "Approved" });
+    const receipt = m.issueReceipt("Ship", [slot]);
+    assert.equal(m.checkReceipt({ ...receipt, conclusion: "altered" }).status, "UNVERIFIABLE");
+    assert.equal(new Memory(dir, { binary, allow: ["file"] }).checkReceipt(receipt).status, "UNVERIFIABLE");
+    const other = m.ingest("Paused");
+    assert.deepEqual(m.checkReceipt(JSON.parse(JSON.stringify(receipt))),
+                     { status: "VALID", reusable: true, conclusion: "Ship", reasons: [] });
+    if (change === "erased") m.forgetConfirm(first.logical, m.forgetPreview(first.logical).plan);
+    else if (change === "conflict") m.remember({ ...slot, text: "Paused" });
+    else m.remember({ ...slot, witness: other.witness, op: "SUPERSEDE", target: first.action });
+    const result = m.checkReceipt(receipt);
+    assert.equal(result.status, "INVALIDATED");
+    assert.equal(result.reusable, false);
+    assert.equal(result.conclusion, null);
+    assert.equal(result.reasons[0].kind, "premise_" + change);
+    assert.equal(result.reasons[0].old_w, first.witness);
+    if (change === "superseded") assert.equal(result.reasons[0].new_text, "Paused");
+  });
+}

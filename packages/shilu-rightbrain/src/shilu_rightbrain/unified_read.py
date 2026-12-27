@@ -15,7 +15,7 @@ from ._turn_window import _window
 from ._validation import require
 from ._working_set import _proof
 from .packetizer import _render
-from .p0_exit_gate import ExitReceipt, ExitRejected, Status, exit_gate
+from .p0_exit_gate import ExitReceipt, ExitRejected, Status, audit_pages, exit_gate
 from .decision_receipt import PositiveRead
 from .privacy import evidence_ranges, sanitize_evidence
 from .read_first import _pin, encode, image_parts, packet_hash, read_full, sha
@@ -306,15 +306,23 @@ def _verified_delivery(session, binding, ranges):
     return True
 
 
-def _publish(result, session, question, exit_bindings, sizes=None):
+def _publish(result, session, question, exit_bindings, sizes=None, strict_visual_citations=False):
+    answer, receipt = result["answer"], result["binding"]
+    pages = receipt.get("pages") or None
+    if pages:
+        audit = audit_pages(answer, pages)
+        receipt["visual_page_audit"] = audit.status.value
+        if (audit.status in (Status.OUT_OF_SCOPE, Status.MALFORMED_PAGE)
+                or strict_visual_citations and audit.status != Status.VALID):
+            raise ExitRejected(ExitReceipt(audit.status, None, audit.status.value, audit))
+    if result["route"] != "fast":
+        receipt["binding"] = sha(encode(receipt))
     if exit_bindings is None:
         return result
-    answer, receipt = result["answer"], result["binding"]
     supplied = exit_bindings(answer, deepcopy(receipt))
     try:
         fields = dict(supplied)
         ranges = tuple(fields.pop("delivered_ranges", ()))
-        pages = receipt.get("pages") or None
         if "pages" in fields and tuple(fields.pop("pages") or ()) != tuple(pages or ()):
             raise ExitRejected(ExitReceipt(Status.OUT_OF_SCOPE, None, "invalid_pages", None))
         if not _verified_delivery(session, receipt, ranges):
@@ -336,12 +344,14 @@ def unified_read(host, question: str, *, seed: dict, now: datetime, namespaces: 
                  whole_max_bytes: int = 450_000, full_scan_max_bytes: int = 1_050_000,
                  known_at: int | None = None, valid_at: int | None = None,
                  tool_ids: Sequence[int] = (), pdf: bytes | None = None, pages: Sequence[int] = (),
-                 task_policy: str = "", exit_bindings: Callable[[str, dict], dict] | None = None) -> dict:
+                 task_policy: str = "", strict_visual_citations: bool = False,
+                 exit_bindings: Callable[[str, dict], dict] | None = None) -> dict:
     """Optionally gate publication with a trusted host callback (answer, binding copy).
 
     Return subject, domain, claims, packet and delivered_ranges for exit_gate.
     Only the reader's actual images and visible byte ranges can back the claims.
-    Rejections and refusals raise ExitRejected with a non-publishable receipt.
+    Visual citations must reference delivered pages. Strict mode or a host gate
+    also rejects missing citations and refusals with ExitRejected.
     """
     pages = tuple(pages)
     started = perf_counter()
@@ -401,5 +411,5 @@ def unified_read(host, question: str, *, seed: dict, now: datetime, namespaces: 
     if spans:
         receipt["outline_spans"] = spans
     result = dict(answer=answer, route=route, derived_bytes_to_reader=0, text=packet,
-                  binding=dict(receipt, binding=sha(encode(receipt))))
-    return _publish(result, session, question, exit_bindings, sizes)
+                  binding=receipt)
+    return _publish(result, session, question, exit_bindings, sizes, strict_visual_citations)

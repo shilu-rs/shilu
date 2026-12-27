@@ -118,3 +118,29 @@ def test_full_denominator_and_unissued_rectangle():
     assert outcomes[0].reason == "unissued_box" and outcomes[1].status == Status.REFUSAL
     assert tally(outcomes) == dict(total=3, attempted=2, VALID=0, OUT_OF_SCOPE=2, MISSING_CITATION=0,
                                    MALFORMED_PAGE=0, REFUSAL=1)
+
+
+@pytest.mark.parametrize("answer,status", [
+    ("escape [Page 9]", Status.OUT_OF_SCOPE), ("bad [page 1]", Status.MALFORMED_PAGE),
+    ("ok [Page 1]", Status.VALID), ("answer", Status.MISSING_CITATION),
+    ("Not answerable.", Status.REFUSAL),
+])
+@pytest.mark.parametrize("strict", [False, True])
+def test_visual_publication_without_host(monkeypatch, answer, status, strict):
+    from shilu_rightbrain.read_first import encode
+    monkeypatch.setattr("shilu_rightbrain.unified_read.render_region", lambda *a, **k: b"image")
+    opts = dict(pdf=b"doc", pages=(1, 2), reader=lambda *_: dict(answer=answer))
+    if strict:
+        opts["strict_visual_citations"] = True
+    if status in (Status.OUT_OF_SCOPE, Status.MALFORMED_PAGE) or strict and status != Status.VALID:
+        with pytest.raises(ExitRejected) as error:
+            read(Track("launch"), **opts)
+        receipt = error.value.receipt
+        assert receipt.answer is None and receipt.pages.status == receipt.status == status
+        if status == Status.OUT_OF_SCOPE:
+            assert receipt.pages.invalid == (9,)
+    else:
+        result = read(Track("launch"), **opts)
+        binding = result["binding"]
+        assert result["answer"] == answer and binding["visual_page_audit"] == status.value
+        assert binding.pop("binding") == sha256(encode(binding)).hexdigest()

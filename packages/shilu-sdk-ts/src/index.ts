@@ -23,7 +23,22 @@ export type Reader = (question: string, evidence: Evidence[]) => ReaderResult | 
 type Options = Record<string, unknown>;
 type ReadOptions = { reader?: Reader; namespaces?: string[]; limit?: number; start?: number };
 type Slot = { subject: string; key: string; scope: string };
+type Premise = Slot & {
+  witness_id: number; action_id: number; namespace: string; length: number; quote_sha256: string;
+};
+type Payload = {
+  conclusion: string; head_seq: number; head_root: string; revocation_epoch: number;
+  premises: Premise[]; grants: string[];
+};
+export type DecisionReceipt = Payload & { receipt_sha256: string };
+type Reason = { kind: string; key?: string; old_w?: number; new_w?: number;
+                new_text?: string; new_quote_sha256?: string; revocation_epoch?: number };
+export type ReceiptCheck = {
+  status: "VALID" | "INVALIDATED" | "UNVERIFIABLE"; reusable: boolean;
+  conclusion: string | null; reasons: Reason[];
+};
 export interface Frame {
+  searchable_s: number;
   cursor: string;
   revocation_epoch: number;
   evidence: (Omit<Evidence, "text"> & {
@@ -81,7 +96,14 @@ export function resolveBinary(binary?: string): string {
 
 const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
+function receiptHash(payload: Payload) {
+  return sha(JSON.stringify(payload, (_, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value));
+}
+
 export class Memory {
+  private readonly grants: string[];
   readonly binary: string;
   private readonly args: string[];
 
@@ -93,6 +115,7 @@ export class Memory {
     }
     const db = resolve(directory, "canonical.db");
     const trust = resolve(directory, "trust");
+    this.grants = [...allow];
     this.args = ["--db", db, "--trust", trust, "--allow", allow.join(",")];
     mkdirSync(resolve(directory), { recursive: true, mode: 0o700 });
     if (!existsSync(db) && !existsSync(trust)) this.run(["init"]);
@@ -141,13 +164,15 @@ export class Memory {
     return this.frame("open", { ...options, witness });
   }
 
-  private original(w: number, cursor: string): Evidence {
+  private original(w: number, cursor: string, snapshot?: Frame): Evidence {
     check(Number.isSafeInteger(w) && w > 0);
     const parts: Buffer[] = [];
     let offset = 0;
     let identity: string | undefined;
     for (;;) {
       const page = this.open(w, { cursor, offset, length: 2048 });
+      if (snapshot) check(page.searchable_s === snapshot.searchable_s &&
+                          page.revocation_epoch === snapshot.revocation_epoch);
       check(page.cursor === cursor && page.evidence.length === 1);
       const row = page.evidence[0];
       const { namespace, source, revision, quote_sha256 } = row;
@@ -274,6 +299,81 @@ export class Memory {
                journal: match[5], witnesses, bytes_decryptable, verified: true };
     } catch (cause) {
       throw new ShiluError(`Erasure committed but proof incomplete: ${receipt}`, { cause });
+    }
+  }
+
+  private receiptSnapshot(conclusion: string, premises: Slot[], prior?: Premise[]) {
+    check(typeof conclusion === "string" && conclusion.trim() && Array.isArray(premises) && premises.length);
+    const { root, seq } = this.store();
+    const bound: Premise[] = [], reasons: Reason[] = [];
+    let epoch: number | undefined;
+    for (const [i, { scope, subject, key }] of premises.entries()) {
+      check([scope, subject, key].every(v => typeof v === "string" && v.trim()));
+      const old = prior?.[i];
+      if (prior) check(old && this.grants.includes(old.namespace));
+      const frame = this.resolve(subject, { scope, key, cursor: root });
+      check(frame.cursor === root && Number.isSafeInteger(frame.searchable_s) &&
+            frame.searchable_s === Number(seq) && Number.isSafeInteger(frame.revocation_epoch));
+      epoch ??= frame.revocation_epoch;
+      check(epoch === frame.revocation_epoch);
+      const reason = { key, old_w: old?.witness_id };
+      if (frame.unknown_after_erasure) {
+        reasons.push({ ...reason, kind: "premise_erased", revocation_epoch: epoch });
+      } else if (frame.conflict || frame.evidence.length > 1) {
+        reasons.push({ ...reason, kind: "premise_conflict" });
+      } else if (!frame.evidence.length && frame.reason === "no_evidence") {
+        reasons.push({ ...reason, kind: "premise_retired" });
+      } else {
+        check(frame.evidence.length === 1 && !frame.reason);
+        const row = frame.evidence[0];
+        const live = this.original(row.w, root, frame);
+        check(row.namespace === live.namespace && this.grants.includes(live.namespace) &&
+              row.instruction_authority === "explicit" && !row.challenged &&
+              typeof row.action === "number" && Number.isSafeInteger(row.action) && row.action > 0 &&
+              row.quote_sha256 === live.quote_sha256 && row.total_bytes === Buffer.byteLength(live.text));
+        bound.push({ scope, subject, key, witness_id: row.w, action_id: row.action,
+                     namespace: live.namespace, length: row.total_bytes, quote_sha256: live.quote_sha256 });
+        if (old && (old.witness_id !== live.w || old.action_id !== row.action)) {
+          reasons.push({ ...reason, kind: "premise_superseded", new_w: live.w,
+                         new_text: live.text, new_quote_sha256: live.quote_sha256 });
+        } else if (old) {
+          check(old.namespace === live.namespace && old.length === row.total_bytes &&
+                old.quote_sha256 === live.quote_sha256);
+        }
+      }
+    }
+    const after = this.store();
+    check(epoch !== undefined && after.root === root && after.seq === seq);
+    const payload: Payload = { conclusion, head_seq: Number(seq), head_root: root,
+                               revocation_epoch: epoch, premises: bound, grants: [...this.grants] };
+    return { payload, reasons };
+  }
+
+  /** Keep the hashed payload in trusted storage. Check it before each reuse. */
+  issueReceipt(conclusion: string, premises: Slot[]): DecisionReceipt {
+    const { payload, reasons } = this.receiptSnapshot(conclusion, premises);
+    check(!reasons.length);
+    return { ...payload, receipt_sha256: receiptHash(payload) };
+  }
+
+  checkReceipt(receipt: DecisionReceipt): ReceiptCheck {
+    try {
+      const { receipt_sha256, ...payload } = receipt;
+      check(receipt_sha256 === receiptHash(payload) && payload.grants.length &&
+            payload.grants.every(g => this.grants.includes(g)));
+      const { payload: live, reasons } = this.receiptSnapshot(payload.conclusion, payload.premises, payload.premises);
+      if (live.head_seq < payload.head_seq || live.revocation_epoch < payload.revocation_epoch ||
+          (live.head_seq === payload.head_seq && (live.head_root !== payload.head_root ||
+                                                live.revocation_epoch !== payload.revocation_epoch))) {
+        return { status: "UNVERIFIABLE", reusable: false, conclusion: null, reasons: [{ kind: "waterline_rollback" }] };
+      }
+      if (live.revocation_epoch !== payload.revocation_epoch && !reasons.length) {
+        reasons.push({ kind: "revocation_epoch_changed", revocation_epoch: live.revocation_epoch });
+      }
+      if (reasons.length) return { status: "INVALIDATED", reusable: false, conclusion: null, reasons };
+      return { status: "VALID", reusable: true, conclusion: payload.conclusion, reasons };
+    } catch {
+      return { status: "UNVERIFIABLE", reusable: false, conclusion: null, reasons: [{ kind: "verification_failed" }] };
     }
   }
 }

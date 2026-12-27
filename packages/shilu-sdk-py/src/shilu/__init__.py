@@ -32,6 +32,10 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _receipt_hash(payload):
+    return _sha(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode())
+
+
 def _check(ok):
     if not ok:
         raise ShiluError("Incomplete or inconsistent native evidence")
@@ -67,6 +71,7 @@ class Memory:
         root = Path(directory).resolve()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         db, trust = root / "canonical.db", root / "trust"
+        self._grants = tuple(allow)
         self._args = ["--db", str(db), "--trust", str(trust), "--allow", ",".join(allow)]
         if not db.exists() and not trust.exists():
             self._run("init")
@@ -106,12 +111,14 @@ class Memory:
     def open(self, witness: int, **options) -> dict:
         return self._frame("open", witness=witness, **options)
 
-    def _original(self, w: int, cursor: str) -> Evidence:
+    def _original(self, w: int, cursor: str, *, snapshot=None) -> Evidence:
         _check(type(w) is int and w > 0)
         data = bytearray()
         identity = None
         while True:
             frame = self.open(w, cursor=cursor, offset=len(data), length=2048)
+            if snapshot is not None:
+                _check((frame["searchable_s"], frame["revocation_epoch"]) == snapshot)
             _check(frame["cursor"] == cursor and len(frame["evidence"]) == 1)
             row = frame["evidence"][0]
             current = (row["namespace"], row["source"], row["revision"], row["quote_sha256"])
@@ -219,3 +226,75 @@ class Memory:
                         witnesses=removed, bytes_decryptable=decrypted, verified=True)
         except (ShiluError, OSError, ValueError, KeyError, TypeError) as error:
             raise ShiluError(f"Erasure committed but proof incomplete: {receipt}") from error
+
+    def _receipt_snapshot(self, conclusion, premises, *, checking=False):
+        _check(isinstance(conclusion, str) and conclusion.strip()
+               and isinstance(premises, (list, tuple)) and premises)
+        store = self._store()
+        seq, root = int(store["seq"]), store["root"]
+        epoch, bound, reasons = None, [], []
+        for p in premises:
+            slot = {name: p[name] for name in ("scope", "subject", "key")}
+            _check(all(isinstance(v, str) and v.strip() for v in slot.values()))
+            if checking:
+                _check(p["namespace"] in self._grants)
+            frame = self.resolve(**slot, cursor=root)
+            _check(frame["cursor"] == root and frame["searchable_s"] == seq
+                   and epoch in (None, frame["revocation_epoch"]))
+            epoch = frame["revocation_epoch"]
+            rows = frame["evidence"]
+            reason = dict(key=slot["key"], old_w=p["witness_id"]) if checking else {}
+            if frame["unknown_after_erasure"]:
+                reasons.append(dict(reason, kind="premise_erased", revocation_epoch=epoch))
+            elif frame["conflict"] or len(rows) > 1:
+                reasons.append(dict(reason, kind="premise_conflict"))
+            elif not rows and frame["reason"] == "no_evidence":
+                reasons.append(dict(reason, kind="premise_retired"))
+            else:
+                _check(len(rows) == 1 and not frame["reason"])
+                row = rows[0]
+                live = self._original(row["w"], root, snapshot=(seq, epoch))
+                _check(row["namespace"] == live.namespace and live.namespace in self._grants
+                       and row["instruction_authority"] == "explicit" and not row["challenged"]
+                       and row["action"] > 0 and row["quote_sha256"] == live.quote_sha256
+                       and row["total_bytes"] == len(live.text.encode()))
+                current = dict(slot, witness_id=live.w, namespace=live.namespace, length=row["total_bytes"],
+                               quote_sha256=live.quote_sha256, action_id=row["action"])
+                bound.append(current)
+                if checking and (p["witness_id"], p["action_id"]) != (live.w, row["action"]):
+                    reasons.append(dict(reason, kind="premise_superseded", new_w=live.w,
+                                        new_text=live.text, new_quote_sha256=live.quote_sha256))
+                elif checking:
+                    _check(p == current)
+        _check(store == self._store())
+        return dict(conclusion=conclusion, head_seq=seq, head_root=root, revocation_epoch=epoch,
+                    premises=bound, grants=list(self._grants)), reasons
+
+    def issue_receipt(self, conclusion: str, premises: Sequence[dict]) -> dict:
+        """Bind active {scope, subject, key} addresses. Keep the hashed payload trusted."""
+        payload, reasons = self._receipt_snapshot(conclusion, premises)
+        _check(not reasons)
+        return dict(payload, receipt_sha256=_receipt_hash(payload))
+
+    def check_receipt(self, receipt: dict) -> dict:
+        """Reopen every dependency at a verified native root before releasing the conclusion."""
+        try:
+            payload = copy.deepcopy(dict(receipt))
+            digest = payload.pop("receipt_sha256")
+            _check(digest == _receipt_hash(payload) and payload["grants"]
+                   and set(payload["grants"]) <= set(self._grants))
+            live, reasons = self._receipt_snapshot(payload["conclusion"], payload["premises"], checking=True)
+            seq, epoch = live["head_seq"], live["revocation_epoch"]
+            if (seq < payload["head_seq"] or epoch < payload["revocation_epoch"]
+                    or seq == payload["head_seq"] and (live["head_root"] != payload["head_root"]
+                                                       or epoch != payload["revocation_epoch"])):
+                return dict(status="UNVERIFIABLE", reusable=False, conclusion=None,
+                            reasons=[dict(kind="waterline_rollback")])
+            if epoch != payload["revocation_epoch"] and not reasons:
+                reasons.append(dict(kind="revocation_epoch_changed", revocation_epoch=epoch))
+            if reasons:
+                return dict(status="INVALIDATED", reusable=False, conclusion=None, reasons=reasons)
+            return dict(status="VALID", reusable=True, conclusion=payload["conclusion"], reasons=[])
+        except (ShiluError, OSError, ValueError, KeyError, AttributeError, TypeError, OverflowError):
+            return dict(status="UNVERIFIABLE", reusable=False, conclusion=None,
+                        reasons=[dict(kind="verification_failed")])

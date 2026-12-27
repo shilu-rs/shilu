@@ -155,3 +155,27 @@ def test_incomplete_post_erasure_proof_is_not_success(memory, monkeypatch):
                                                               body_bytes_decrypted=1))
     with pytest.raises(ShiluError, match="Erasure committed but proof incomplete"):
         memory.forget_confirm(tag, plan)
+
+
+@pytest.mark.parametrize("change", ["superseded", "conflict", "erased"])
+def test_receipt_lifecycle(memory, tmp_path, change):
+    first = memory.remember("Approved", **SLOT)
+    receipt = memory.issue_receipt("Ship", premises=[SLOT])
+    assert memory.check_receipt(dict(receipt, conclusion="altered"))["status"] == "UNVERIFIABLE"
+    assert Memory(tmp_path, allow=["file"]).check_receipt(receipt)["status"] == "UNVERIFIABLE"
+    other = memory.ingest("Paused")
+    assert memory.check_receipt(json.loads(json.dumps(receipt))) == dict(
+        status="VALID", reusable=True, conclusion="Ship", reasons=[])
+    if change == "erased":
+        tag = first["logical"]
+        memory.forget_confirm(tag, memory.forget_preview(tag)["plan"])
+    elif change == "conflict":
+        memory.remember("Paused", **SLOT)
+    else:
+        memory.remember(witness=other["witness"], op="SUPERSEDE", target=first["action"], **SLOT)
+    result = memory.check_receipt(receipt)
+    assert result["status"] == "INVALIDATED" and not result["reusable"] and result["conclusion"] is None
+    reason, = result["reasons"]
+    assert reason["kind"] == "premise_" + change and reason["old_w"] == first["witness"]
+    if change == "superseded":
+        assert reason["new_text"] == "Paused" and reason["new_w"] == other["witness"]

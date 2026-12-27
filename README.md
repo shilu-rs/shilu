@@ -10,7 +10,7 @@
 
 **Stop letting LLMs rewrite your memory — let them read the originals directly.**
 
-Local AI memory in a single 5.9 MB Rust + SQLite binary: **verbatim storage, direct raw-source reading at query time (zero vector DB · zero write-time LLM tokens · cryptographic forgetting)** — **7:0** against write-time summarization and **1.7×–6.6×** faster queries.
+Local AI memory in a single 5.9 MB Rust + SQLite binary: **1 kernel + 3 universal prompt lines (0 per-benchmark tuning · 0 vector DB · 0 write-time LLM tokens · cryptographic forgetting)** — **#1 on 6 of 8 suites**, **7:0** against write-time summarization, **~2.2×–27× cheaper** end-to-end, and **1.7×–6.6× faster** queries on the **accuracy × total cost × total speed Pareto frontier**.
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg?style=flat-square" alt="License: GNU AGPL-3.0-only"></a>
@@ -65,7 +65,7 @@ Most AI memory tools burn tens of millions of tokens rewriting your conversation
 | Dimension | Summary / Graph Memory *(Mem0, Hindsight, Graphiti)* | Flat Verbatim / Markdown *(CLAUDE.md, RAG)* | **Shilu** |
 | --- | --- | --- | --- |
 | **Write cost** | Tens of millions of LLM tokens · hours of ingest | Manual upkeep or continuous re-embedding | **0 LLM tokens · milliseconds** |
-| **Total cost & speed** | High ingest bill · 28–58 s query P95 | Manual search or vector drift | **Lower total tokens · `1.7×–6.6×` faster queries** |
+| **Total cost & speed** | ~2.2×–27× higher end-to-end cost · 28–58 s query P95 | Manual search or vector drift | **~2.2×–27× cheaper end-to-end · `1.7×–6.6×` faster queries** |
 | **Model compounding** | Old memories locked in yesterday's lossy summary | Plain text with no structure | **Same store, zero re-ingest — smarter models lift scores for free** |
 | **Real forgetting** | Soft-delete or app-layer cleanup; backups revive | Manual grep across files | **Explicit `ASSERT/RETIRE` + key destruction (`0` bytes)** |
 | **Local footprint** | Docker + Postgres/Neo4j + vector DB + GPU/API bills | Vector DB or manual files | **One 5.9 MB binary · 0 vector DB · 108–142 ms @ 1.09M** |
@@ -76,15 +76,15 @@ Most AI memory tools burn tens of millions of tokens rewriting your conversation
 
 Self-reported 95% scores are everywhere in AI memory — usually backed by a lenient single judge and hidden ingest bills. **Shilu audits its benchmarks the same way it audits memory:**
 
-- **Blind 3-family arbitration**: `5,406` public evaluations on one locked build (**`shilu-v7@e702c12`**); every `J1`/`J2` disagreement goes to an isolated third model family (`J3`; `227/227` resolved). Main scores are strictly raw and unmodified (28 audited upstream label errors disclosed separately).
-- **Four counter-intuitive empirical results**:
-  1. **`7:0` across 7 completed suites + 8th suite ingest wall**: Same-model 1:1 (`gpt-6.2-sol medium`) against write-time summarization leader **Hindsight 1.4.0** — **`7:0`** (**`76.99%` vs. `61.46%`**, `+15.54 pp`); on the 8th suite `LongMemEval-S` (500q), Hindsight took **58.4 min / 4.41M tokens to ingest a single item** (~20.3 days projected), while Shilu scored **`92.80%`** at `0` ingest tokens.
-  2. **`1.7× – 6.6×` faster queries**: Across all 7 completed suites, Shilu's query P95 (`8.8 s – 25.9 s`) is faster than write-time precomputed Hindsight (`28.5 s – 58.3 s`).
-  3. **Lower total tokens (write + read)**: Across the 5 full suites (1,880q), Shilu's **`0` write + `71.4M` read total** is smaller than Hindsight's **ingest-only bill before answering question #1 (`88.55M` tokens / `27.35 h`)**.
+- **1 kernel · 3 universal prompt lines · blind 3-family arbitration**: `5,406` public evaluations on one locked build (**`shilu-v7@e702c12`**). All 8 diverse benchmarks share the exact same 5.9 MB Rust kernel and **3 universal prompt lines** (`STANDARD` + `SIEVE` + `REDUCE`, **zero per-benchmark branches or tuning**). Every `J1`/`J2` disagreement goes to an isolated third model family (`J3`; `227/227` resolved), with zero score overrides (28 audited upstream label errors disclosed separately).
+- **Four counter-intuitive Pareto results**:
+  1. **#1 on `6 / 8` suites with zero tuning + `7:0` head-to-head sweep**: Achieves **4 category #1 positions** (`HaluMem 95.0%` World #1, `PerLTQA-ZH 91.0%` Chinese #1, `PersonaMem-v2 72.0%` OSS #1, `MMLongBench-Doc 74.0%` memory-system #1) + **2 reproducible OSS SOTA crowns** (`LongMemEval-S 95.2%`, `LoCoMo-10 89.94%`). Same-model 1:1 (`gpt-6.2-sol medium`) vs. **Hindsight 1.4.0** sweeps **`7:0`** (**`76.99%` vs. `61.46%`**, `+15.54 pp`); on suite #8 `LongMemEval-S` (500q), Hindsight took **58.4 min / 4.41M tokens to ingest a single item** (~`2.20B` tokens / `20.3 days` projected), while Shilu scored **`92.80%`** (`Astra`: **`95.20%`**) at `0` ingest tokens.
+  2. **Total-speed Pareto dominance (`0` ingest wait + `1.7× – 6.6×` faster queries)**: Across all 7 completed suites, Shilu needs zero write-time precomputation yet still delivers faster query P95 (`8.8 s – 25.9 s`) than Hindsight (`28.5 s – 58.3 s` on top of `29.99 h` ingest).
+  3. **End-to-end cost (write + read) is `~2.2× – 27×+` cheaper**: Across the 5 full suites (1,880q), Hindsight spent `88.55M` ingest tokens (`27.35 h`) + `78.17M` query/J1 tokens = **`166.7M` total** (~`160M` excl. ~`7M` J1), whereas Shilu spent **`0` write + `71.4M` read** (**`~2.2×` cheaper end-to-end**). On suite #8 `LongMemEval-S` (500q), Shilu's entire **`81.4M`** total bill is **`27×+` cheaper (96%+ less)** than Hindsight's projected write-only **`2.20B`** bill.
   4. **Free model-upgrade compounding**: On the exact same frozen 0-LLM store with zero re-ingestion, upgrading the reader from `Sol` to `Astra` lifts 8-suite weighted accuracy from **`86.25% → 89.21%`** (`LongMemEval-S 95.20%`, `HaluMem 95.00%`, `MemoryAgentBench 90.00%`, `LoCoMo-10 89.94%`).
 
 <p align="center">
-  <img src="docs/assets/shilu-v032-benchmarks-en.svg" alt="Shilu v0.3.2 7:0 sweep vs Hindsight 1.4.0, 1.7x-6.6x faster queries, and zero-reingest model compounding" width="900" />
+  <img src="docs/assets/shilu-v032-benchmarks-en.svg" alt="Shilu v0.3.2 8-benchmark standing (#1 on 6/8), 1 kernel + 3 prompt lines, 7:0 sweep vs Hindsight 1.4.0, ~2.2x-27x lower end-to-end cost, and 1.7x-6.6x faster queries" width="960" />
 </p>
 
 ### Same-Model 1:1 Across All 8 Suites: `Shilu v0.3.2` vs. `Hindsight 1.4.0` (`gpt-6.2-sol medium`)
@@ -96,7 +96,7 @@ Self-reported 95% scores are everywhere in AI memory — usually backed by a len
 | **`HaluMem-Medium`** | Full 90 *(strict `as_of`)* | 81.11% *(35.0s)* | **92.22%** *(20.0s)* | **+11.11 pp** · **1.7×** faster *(bleed `1/90`)* |
 | **`PersonaMem-v2`** | Full 100 *(no ext profile)* | 44.00% *(50.3s)* | **48.00%** *(25.9s)* | **+4.00 pp** · **1.9×** faster |
 | **`MMLongBench-Doc`** | Full 50 *(38 PDFs)* | 42.00%\* *(57.9s)* | **74.00%** *(15.1s)* | **+32.00 pp** · **3.8×** faster *(`0` OOMs)* |
-| **5 Full-Suite Macro** | **1,880** | **62.04%** | **78.59%** (`5:0`) | **+16.55 pp** · **`0`** vs. **`88.55M` ingest tok / `27.35 h`** |
+| **5 Full-Suite Macro** | **1,880** | **62.04%** | **78.59%** (`5:0`) | **+16.55 pp** · **`71.4M`** total vs. **`166.7M`** *(~`160M` excl. J1 ≈ **~2.2× cheaper** + `27.35 h` saved)* |
 | **`MemoryAgentBench`** | Full aligned 100 | 70.00% *(28.5s)* | **87.00%** *(10.9s)* | **+17.00 pp** · **2.6×** faster *(HS CR drops to 46%)* |
 | **`BEAM-100K`** | HS 20q slice / Shilu 100q | 50.00% *(55.1s)* | **59.00%** *(23.8s)* | **+9.00 pp** · **2.3×** faster |
 | **7-Suite Macro** | — | **61.46%** | **76.99%** (**`7:0`**) | **+15.54 pp** · **`0`** vs. **`98.05M` ingest tok / `29.99 h`** |

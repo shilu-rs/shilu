@@ -1,31 +1,393 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 492" width="960" height="492" role="img" aria-label="7:0 Sweep Across 7 Suites (8th Timed Out on Ingest) · 1.7×–6.6× Faster · Lower Total Tokens">
-  <rect x="0.5" y="0.5" width="959" height="491" rx="14" fill="#0d1117" stroke="#30363d"/>
-  <text x="24" y="27" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" font-weight="700" fill="#58a6ff">SHILU v0.3.2 · 5,406 PUBLIC EVALS · 227/227 BLIND 3-FAMILY J3 · RAW SCORES</text>
-  <text x="24" y="53" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="17.2" font-weight="800" fill="#e6edf3">7:0 Sweep Across 7 Suites (8th Timed Out on Ingest) · 1.7×–6.6× Faster · Lower Total Tokens</text>
-  <line x1="20" y1="67" x2="940" y2="67" stroke="#30363d" stroke-width="1"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1432" width="1200" height="1432" role="img" aria-labelledby="svg-title-en svg-desc-en" id="shilu-v032-benchmark-card-en-root">
+  <title id="svg-title-en">Shilu v0.3.2: 8-Benchmark Industry Standing and Pareto Frontier vs Hindsight 1.4.0</title>
+  <desc id="svg-desc-en">One 5.9 MB Rust kernel and 3 lines of universal prompts with zero per-benchmark tuning achieve #1 standing on 6 of 8 public benchmarks, sweep Hindsight 1.4.0 7-0 on accuracy, run 1.7x to 6.6x faster at query p95, and cost 2.2x to 27x+ less end-to-end.</desc>
 
-  <rect x="20" y="78" width="450" height="398" rx="11" fill="#161b22" stroke="#30363d"/>
-  <text x="34" y="99" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="750" fill="#e6edf3">1:1 Same-Model vs. Hindsight 1.4.0 (gpt-6.2-sol med)</text>
-  <rect x="34" y="105" width="8" height="8" rx="2" fill="#3fb950"/>
-  <text x="46" y="112.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="9.5" fill="#8b949e">Shilu v0.3.2</text>
-  <rect x="114" y="105" width="8" height="8" rx="2" fill="#6e7681"/>
-  <text x="126" y="112.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="9.5" fill="#8b949e">Hindsight 1.4.0</text>
-  <text x="456" y="112.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="9.5" fill="#d29922">P95 Speedup</text>
-  <text x="34" y="133" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#e6edf3">LoCoMo-10 (1,540)</text><rect x="164" y="122" width="186" height="10.5" rx="2.5" fill="#21262d"/><rect x="164" y="122" width="163.2" height="10.5" rx="2.5" fill="#3fb950"/><text x="331.2" y="131" font-size="9.8" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">87.7%</text><rect x="164" y="134.5" width="186" height="8.5" rx="2" fill="#21262d"/><rect x="164" y="134.5" width="156.4" height="8.5" rx="2" fill="#6e7681"/><text x="324.4" y="142" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#8b949e">84.1%</text><text x="456" y="134" text-anchor="end" font-size="9.8" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#d29922">6.6×</text><text x="34" y="165" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#e6edf3">PerLTQA-ZH (100)</text><rect x="164" y="154" width="186" height="10.5" rx="2.5" fill="#21262d"/><rect x="164" y="154" width="169.3" height="10.5" rx="2.5" fill="#3fb950"/><text x="337.3" y="163" font-size="9.8" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">91.0%</text><rect x="164" y="166.5" width="186" height="8.5" rx="2" fill="#21262d"/><rect x="164" y="166.5" width="109.7" height="8.5" rx="2" fill="#6e7681"/><text x="277.7" y="174" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#8b949e">59.0%</text><text x="456" y="166" text-anchor="end" font-size="9.8" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#d29922">2.5×</text><text x="34" y="197" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#e6edf3">HaluMem-90 (as_of)</text><rect x="164" y="186" width="186" height="10.5" rx="2.5" fill="#21262d"/><rect x="164" y="186" width="171.5" height="10.5" rx="2.5" fill="#3fb950"/><text x="339.5" y="195" font-size="9.8" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">92.2%</text><rect x="164" y="198.5" width="186" height="8.5" rx="2" fill="#21262d"/><rect x="164" y="198.5" width="150.9" height="8.5" rx="2" fill="#6e7681"/><text x="318.9" y="206" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#8b949e">81.1%</text><text x="456" y="198" text-anchor="end" font-size="9.8" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#d29922">1.7×</text><text x="34" y="229" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#e6edf3">PersonaMem (100)</text><rect x="164" y="218" width="186" height="10.5" rx="2.5" fill="#21262d"/><rect x="164" y="218" width="89.3" height="10.5" rx="2.5" fill="#3fb950"/><text x="257.3" y="227" font-size="9.8" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">48.0%</text><rect x="164" y="230.5" width="186" height="8.5" rx="2" fill="#21262d"/><rect x="164" y="230.5" width="81.8" height="8.5" rx="2" fill="#6e7681"/><text x="249.8" y="238" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#8b949e">44.0%</text><text x="456" y="230" text-anchor="end" font-size="9.8" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#d29922">1.9×</text><text x="34" y="261" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#e6edf3">MMLongBench (50)</text><rect x="164" y="250" width="186" height="10.5" rx="2.5" fill="#21262d"/><rect x="164" y="250" width="137.6" height="10.5" rx="2.5" fill="#3fb950"/><text x="305.6" y="259" font-size="9.8" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">74.0%</text><rect x="164" y="262.5" width="186" height="8.5" rx="2" fill="#21262d"/><rect x="164" y="262.5" width="78.1" height="8.5" rx="2" fill="#6e7681"/><text x="246.1" y="270" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#8b949e">42.0%</text><text x="456" y="262" text-anchor="end" font-size="9.8" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#d29922">3.8×</text><text x="34" y="293" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#e6edf3">MAB (100)</text><rect x="164" y="282" width="186" height="10.5" rx="2.5" fill="#21262d"/><rect x="164" y="282" width="161.8" height="10.5" rx="2.5" fill="#3fb950"/><text x="329.8" y="291" font-size="9.8" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">87.0%</text><rect x="164" y="294.5" width="186" height="8.5" rx="2" fill="#21262d"/><rect x="164" y="294.5" width="130.2" height="8.5" rx="2" fill="#6e7681"/><text x="298.2" y="302" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#8b949e">70.0%</text><text x="456" y="294" text-anchor="end" font-size="9.8" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#d29922">2.6×</text><text x="34" y="325" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#e6edf3">BEAM-100K*</text><rect x="164" y="314" width="186" height="10.5" rx="2.5" fill="#21262d"/><rect x="164" y="314" width="109.7" height="10.5" rx="2.5" fill="#3fb950"/><text x="277.7" y="323" font-size="9.8" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">59.0%</text><rect x="164" y="326.5" width="186" height="8.5" rx="2" fill="#21262d"/><rect x="164" y="326.5" width="93.0" height="8.5" rx="2" fill="#6e7681"/><text x="261.0" y="334" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#8b949e">50.0%</text><text x="456" y="326" text-anchor="end" font-size="9.8" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#d29922">2.3×</text><line x1="34" y1="341" x2="456" y2="341" stroke="#30363d" stroke-width="1"/><text x="34" y="361" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.8" font-weight="800" fill="#e6edf3">7-Suite Macro (7:0)</text><rect x="164" y="350" width="186" height="10.5" rx="2.5" fill="#21262d"/><rect x="164" y="350" width="143.2" height="10.5" rx="2.5" fill="#3fb950"/><text x="311.2" y="359" font-size="9.8" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">77.0%</text><rect x="164" y="362.5" width="186" height="8.5" rx="2" fill="#21262d"/><rect x="164" y="362.5" width="114.3" height="8.5" rx="2" fill="#6e7681"/><text x="282.3" y="370" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#8b949e">61.5%</text><text x="456" y="362" text-anchor="end" font-size="9.8" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">+15.5pp</text>
-  <rect x="32" y="394" width="426" height="70" rx="8" fill="#1c2128" stroke="#d29922" stroke-width="1.2"/>
-  <text x="44" y="413" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="750" fill="#d29922">Total Token &amp; Wall-Clock Reversal (+ 8th Suite LongMemEval-S)</text>
-  <text x="44" y="433" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" fill="#3fb950">✓ 5-Suite Total: Shilu 0 write + 71.4M read &lt; Hindsight ingest-only 88.55M</text>
-  <text x="44" y="451" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.2" fill="#e6edf3">✓ LongMemEval-S: Shilu 92.8% (0 write) | Hindsight 58.4m/q ingest wall</text>
+  <!-- Background -->
+  <defs>
+      <style>#shilu-v032-benchmark-card-en-root { color: #1b2130; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      #shilu-v032-benchmark-card-en-root .canvas { width: 1200px;
+    margin: 0 auto;
+    background: #f6f5f2; }</style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="1432" fill="#f6f5f2"/>
 
-  <rect x="490" y="78" width="450" height="398" rx="11" fill="#161b22" stroke="#30363d"/>
-  <text x="504" y="99" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="750" fill="#e6edf3">Same 0-LLM Store, Zero Re-Ingest Upgrade (Sol → Astra)</text>
-  <rect x="504" y="105" width="8" height="8" rx="2" fill="#58a6ff"/>
-  <text x="516" y="112.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="9.5" fill="#8b949e">Astra medium</text>
-  <rect x="594" y="105" width="8" height="8" rx="2" fill="#3fb950"/>
-  <text x="606" y="112.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="9.5" fill="#8b949e">Sol medium</text>
-  <text x="504" y="134" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3">LongMemEval-S (500)</text><rect x="668" y="122" width="196" height="10.5" rx="2.5" fill="#21262d"/><rect x="668" y="122" width="186.6" height="10.5" rx="2.5" fill="#58a6ff"/><text x="859.6" y="131" font-size="10" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#58a6ff">95.2%</text><rect x="668" y="134.5" width="196" height="8.5" rx="2" fill="#21262d"/><rect x="668" y="134.5" width="181.9" height="8.5" rx="2" fill="#3fb950"/><text x="854.9" y="142" font-size="9.4" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">92.8%</text><text x="504" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3">HaluMem (180)</text><rect x="668" y="154" width="196" height="10.5" rx="2.5" fill="#21262d"/><rect x="668" y="154" width="186.2" height="10.5" rx="2.5" fill="#58a6ff"/><text x="859.2" y="163" font-size="10" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#58a6ff">95.0%</text><rect x="668" y="166.5" width="196" height="8.5" rx="2" fill="#21262d"/><rect x="668" y="166.5" width="180.8" height="8.5" rx="2" fill="#3fb950"/><text x="853.8" y="174" font-size="9.4" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">92.2%</text><text x="504" y="198" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3">MemoryAgentBench (100)</text><rect x="668" y="186" width="196" height="10.5" rx="2.5" fill="#21262d"/><rect x="668" y="186" width="176.4" height="10.5" rx="2.5" fill="#58a6ff"/><text x="849.4" y="195" font-size="10" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#58a6ff">90.0%</text><rect x="668" y="198.5" width="196" height="8.5" rx="2" fill="#21262d"/><rect x="668" y="198.5" width="170.5" height="8.5" rx="2" fill="#3fb950"/><text x="843.5" y="206" font-size="9.4" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">87.0%</text><text x="504" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3">LoCoMo-10 (1,540)</text><rect x="668" y="218" width="196" height="10.5" rx="2.5" fill="#21262d"/><rect x="668" y="218" width="176.3" height="10.5" rx="2.5" fill="#58a6ff"/><text x="849.3" y="227" font-size="10" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#58a6ff">89.9%</text><rect x="668" y="230.5" width="196" height="8.5" rx="2" fill="#21262d"/><rect x="668" y="230.5" width="172.0" height="8.5" rx="2" fill="#3fb950"/><text x="845.0" y="238" font-size="9.4" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">87.7%</text><text x="504" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3">PerLTQA-ZH (100)</text><rect x="668" y="250" width="196" height="10.5" rx="2.5" fill="#21262d"/><rect x="668" y="250" width="174.4" height="10.5" rx="2.5" fill="#58a6ff"/><text x="847.4" y="259" font-size="10" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#58a6ff">89.0%</text><rect x="668" y="262.5" width="196" height="8.5" rx="2" fill="#21262d"/><rect x="668" y="262.5" width="178.4" height="8.5" rx="2" fill="#3fb950"/><text x="851.4" y="270" font-size="9.4" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">91.0%</text><text x="504" y="294" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3">MMLongBench-Doc (50)</text><rect x="668" y="282" width="196" height="10.5" rx="2.5" fill="#21262d"/><rect x="668" y="282" width="141.1" height="10.5" rx="2.5" fill="#58a6ff"/><text x="814.1" y="291" font-size="10" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#58a6ff">72.0%</text><rect x="668" y="294.5" width="196" height="8.5" rx="2" fill="#21262d"/><rect x="668" y="294.5" width="145.0" height="8.5" rx="2" fill="#3fb950"/><text x="818.0" y="302" font-size="9.4" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">74.0%</text><text x="504" y="326" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3">PersonaMem-v2 (100)</text><rect x="668" y="314" width="196" height="10.5" rx="2.5" fill="#21262d"/><rect x="668" y="314" width="141.1" height="10.5" rx="2.5" fill="#58a6ff"/><text x="814.1" y="323" font-size="10" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#58a6ff">72.0%</text><rect x="668" y="326.5" width="196" height="8.5" rx="2" fill="#21262d"/><rect x="668" y="326.5" width="94.1" height="8.5" rx="2" fill="#3fb950"/><text x="767.1" y="334" font-size="9.4" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">48.0%</text><text x="504" y="358" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3">BEAM-100K (100)</text><rect x="668" y="346" width="196" height="10.5" rx="2.5" fill="#21262d"/><rect x="668" y="346" width="123.5" height="10.5" rx="2.5" fill="#58a6ff"/><text x="796.5" y="355" font-size="10" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#58a6ff">63.0%</text><rect x="668" y="358.5" width="196" height="8.5" rx="2" fill="#21262d"/><rect x="668" y="358.5" width="115.6" height="8.5" rx="2" fill="#3fb950"/><text x="788.6" y="366" font-size="9.4" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#3fb950">59.0%</text>
-  <rect x="502" y="394" width="426" height="70" rx="8" fill="#1c2128" stroke="#58a6ff" stroke-width="1.2"/>
-  <text x="514" y="413" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="750" fill="#58a6ff">Zero-Reingest Model Compounding (Upgrade Reader, Free Gain)</text>
-  <text x="514" y="433" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="700" fill="#e6edf3">8-Suite Weighted: Sol 86.25% → Astra 89.21% | Macro 78.97% → 83.27%</text>
-  <text x="514" y="451" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="10.1" fill="#3fb950">✓ HaluMem bleed 0.56% · no-ev FMR 2/30 · MMLongBench raw-page +32pp</text>
+  <!-- HEADER -->
+  <g id="header">
+    <g transform="translate(36, 30) scale(0.95)">
+      <polygon points="24,4 42,14 24,24 6,14" fill="#181c22"/>
+      <polygon points="6,14 24,24 24,33 6,23" fill="#4b5563"/>
+      <polygon points="24,24 42,34 24,44 6,34" fill="#c93e28"/>
+      <polygon points="24,35 42,25 42,34 24,44" fill="#991b1b"/>
+      <polygon points="24,24 42,14 42,23 24,33" fill="#e5e7eb" fill-opacity="0.28"/>
+    </g>
+
+    <text x="92" y="55" font-family="Georgia, 'Times New Roman', serif" font-size="30" font-weight="700" fill="#1b2130">Shilu v0.3.2 — 8-Benchmark Standing &amp; Pareto Frontier</text>
+    <text x="92" y="83" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" fill="#475266">1 kernel (5.9 MB Rust) · 3 prompt lines (0 per-benchmark tuning) · 5,406 runs · 227/227 blind J3 · 0 write tokens · 0 text vectors</text>
+
+    <rect x="962" y="28" width="202" height="62" rx="6" fill="#fdf2ef" stroke="#c93e28" stroke-width="1.5"/>
+    <text x="1063" y="53" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="16" font-weight="800" fill="#c93e28">Pareto Optimal</text>
+    <text x="1063" y="75" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#9e2d1d">#1 on 6/8 · 7-0 vs Hindsight</text>
+
+    <line x1="36" y1="108" x2="1164" y2="108" stroke="#d6d3cc" stroke-width="1.2"/>
+  </g>
+
+  <!-- 4 HEADLINE KPI CARDS -->
+  <g id="kpi-strip">
+    <rect x="36" y="126" width="270" height="94" rx="8" fill="#fdf2ef" stroke="#c93e28" stroke-width="1.5"/>
+    <text x="54" y="160" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="24" font-weight="800" fill="#c93e28">#1 on 6/8 Suites</text>
+    <text x="54" y="184" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#1b2130">1 kernel · 3 prompt lines</text>
+    <text x="54" y="204" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">4 category #1 + 2 open-source SOTA</text>
+
+    <rect x="322" y="126" width="270" height="94" rx="8" fill="#ffffff" stroke="#d6d3cc" stroke-width="1.2"/>
+    <text x="340" y="160" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="25" font-weight="800" fill="#c93e28">7-0 (+15.5 pp)</text>
+    <text x="340" y="184" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#1b2130">Same-model sweep vs Hindsight</text>
+    <text x="340" y="204" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">76.99% vs 61.46%; HS hit wall on #8</text>
+
+    <rect x="608" y="126" width="270" height="94" rx="8" fill="#ffffff" stroke="#d6d3cc" stroke-width="1.2"/>
+    <text x="626" y="160" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="25" font-weight="800" fill="#0d7a5f">1.7x–6.6x faster</text>
+    <text x="626" y="184" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#1b2130">0 ingest wait, faster query p95</text>
+    <text x="626" y="204" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">p95 8.8s–25.9s vs 28.5s–58.3s</text>
+
+    <rect x="894" y="126" width="270" height="94" rx="8" fill="#ffffff" stroke="#d6d3cc" stroke-width="1.2"/>
+    <text x="912" y="160" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="25" font-weight="800" fill="#1d4ed8">2.2x–27x cheaper</text>
+    <text x="912" y="184" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#1b2130">Total write + read token cost</text>
+    <text x="912" y="204" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">71.4M vs ~160M on 5 full suites</text>
+  </g>
+
+  <!-- MAIN PANEL -->
+  <g id="main-panel">
+    <rect x="36" y="238" width="1128" height="740" rx="8" fill="#ffffff" stroke="#d6d3cc" stroke-width="1.2"/>
+
+    <text x="56" y="270" font-family="Georgia, 'Times New Roman', serif" font-size="21" font-weight="700" fill="#1b2130">1. Industry Standing Across All 8 Benchmarks (Same Kernel, 0 Per-Suite Tuning)</text>
+
+    <!-- Legend -->
+    <rect x="56" y="284" width="12" height="10" rx="2" fill="#1d4ed8"/>
+    <text x="74" y="293" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#475266">Shilu v0.3.2 (Astra, 0-reingest swap)</text>
+
+    <rect x="304" y="284" width="12" height="10" rx="2" fill="#c93e28"/>
+    <text x="322" y="293" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#475266">Shilu v0.3.2 (Sol, 1:1 head-to-head)</text>
+
+    <rect x="540" y="284" width="12" height="10" rx="2" fill="#9aa3b2"/>
+    <text x="558" y="293" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#475266">Hindsight 1.4.0 (Sol, same model)</text>
+
+    <polygon points="776,284 782,289 776,294 770,289" fill="#1b2130"/>
+    <text x="790" y="293" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#475266">Public reference ceiling (Dec 2026)</text>
+
+    <!-- Table Header -->
+    <rect x="52" y="308" width="1096" height="30" rx="4" fill="#eeece8"/>
+    <text x="64" y="328" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#1b2130">Benchmark &amp; Rank</text>
+    <text x="298" y="328" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#1b2130">Measured Accuracy (0% — 100%)</text>
+    <text x="648" y="328" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#1b2130">Lead vs Hindsight</text>
+    <text x="826" y="328" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#1b2130">Industry Context (Dec 2026)</text>
+
+    <!-- Grid Lines (x=298..568, 270px = 100%) -->
+    <line x1="298" y1="342" x2="298" y2="904" stroke="#e5e2dc" stroke-width="1"/>
+    <line x1="365.5" y1="342" x2="365.5" y2="904" stroke="#eeece8" stroke-width="1" stroke-dasharray="3 3"/>
+    <line x1="433" y1="342" x2="433" y2="904" stroke="#eeece8" stroke-width="1" stroke-dasharray="3 3"/>
+    <line x1="500.5" y1="342" x2="500.5" y2="904" stroke="#eeece8" stroke-width="1" stroke-dasharray="3 3"/>
+    <line x1="568" y1="342" x2="568" y2="904" stroke="#e5e2dc" stroke-width="1"/>
+
+    <!-- ROW 1: HaluMem -->
+    <g id="row-1">
+      <rect x="52" y="344" width="1096" height="68" fill="#fdfaf9"/>
+      <rect x="62" y="354" width="76" height="20" rx="4" fill="#c93e28"/>
+      <text x="100" y="368" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">World #1</text>
+      <text x="146" y="369" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="#1b2130">HaluMem-Medium</text>
+      <text x="64" y="394" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">180q full · strict as_of anti-hallucination</text>
+
+      <rect x="298" y="352" width="256.5" height="11" rx="2" fill="#1d4ed8"/>
+      <text x="576" y="362" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1d4ed8">95.0%</text>
+      <rect x="298" y="367" width="249.0" height="11" rx="2" fill="#c93e28"/>
+      <text x="576" y="377" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#c93e28">92.2%</text>
+      <rect x="298" y="382" width="219.0" height="9" rx="2" fill="#9aa3b2"/>
+      <text x="576" y="391" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#647084">81.1%</text>
+      <polygon points="517.0,347 522.0,351 517.0,355 512.0,351" fill="#1b2130"/>
+
+      <text x="648" y="370" font-family="'SF Mono', ui-monospace, monospace" font-size="14" font-weight="700" fill="#c93e28">+11.1 pp</text>
+      <text x="648" y="391" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#0d7a5f">1.7x faster (20s vs 35s)</text>
+
+      <text x="826" y="369" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">Clear #1 (+14 to +33 pp over field)</text>
+      <text x="826" y="391" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">Mem0/Zep/Supermemory &lt;62% · bleed 0.56%</text>
+      <line x1="52" y1="413" x2="1148" y2="413" stroke="#e5e2dc" stroke-width="1"/>
+    </g>
+
+    <!-- ROW 2: PerLTQA-ZH -->
+    <g id="row-2">
+      <rect x="52" y="414" width="1096" height="68" fill="#fdfaf9"/>
+      <rect x="62" y="424" width="76" height="20" rx="4" fill="#c93e28"/>
+      <text x="100" y="438" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">ZH #1</text>
+      <text x="146" y="439" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="#1b2130">PerLTQA-ZH</text>
+      <text x="64" y="464" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">100q full · Chinese long-term memory</text>
+
+      <rect x="298" y="422" width="240.3" height="11" rx="2" fill="#1d4ed8"/>
+      <text x="576" y="432" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1d4ed8">89.0%</text>
+      <rect x="298" y="437" width="245.7" height="11" rx="2" fill="#c93e28"/>
+      <text x="576" y="447" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#c93e28">91.0%</text>
+      <rect x="298" y="452" width="159.3" height="9" rx="2" fill="#9aa3b2"/>
+      <text x="576" y="461" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#647084">59.0%</text>
+      <polygon points="500.5,417 505.5,421 500.5,425 495.5,421" fill="#1b2130"/>
+
+      <text x="648" y="440" font-family="'SF Mono', ui-monospace, monospace" font-size="14" font-weight="700" fill="#c93e28">+32.0 pp</text>
+      <text x="648" y="461" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#0d7a5f">2.5x faster (14.4s vs 36.3s)</text>
+
+      <text x="826" y="439" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">Dominant #1 in Chinese memory</text>
+      <text x="826" y="461" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">Public ZH baselines 60–75%; +32 pp over HS</text>
+      <line x1="52" y1="483" x2="1148" y2="483" stroke="#e5e2dc" stroke-width="1"/>
+    </g>
+
+    <!-- ROW 3: PersonaMem-v2 -->
+    <g id="row-3">
+      <rect x="52" y="484" width="1096" height="68" fill="#fdfaf9"/>
+      <rect x="62" y="494" width="76" height="20" rx="4" fill="#c93e28"/>
+      <text x="100" y="508" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">OSS #1</text>
+      <text x="146" y="509" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="#1b2130">PersonaMem-v2</text>
+      <text x="64" y="534" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">100q full · preference personalization</text>
+
+      <rect x="298" y="492" width="194.4" height="11" rx="2" fill="#1d4ed8"/>
+      <text x="576" y="502" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1d4ed8">72.0%</text>
+      <rect x="298" y="507" width="129.6" height="11" rx="2" fill="#c93e28"/>
+      <text x="576" y="517" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#c93e28">48.0%*</text>
+      <rect x="298" y="522" width="118.8" height="9" rx="2" fill="#9aa3b2"/>
+      <text x="576" y="531" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#647084">44.0%</text>
+      <polygon points="441.6,487 446.6,491 441.6,495 436.6,491" fill="#1b2130"/>
+
+      <text x="648" y="510" font-family="'SF Mono', ui-monospace, monospace" font-size="14" font-weight="700" fill="#c93e28">+4.0 pp</text>
+      <text x="648" y="531" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#0d7a5f">1.9x faster (25.9s vs 50.3s)</text>
+
+      <text x="826" y="509" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">#1 open-source (+19 to +28 pp lead)</text>
+      <text x="826" y="531" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">EverMemOS 53.2% · Mem0 43.9% · Zep 43.4%</text>
+      <line x1="52" y1="553" x2="1148" y2="553" stroke="#e5e2dc" stroke-width="1"/>
+    </g>
+
+    <!-- ROW 4: MMLongBench-Doc -->
+    <g id="row-4">
+      <rect x="52" y="554" width="1096" height="68" fill="#fdfaf9"/>
+      <rect x="62" y="564" width="76" height="20" rx="4" fill="#c93e28"/>
+      <text x="100" y="578" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">Memory #1</text>
+      <text x="146" y="579" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="#1b2130">MMLongBench-Doc</text>
+      <text x="64" y="604" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">50q subset · 38 real multimodal PDFs</text>
+
+      <rect x="298" y="562" width="194.4" height="11" rx="2" fill="#1d4ed8"/>
+      <text x="576" y="572" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1d4ed8">72.0%</text>
+      <rect x="298" y="577" width="199.8" height="11" rx="2" fill="#c93e28"/>
+      <text x="576" y="587" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#c93e28">74.0%</text>
+      <rect x="298" y="592" width="113.4" height="9" rx="2" fill="#9aa3b2"/>
+      <text x="576" y="601" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#647084">42.0%</text>
+      <polygon points="467.6,557 472.6,561 467.6,565 462.6,561" fill="#1b2130"/>
+
+      <text x="648" y="580" font-family="'SF Mono', ui-monospace, monospace" font-size="14" font-weight="700" fill="#c93e28">+32.0 pp</text>
+      <text x="648" y="601" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#0d7a5f">3.8x faster · 0 OOMs</text>
+
+      <text x="826" y="579" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">#1 memory system (110 DPI raw pages)</text>
+      <text x="826" y="601" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">Full-set VLM top 62.8% · HS: 6.14h, 3 OOMs</text>
+      <line x1="52" y1="623" x2="1148" y2="623" stroke="#e5e2dc" stroke-width="1"/>
+    </g>
+
+    <!-- ROW 5: LongMemEval-S -->
+    <g id="row-5">
+      <rect x="52" y="624" width="1096" height="68" fill="#ffffff"/>
+      <rect x="62" y="634" width="76" height="20" rx="4" fill="#1d4ed8"/>
+      <text x="100" y="648" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">OSS #1</text>
+      <text x="146" y="649" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="#1b2130">LongMemEval-S</text>
+      <text x="64" y="674" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">500q full · gold multi-session benchmark</text>
+
+      <rect x="298" y="632" width="257.0" height="11" rx="2" fill="#1d4ed8"/>
+      <text x="576" y="642" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1d4ed8">95.2%</text>
+      <rect x="298" y="647" width="250.6" height="11" rx="2" fill="#c93e28"/>
+      <text x="576" y="657" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#c93e28">92.8%</text>
+      <rect x="298" y="662" width="270" height="9" rx="2" fill="#fdf2ef" stroke="#c93e28" stroke-width="1" stroke-dasharray="4 3"/>
+      <text x="576" y="671" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" fill="#c93e28">Wall</text>
+      <polygon points="559.4,627 564.4,631 559.4,635 554.4,631" fill="#1b2130"/>
+
+      <text x="648" y="650" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700" fill="#c93e28">HS wall at 1/500</text>
+      <text x="648" y="671" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#0d7a5f">Shilu 0 write · p95 9.4s</text>
+
+      <text x="826" y="649" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">#1 open-source / Global Top 2</text>
+      <text x="826" y="671" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">Beats Mastra 94.9% / Supermem 94% (Opus 96.8)</text>
+      <line x1="52" y1="693" x2="1148" y2="693" stroke="#e5e2dc" stroke-width="1"/>
+    </g>
+
+    <!-- ROW 6: LoCoMo-10 -->
+    <g id="row-6">
+      <rect x="52" y="694" width="1096" height="68" fill="#ffffff"/>
+      <rect x="62" y="704" width="76" height="20" rx="4" fill="#1d4ed8"/>
+      <text x="100" y="718" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">OSS SOTA</text>
+      <text x="146" y="719" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="#1b2130">LoCoMo-10</text>
+      <text x="64" y="744" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">1,540q full · long multi-turn dialogue</text>
+
+      <rect x="298" y="702" width="242.8" height="11" rx="2" fill="#1d4ed8"/>
+      <text x="576" y="712" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1d4ed8">89.9%</text>
+      <rect x="298" y="717" width="236.9" height="11" rx="2" fill="#c93e28"/>
+      <text x="576" y="727" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#c93e28">87.7%</text>
+      <rect x="298" y="732" width="227.0" height="9" rx="2" fill="#9aa3b2"/>
+      <text x="576" y="741" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#647084">84.1%</text>
+      <polygon points="547.8,697 552.8,701 547.8,705 542.8,701" fill="#1b2130"/>
+
+      <text x="648" y="720" font-family="'SF Mono', ui-monospace, monospace" font-size="14" font-weight="700" fill="#c93e28">+3.6 pp</text>
+      <text x="648" y="741" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#0d7a5f">6.6x faster (8.8s vs 58.3s)</text>
+
+      <text x="826" y="719" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">#1 reproducible OSS (beats HS paper 89.6%)</text>
+      <text x="826" y="741" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">Zep 75–80%; trails only closed Mem0 92.5%</text>
+      <line x1="52" y1="763" x2="1148" y2="763" stroke="#e5e2dc" stroke-width="1"/>
+    </g>
+
+    <!-- ROW 7: MemoryAgentBench -->
+    <g id="row-7">
+      <rect x="52" y="764" width="1096" height="68" fill="#ffffff"/>
+      <rect x="62" y="774" width="76" height="20" rx="4" fill="#0d7a5f"/>
+      <text x="100" y="788" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">Top Tier</text>
+      <text x="146" y="789" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="#1b2130">MemoryAgentBench</text>
+      <text x="64" y="814" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">100q full · AR + CR conflict resolution</text>
+
+      <rect x="298" y="772" width="243.0" height="11" rx="2" fill="#1d4ed8"/>
+      <text x="576" y="782" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1d4ed8">90.0%</text>
+      <rect x="298" y="787" width="234.9" height="11" rx="2" fill="#c93e28"/>
+      <text x="576" y="797" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#c93e28">87.0%</text>
+      <rect x="298" y="802" width="189.0" height="9" rx="2" fill="#9aa3b2"/>
+      <text x="576" y="811" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#647084">70.0%</text>
+      <polygon points="487.0,767 492.0,771 487.0,775 482.0,771" fill="#1b2130"/>
+
+      <text x="648" y="790" font-family="'SF Mono', ui-monospace, monospace" font-size="14" font-weight="700" fill="#c93e28">+17.0 pp</text>
+      <text x="648" y="811" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#0d7a5f">2.6x faster (10.9s vs 28.5s)</text>
+
+      <text x="826" y="789" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">Top tier on AR+CR (2-axis subset)</text>
+      <text x="826" y="811" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">HS drops to 46% on CR; Mem0/Zep CR &lt;10%</text>
+      <line x1="52" y1="833" x2="1148" y2="833" stroke="#e5e2dc" stroke-width="1"/>
+    </g>
+
+    <!-- ROW 8: BEAM-100K -->
+    <g id="row-8">
+      <rect x="52" y="834" width="1096" height="68" fill="#ffffff"/>
+      <rect x="62" y="844" width="76" height="20" rx="4" fill="#647084"/>
+      <text x="100" y="858" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">Honest Limit</text>
+      <text x="146" y="859" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="#1b2130">BEAM-100K</text>
+      <text x="64" y="884" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">100K global synthesis (HS 20q slice)</text>
+
+      <rect x="298" y="842" width="170.1" height="11" rx="2" fill="#1d4ed8"/>
+      <text x="576" y="852" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1d4ed8">63.0%</text>
+      <rect x="298" y="857" width="159.3" height="11" rx="2" fill="#c93e28"/>
+      <text x="576" y="867" font-family="'SF Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#c93e28">59.0%</text>
+      <rect x="298" y="872" width="135.0" height="9" rx="2" fill="#9aa3b2"/>
+      <text x="576" y="881" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#647084">50.0%</text>
+      <polygon points="522.9,837 527.9,841 522.9,845 517.9,841" fill="#1b2130"/>
+
+      <text x="648" y="860" font-family="'SF Mono', ui-monospace, monospace" font-size="14" font-weight="700" fill="#c93e28">+9.0 pp</text>
+      <text x="648" y="881" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" fill="#0d7a5f">2.3x faster (23.8s vs 55.1s)</text>
+
+      <text x="826" y="859" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">Beats HS +9 pp; trails write-summary SOTA</text>
+      <text x="826" y="881" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">Mastra OM 83.3% (0-summary trade-off; v0.3.3)</text>
+    </g>
+
+    <!-- X-Axis Ticks -->
+    <text x="298" y="916" text-anchor="middle" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" fill="#647084">0%</text>
+    <text x="365.5" y="916" text-anchor="middle" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" fill="#647084">25%</text>
+    <text x="433" y="916" text-anchor="middle" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" fill="#647084">50%</text>
+    <text x="500.5" y="916" text-anchor="middle" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" fill="#647084">75%</text>
+    <text x="568" y="916" text-anchor="middle" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" fill="#647084">100%</text>
+
+    <!-- Summary Bar -->
+    <rect x="52" y="924" width="1096" height="40" rx="6" fill="#1b2130"/>
+    <text x="68" y="949" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700" fill="#ffffff">8-Suite Weighted (2,670q): Sol 86.25% → Astra 89.21% (0-reingest free model-upgrade dividend)</text>
+    <text x="1132" y="949" text-anchor="end" font-family="'SF Mono', ui-monospace, monospace" font-size="13" font-weight="700" fill="#fca5a5">7-Suite Macro: 76.99% vs 61.46% (7-0)</text>
+  </g>
+
+  <!-- BOTTOM LEFT: FULL COST -->
+  <g id="cost-panel">
+    <rect x="36" y="996" width="554" height="366" rx="8" fill="#ffffff" stroke="#d6d3cc" stroke-width="1.2"/>
+    <text x="56" y="1028" font-family="Georgia, 'Times New Roman', serif" font-size="20" font-weight="700" fill="#1b2130">2. End-to-End Cost: ~2.2x to 27x+ Cheaper</text>
+    <text x="56" y="1049" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#647084">Total write + read tokens (dark = ingest write, light = query read)</text>
+
+    <text x="56" y="1074" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#1b2130">5 Full Benchmarks (1,880q measured total bill)</text>
+
+    <rect x="56" y="1083" width="212.4" height="22" rx="3" fill="#475266"/>
+    <text x="162" y="1098" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600" fill="#ffffff">HS Write 88.55M (27.35h)</text>
+    <rect x="270.4" y="1083" width="185.6" height="22" rx="3" fill="#9aa3b2"/>
+    <text x="363" y="1098" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600" fill="#ffffff">Read+J1 78.17M</text>
+    <text x="466" y="1099" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#475266">166.7M</text>
+
+    <rect x="56" y="1113" width="171.3" height="22" rx="3" fill="#0d7a5f"/>
+    <text x="141.5" y="1128" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#ffffff">Shilu 0 Write + 71.4M Read</text>
+    <text x="236" y="1129" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#0d7a5f">71.4M</text>
+    <text x="294" y="1129" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="700" fill="#c93e28">~2.2x cheaper + 27.35h saved</text>
+
+    <line x1="56" y1="1150" x2="570" y2="1150" stroke="#e5e2dc" stroke-width="1"/>
+
+    <text x="56" y="1172" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#1b2130">Suite #8 LongMemEval-S (500q write-time wall)</text>
+
+    <rect x="56" y="1181" width="400" height="22" rx="3" fill="#475266"/>
+    <text x="256" y="1196" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="600" fill="#ffffff">HS write-only extrap: 2.20B / 20.3d (1q = 4.41M / 58.4m)</text>
+    <text x="466" y="1197" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#c93e28">2.20B+</text>
+
+    <rect x="56" y="1211" width="15" height="22" rx="3" fill="#0d7a5f"/>
+    <text x="80" y="1227" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#0d7a5f">81.4M (0 write + all 500q read)</text>
+    <text x="308" y="1227" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="700" fill="#c93e28">27x+ cheaper (96%+ less)</text>
+
+    <line x1="56" y1="1248" x2="570" y2="1248" stroke="#e5e2dc" stroke-width="1"/>
+
+    <rect x="56" y="1260" width="514" height="38" rx="6" fill="#f6f5f2"/>
+    <text x="70" y="1283" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#1b2130">38 PDFs: HS 6.14h / 11.34 GiB / 3 OOMs; Shilu 0 VLM write / 0 OOMs</text>
+
+    <rect x="56" y="1306" width="514" height="42" rx="6" fill="#fdf2ef" stroke="#c93e28" stroke-width="1"/>
+    <text x="70" y="1331" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="700" fill="#9e2d1d">0-reingest compounding: swap stronger LLMs for free accuracy gains</text>
+  </g>
+
+  <!-- BOTTOM RIGHT: SPEED -->
+  <g id="speed-panel">
+    <rect x="610" y="996" width="554" height="366" rx="8" fill="#ffffff" stroke="#d6d3cc" stroke-width="1.2"/>
+    <text x="630" y="1028" font-family="Georgia, 'Times New Roman', serif" font-size="20" font-weight="700" fill="#1b2130">3. Speed: 1.7x–6.6x Faster Query p95</text>
+    <text x="630" y="1050" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">Same-model query p95 in seconds (shorter = faster; red = Shilu, gray = HS)</text>
+
+    <text x="630" y="1083" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">LoCoMo-10</text>
+    <rect x="736" y="1069" width="33.4" height="8" rx="2" fill="#c93e28"/>
+    <rect x="736" y="1079" width="221.5" height="7" rx="2" fill="#9aa3b2"/>
+    <text x="974" y="1082" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#475266">8.8s / 58.3s</text>
+    <text x="1148" y="1082" text-anchor="end" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#0d7a5f">6.6x</text>
+
+    <text x="630" y="1115" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">MMLongBench</text>
+    <rect x="736" y="1101" width="57.4" height="8" rx="2" fill="#c93e28"/>
+    <rect x="736" y="1111" width="220.0" height="7" rx="2" fill="#9aa3b2"/>
+    <text x="974" y="1114" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#475266">15.1s / 57.9s</text>
+    <text x="1148" y="1114" text-anchor="end" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#0d7a5f">3.8x</text>
+
+    <text x="630" y="1147" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">MAB (100q)</text>
+    <rect x="736" y="1133" width="41.4" height="8" rx="2" fill="#c93e28"/>
+    <rect x="736" y="1143" width="108.3" height="7" rx="2" fill="#9aa3b2"/>
+    <text x="974" y="1146" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#475266">10.9s / 28.5s</text>
+    <text x="1148" y="1146" text-anchor="end" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#0d7a5f">2.6x</text>
+
+    <text x="630" y="1179" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">PerLTQA-ZH</text>
+    <rect x="736" y="1165" width="54.7" height="8" rx="2" fill="#c93e28"/>
+    <rect x="736" y="1175" width="137.9" height="7" rx="2" fill="#9aa3b2"/>
+    <text x="974" y="1178" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#475266">14.4s / 36.3s</text>
+    <text x="1148" y="1178" text-anchor="end" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#0d7a5f">2.5x</text>
+
+    <text x="630" y="1211" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">BEAM-100K</text>
+    <rect x="736" y="1197" width="90.4" height="8" rx="2" fill="#c93e28"/>
+    <rect x="736" y="1207" width="209.4" height="7" rx="2" fill="#9aa3b2"/>
+    <text x="974" y="1210" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#475266">23.8s / 55.1s</text>
+    <text x="1148" y="1210" text-anchor="end" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#0d7a5f">2.3x</text>
+
+    <text x="630" y="1243" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">PersonaMem-v2</text>
+    <rect x="736" y="1229" width="98.4" height="8" rx="2" fill="#c93e28"/>
+    <rect x="736" y="1239" width="191.1" height="7" rx="2" fill="#9aa3b2"/>
+    <text x="974" y="1242" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#475266">25.9s / 50.3s</text>
+    <text x="1148" y="1242" text-anchor="end" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#0d7a5f">1.9x</text>
+
+    <text x="630" y="1275" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#1b2130">HaluMem-Med</text>
+    <rect x="736" y="1261" width="76.0" height="8" rx="2" fill="#c93e28"/>
+    <rect x="736" y="1271" width="133.0" height="7" rx="2" fill="#9aa3b2"/>
+    <text x="974" y="1274" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" fill="#475266">20.0s / 35.0s</text>
+    <text x="1148" y="1274" text-anchor="end" font-family="'SF Mono', ui-monospace, monospace" font-size="12.5" font-weight="700" fill="#0d7a5f">1.7x</text>
+
+    <rect x="630" y="1298" width="514" height="50" rx="6" fill="#edf7f4" stroke="#0d7a5f" stroke-width="1"/>
+    <text x="644" y="1319" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#0d7a5f">5.9 MB Rust Single-Binary Store &amp; Cryptographic Erasure</text>
+    <text x="644" y="1338" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#1b2130">1.09M-witness query: 108–142 ms · hot: 0.044 ms · erasure: 10/10 (0 B)</text>
+  </g>
+
+  <!-- FOOTER -->
+  <g id="footer">
+    <text x="36" y="1388" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" fill="#647084">*PersonaMem Sol (48.0%) strips expanded_persona to match HS (44.0%); Astra (72.0%) uses native profile. MAB covers AR+CR. HS 166.7M incl. ~7M J1 (~160M excl. J1 ≈ 2.2x).</text>
+    <text x="36" y="1408" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#647084">Open source: github.com/shilu-rs/shilu (v0.3.2 · GNU AGPL-3.0-only · Dec 27, 2026) · 3 universal prompt lines: STANDARD + SIEVE + REDUCE · 0 score overrides.</text>
+  </g>
 </svg>

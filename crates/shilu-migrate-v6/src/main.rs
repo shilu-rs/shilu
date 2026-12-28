@@ -232,7 +232,7 @@ fn main() -> Result<()> {
         + fs::read_dir(&trust)?
             .map(|f| Ok(f?.metadata()?.blocks() * 512))
             .sum::<std::io::Result<u64>>()?;
-    let ratio = |bytes: u64| (stats.raw > 0).then(|| bytes as f64 / stats.raw as f64);
+    let ratio = |bytes: u64| (stats.raw > 0).then_some(bytes as f64 / stats.raw as f64);
     let mut proof = json!({
         "source":source,"origin":hex::encode(origin),
         "input":stats.input,"preserved":stats.output,"canonical":object_counts,

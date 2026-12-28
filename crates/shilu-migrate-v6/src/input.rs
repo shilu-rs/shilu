@@ -8,6 +8,13 @@ use zeroize::Zeroizing;
 
 pub fn snapshot(path: &Path) -> Result<Connection> {
     let path = path.canonicalize()?;
+    #[cfg(windows)]
+    let path = PathBuf::from(
+        path.to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+    );
     ensure!(
         !path
             .as_os_str()
@@ -21,8 +28,15 @@ pub fn snapshot(path: &Path) -> Result<Connection> {
             "use a checkpointed offline snapshot"
         )
     }
+    #[cfg(windows)]
+    let uri = format!(
+        "file:{}?immutable=1&mode=ro",
+        path.to_string_lossy().replace('\\', "/")
+    );
+    #[cfg(not(windows))]
+    let uri = format!("file:{}?immutable=1&mode=ro", path.display());
     let db = Connection::open_with_flags(
-        format!("file:{}?immutable=1&mode=ro", path.display()),
+        uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
     db.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-262144; PRAGMA trusted_schema=OFF;")?;

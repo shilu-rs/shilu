@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { copyFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,7 +25,7 @@ test("five-line lifecycle and async reader", async t => {
   assert.deepEqual(a.citations, [r.witness]);
   assert.equal(a.text, "Friday");
   assert.equal((await m.read(question)).text, "Project Orchid launches Friday.");
-  assert.equal(m.mcpConfig().command, binary);
+  assert.equal(m.mcpConfig().command, resolve(binary));
   assert.deepEqual(m.mcpConfig().args.slice(-2), ["serve", "--stdio"]);
 });
 

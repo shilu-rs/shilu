@@ -677,18 +677,20 @@ pub fn hosts(ctx: &ContextPaths, opt: Option<&Connect>, dry: bool) -> Result<Val
                     let root = if name == "pi" { ctx.home.join(".agents") } else { profile.clone() };
                     let p = root.join("skills/shilu-memory/SKILL.md");
                     let installed = load(&p)?;
+                    let installed_lf = installed.replace("\r\n", "\n");
+                    let template_lf = TEMPLATE.replace("\r\n", "\n");
                     if p.exists()
-                        && installed != TEMPLATE
-                        && !PREVIOUS_SKILL_SHA256.contains(&sha(&installed).as_str())
+                        && installed_lf != template_lf
+                        && !PREVIOUS_SKILL_SHA256.contains(&sha(&installed_lf).as_str())
                     {
                         info["skill"] = json!("user_edited_preserved");
                     } else if !dry {
                         if o.disconnect {
                             ensure!(load(&p)? == installed);
                             remove(&p)?
-                        } else if installed != TEMPLATE {
+                        } else if installed != template_lf {
                             ensure!(load(&p)? == installed);
-                            atomic(&p, TEMPLATE.as_bytes())?
+                            atomic(&p, template_lf.as_bytes())?
                         }
                     }
                 }

@@ -482,7 +482,7 @@ x = 100
     r.run(&["connect", "--host", "codex", "--json"]);
     assert_eq!(
         r.text(skill),
-        include_str!("../../../skills/shilu-memory/SKILL.md")
+        include_str!("../../../skills/shilu-memory/SKILL.md").replace("\r\n", "\n")
     );
     let s = r.text(config);
     for part in [

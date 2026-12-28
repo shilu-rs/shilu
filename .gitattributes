@@ -2,3 +2,5 @@
 LICENSE text eol=lf
 *.sh text eol=lf
 *.sql text eol=lf
+skills/** text eol=lf
+scripts/fixtures/** text eol=lf

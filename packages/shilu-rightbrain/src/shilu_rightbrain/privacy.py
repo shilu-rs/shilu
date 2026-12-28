@@ -1,5 +1,4 @@
 """Deterministic capture-time privacy filters for disposable right-brain text."""
-
 from __future__ import annotations
 import json
 import os
@@ -66,11 +65,8 @@ def is_excluded_witness(row: Mapping[str, Any], config: RightBrainConfig) -> boo
     ns_low = str(row.get("namespace") or "").casefold()
     if any(term in ns_low for term in ("companion", "partner", "credential")):
         return True
-    for key in ("source", "path", "namespace", "logical"):
-        value = str(row.get(key) or "")
-        if value.startswith(roots) or any(pat.search(value) for pat in _CREDENTIAL_SOURCE_PATTERNS):
-            return True
-    return False
+    values = (str(row.get(k) or "") for k in ("source", "path", "namespace", "logical"))
+    return any(v.startswith(roots) or any(p.search(v) for p in _CREDENTIAL_SOURCE_PATTERNS) for v in values)
 
 def _attribution(value: Any) -> str:
     # Removing a private span must not join fragments into "owner" or "direct".
@@ -86,7 +82,6 @@ def audience_reference(row: Mapping[str, Any]) -> str:
             return "unknown"
         return clean[0] if len(clean) == 1 else json.dumps(clean,ensure_ascii=False,separators=(",",":"))
     return _attribution(value)
-
 
 def evidence_ranges(text: str):
     """Yield disjoint literal substrings. Never turn a masking label into evidence."""

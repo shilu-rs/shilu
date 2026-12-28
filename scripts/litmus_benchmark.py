@@ -30,19 +30,19 @@ def benchmark(binary, root):
             cwd=root, input=stdin, encoding="utf-8", timeout=10,
         )
 
-    def rpc(tool, fields, write=False):
+    def rpc(tool, fields):
         # A new stdio client on each turn models handoff without shared chat context.
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                    "params": {"name": tool, "arguments": fields}}
-        flags = ["--allow-write"] if write else []
-        reply = run("serve", "--stdio", *flags, stdin=json.dumps(request) + "\n")
-        return json.loads(reply)["result"]["structuredContent"]
+        reply = run("serve", "--stdio", stdin=json.dumps(request) + "\n")
+        return json.loads(json.loads(reply)["result"]["content"][0]["text"])
 
     policy = {"scope": "engineering", "subject": "tenants"}
     main = "cleanup"
 
     def decide(text, when, key=main, **fields):
-        receipt = rpc("remember", dict(policy, key=key, text=text, valid_at=when, **fields), True)
+        args = dict(policy, key=key, text=text, valid_at=when, **fields)
+        receipt = json.loads(run("remember", "--json", json.dumps(args)))
         overwrite(key, None if fields.get("op") == "RETIRE" else text)
         return receipt
 

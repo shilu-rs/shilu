@@ -1,29 +1,52 @@
 name: Release
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published version tag to select as the workflow ref (vX.Y.Z)
+        required: true
+        type: string
+      publish:
+        description: Create the public GitHub release after verification
+        type: boolean
+        default: false
 permissions:
   contents: read
 
 jobs:
+  preflight:
+    if: github.actor == vars.SHILU_RELEASE_OWNER && github.triggering_actor == github.actor && github.ref == format('refs/tags/{0}', inputs.tag)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/release.py "$GITHUB_REF_NAME"
+  verify:
+    needs: preflight
+    uses: ./.github/workflows/v7.yml
   build:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
           - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-musl
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,37 +54,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Validate tag before building
-        shell: bash
-        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - run: rustup update stable --no-self-update
       - run: rustup default stable
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked -p shilu --target ${{ matrix.target }}
-      - name: Package binary, offline helpers, skill and notices
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build with remapped source paths
         shell: bash
         run: |
-          set -euo pipefail
-          name="shilu-$GITHUB_REF_NAME-$TARGET"
-          mkdir dist "$name"
-          cp README.md README.zh-CN.md LICENSE LICENSING_FAQ.md "$name/"
-          python scripts/package_cli.py "$name/shilu-cli.pyz"
-          mkdir -p "$name/scripts" "$name/skills/shilu-memory" "$name/skills/shilu-setup" "$name/docs"
-          cp scripts/connect.py scripts/import_sessions.py scripts/litmus_benchmark.py "$name/scripts/"
-          cp skills/shilu-memory/SKILL.md "$name/skills/shilu-memory/"
-          cp skills/shilu-setup/SKILL.md "$name/skills/shilu-setup/"
-          cp docs/SETUP.md "$name/docs/"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cp "target/$TARGET/release/shilu.exe" "$name/"
-            python "$name/shilu-cli.pyz" demo --binary "$name/shilu.exe"
-            7z a -tzip "dist/$name.zip" "$name"
-          else
-            cp "target/$TARGET/release/shilu" "$name/"
-            if [[ "$TARGET" == "$(rustc -vV | sed -n 's/^host: //p')" ]]; then
-              python "$name/shilu-cli.pyz" demo --binary "$name/shilu"
-            fi
-            COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" "$name"
-          fi
+          export RUSTFLAGS="--remap-path-prefix=$(python3 -c 'from pathlib import Path; print(Path.home())')=build --remap-path-prefix=$GITHUB_WORKSPACE=source"
+          if [[ "$RUNNER_OS" != Windows ]]; then export CFLAGS="-ffile-prefix-map=$HOME=build"; fi
+          cargo build --release --locked -p shilu --target "$TARGET"
+      - name: Build and test the unpacked native release
+        shell: bash
+        run: |
+          exe="target/$TARGET/release/shilu"
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          python3 scripts/release.py "$GITHUB_REF_NAME" --target "$TARGET" --binary "$exe" --unpack-to target/unpacked
+          python3 scripts/bare_mcp_acceptance.py --binary "target/unpacked/shilu-$GITHUB_REF_NAME-$TARGET/${exe##*/}"
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.target }}
@@ -69,10 +79,13 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [verify, build]
+    if: inputs.publish && github.actor == vars.SHILU_RELEASE_OWNER && github.triggering_actor == github.actor
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,66 +95,35 @@ jobs:
           pattern: archive-*
           path: dist
           merge-multiple: true
-      - name: Check version and publish all five archives
+      - name: Check archives and prepare optional assets
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py "$GITHUB_REF_NAME" > release-notes.md
+          if [[ -f scripts/package_cli.py ]]; then
+            python3 scripts/package_cli.py dist/shilu-cli.pyz
+          fi
+          cd dist
+          shopt -s nullglob
+          archives=(*.tar.gz *.zip)
+          test "${#archives[@]}" = 6
+          sha256sum "${archives[@]}" *.pyz > SHA256SUMS.txt
+          python3 ../scripts/render_homebrew_formula.py --tag "$GITHUB_REF_NAME" --sums SHA256SUMS.txt --output shilu.rb
+          sha256sum shilu.rb >> SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.pyz
+            dist/shilu.rb
+            dist/SHA256SUMS.txt
+      - name: Verify tag still points to tested commit and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          test "$GITHUB_REF_NAME" = "v$version"
-          cd dist
-          archives=(*.tar.gz *.zip)
-          test "${#archives[@]}" = 5
-          sha256sum "${archives[@]}" > SHA256SUMS.txt
-          sha256sum --check SHA256SUMS.txt
-          python3 ../scripts/render_homebrew_formula.py --tag "$GITHUB_REF_NAME" --sums SHA256SUMS.txt --output shilu.rb
-          python3 - "$version" > release-notes.md <<'PY'
-          import pathlib, re, sys
-          ver = sys.argv[1]
-          legacy = pathlib.Path(f"../RELEASE_NOTES_v{ver}.md")
-          if legacy.is_file():
-              print(legacy.read_text(encoding="utf-8").strip())
-              raise SystemExit(0)
-          changelog = pathlib.Path("../CHANGELOG.md").read_text(encoding="utf-8")
-          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", changelog, re.M | re.S)
-          if not m or not m.group(1).strip():
-              raise SystemExit(f"Missing CHANGELOG.md section for [{ver}]")
-          print(f"# Shilu v{ver}\n\n{m.group(1).strip()}")
-          PY
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$(git rev-parse HEAD)"
+          shopt -s nullglob
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Shilu $GITHUB_REF_NAME" \
-            --notes-file release-notes.md "${archives[@]}" SHA256SUMS.txt shilu.rb
-
-      - name: Update Homebrew tap (optional when HOMEBREW_TAP_TOKEN is configured)
-        env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'shilu-rs/homebrew-tap' }}
-        run: |
-          set -euo pipefail
-          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
-            echo "HOMEBREW_TAP_TOKEN not set; skipping automatic Homebrew tap push (shilu.rb is attached to the GitHub Release)."
-            exit 0
-          fi
-          askpass=$(mktemp)
-          chmod 700 "$askpass"
-          trap 'rm -f "$askpass"' EXIT
-          cat > "$askpass" <<'SH'
-          #!/bin/sh
-          case "$1" in
-            *Username*) printf '%s\n' 'x-access-token' ;;
-            *Password*) printf '%s\n' "$HOMEBREW_TAP_TOKEN" ;;
-          esac
-          SH
-          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$askpass" \
-            git clone --depth 1 "https://github.com/${HOMEBREW_TAP_REPO}.git" tap
-          mkdir -p tap/Formula
-          cp dist/shilu.rb tap/Formula/shilu.rb
-          cd tap
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/shilu.rb
-          if git diff --cached --quiet; then
-            echo "Homebrew formula unchanged."
-            exit 0
-          fi
-          git commit -m "shilu ${GITHUB_REF_NAME}"
-          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$askpass" git push origin HEAD
+            --notes-file release-notes.md dist/*.tar.gz dist/*.zip dist/*.pyz dist/shilu.rb dist/SHA256SUMS.txt

@@ -3,11 +3,9 @@ Use the newest prior-session handoff. Bound evidence requires matching workspace
 Unbound commitments share one receipt across workspaces."""
 from __future__ import annotations
 import hashlib
-import json
 import os
 import re
 import stat
-import tempfile
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from copy import deepcopy
@@ -21,6 +19,7 @@ from .memo import _identifier
 from .hygiene_filters import dedupe_seen_instructions, user_text
 from ._validation import invalid_if, decode_unique
 from .operator_memo import digest, has_visible_text
+from .operators import file_lock, save_json as _save
 
 _HOUR = 3_600_000_000
 _DAY = 24 * _HOUR
@@ -67,21 +66,18 @@ def live_original(row: dict) -> bool:
     """Check liveness and full coverage, independently of identity and authority."""
     if type(row) is not dict or any(row.get(k, False) is not False for k in (*_STALE_FLAGS, "truncated", "derived")):
         return False
-    if not current_original(row):
+    if not current_original(row) or type(row.get("offset", 0)) is not int or row.get("offset", 0):
         return False
-    if "offset" in row and (type(row["offset"]) is not int or row["offset"] != 0):
+    lengths = [row[k] for k in ("length", "total_bytes") if k in row]
+    if not lengths:
+        return True
+    if type(row.get("text")) is not str:
         return False
-    if "length" in row or "total_bytes" in row:
-        if type(row.get("text")) is not str:
-            return False
-        try:
-            size = len(row["text"].encode())
-        except UnicodeEncodeError:
-            return False
-        for name in ("length", "total_bytes"):
-            if name in row and (type(row[name]) is not int or row[name] != size):
-                return False
-    return True
+    try:
+        size = len(row["text"].encode())
+    except UnicodeEncodeError:
+        return False
+    return all(type(n) is int and n == size for n in lengths)
 
 def _clock(value) -> bool:
     return type(value) is int and 0 <= value < _MAX_US
@@ -133,10 +129,8 @@ def bound_original(item, row, fields):
     if not (live_original(row) and row.get("derived") is False and type(row.get("kind")) is int
             and row["kind"] == 1 and type(row.get("text")) is str):
         return False
-    for name in fields:
-        expected = getattr(item, name)
-        if type(row.get(name)) is not type(expected) or row.get(name) != expected:
-            return False
+    if any(type(row.get(k)) is not type(getattr(item, k)) or row.get(k) != getattr(item, k) for k in fields):
+        return False
     return row.get("content_sha256", item.quote_sha256) == item.quote_sha256 == hashlib.sha256(row["text"].encode()).hexdigest()
 
 def _matches(e, row):
@@ -191,15 +185,8 @@ def _open(e, now, open_witness):
 @contextmanager
 def _locked(path):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = path.with_name(path.name + ".lock")
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        invalid_if(not stat.S_ISREG(os.fstat(fd).st_mode), "invalid signal lock")
-        from .operators import lock_fd
-        lock_fd(fd)
+    with file_lock(path.with_name(path.name + ".lock")):
         yield _load(path)
-    finally:
-        os.close(fd)
 
 def _load(path):
     try:
@@ -226,28 +213,12 @@ def _valid(data):
             return False
     return all(_HEX.fullmatch(k) and _clock(v) for k, v in data["commitment"].items())
 
-def _save(path, state):
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".signals-")
-    try:
-        with os.fdopen(fd, "w", encoding="ascii") as fp:
-            json.dump(state, fp, separators=(",", ":"))
-            fp.flush()
-            os.fsync(fp.fileno())
-        os.replace(tmp, path)
-        if os.name != "nt":
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+def _backoff(count, last, now):
+    return count >= 2 and now - last < min(_DAY, _HOUR << (count - 2))
 
 def _eligible(state, e, now):
     count, last = state["feedback"].get(e.kind, (0, 0))
-    if count < 0 or now < last:
-        return False
-    if count >= 2 and now - last < min(_DAY, _HOUR << (count - 2)):
+    if count < 0 or now < last or _backoff(count, last, now):
         return False
     key, mark = _receipt(e)
     return key not in state[e.kind] or state[e.kind][key] < mark
@@ -307,19 +278,17 @@ class SignalEngine:
                 except Exception:
                     return False
 
-            if not authorized():
+            if not authorized() or not verified:
                 return []
-            if verified:
-                with _locked(self._path) as state:
-                    if not authorized():
-                        return []
-                    if (result := _claim(state, verified, now_us)):
-                        _save(self._path, state)
-                    return result
+            with _locked(self._path) as state:
+                if not authorized():
+                    return []
+                if result := _claim(state, verified, now_us):
+                    _save(self._path, state)
+                return result
         except (OSError, ValueError, RecursionError):
             # A corrupt or unwritable state cannot authorize a new delivery.
             return []
-        return []
 
     def status(self, *, now_us=None):
         from time import time_ns
@@ -329,7 +298,7 @@ class SignalEngine:
             feedback = state["feedback"]
             return dict(muted=sorted(k for k, (n, _) in feedback.items() if n < 0),
                         backed_off=sorted(k for k, (n, last) in feedback.items()
-                                          if n >= 2 and now - last < min(_DAY, _HOUR << (n - 2))))
+                                          if _backoff(n, last, now)))
 
     def unmute(self, kind, *, now_us):
         invalid_if(kind not in (*_KINDS, "all") or not _clock(now_us), "invalid restore request")
@@ -348,11 +317,6 @@ class SignalEngine:
             count, last = state["feedback"].get(kind, (0, 0))
             if count < 0 or (now_us < last and action != "dismiss"):
                 return
-            if action == "dismiss":
-                count = -1
-            elif action == "accepted":
-                count = 0
-            else:
-                count = min(count + 1, 7)
+            count = {"dismiss": -1, "accepted": 0}.get(action, min(count + 1, 7))
             state["feedback"][kind] = [count, now_us]
             _save(self._path, state)

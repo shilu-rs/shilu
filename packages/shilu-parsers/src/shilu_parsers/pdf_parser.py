@@ -92,11 +92,7 @@ def _text_layout(page):
     return page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)
 
 
-def _font_headings(page, page_number: int) -> list[tuple[str, float, tuple[float, float, float, float]]]:
-    try:
-        layout = _text_layout(page)
-    except (ValueError, RuntimeError, TypeError, AttributeError):
-        return []
+def _font_headings(layout) -> list[tuple[str, float, tuple[float, float, float, float]]]:
     lines = []
     sizes = []
     for block in layout.get("blocks", []):
@@ -141,11 +137,15 @@ def _tables(page, page_number: int, source_sha256: str, heading_path: tuple[str,
     try:
         found = page.find_tables()
         tables = found.tables if hasattr(found, "tables") else found
-    except (AttributeError, RuntimeError, TypeError):
+    except (AttributeError, RuntimeError, TypeError, ValueError):
         tables = []
     blocks: list[PdfBlock] = []
     for table in tables or []:
-        rows = table.extract() or []
+        try:
+            rows = table.extract() or []
+        except (ValueError, IndexError, TypeError, RuntimeError):
+            # Don't mark failed geometry as occupied. The original text remains available.
+            continue
         if not rows or len(rows) < 2:
             continue
         header = [str("" if value is None else value).strip() for value in rows[0]]
@@ -193,7 +193,8 @@ def _parse(raw, digest):
                 path = _page_outline_path(headings, page_number)
                 occupied: list[tuple[float, float, float, float]] = []
                 table_blocks = _tables(page, page_number, digest, path, occupied)
-                font_heading_lines = _font_headings(page, page_number) if not headings else []
+                layout = _text_layout(page)
+                font_heading_lines = _font_headings(layout) if not headings else []
                 current_path = list(path)
                 if font_heading_lines:
                     # A font heading starts a new sibling at the inferred level. Keep
@@ -204,7 +205,6 @@ def _parse(raw, digest):
                         level = 1 + sum(previous_size > size for previous_size in font_heading_levels)
                         font_heading_levels = font_heading_levels[: level - 1] + [size]
                         headings.append(PdfHeading(title, page_number, level))
-                layout = _text_layout(page)
                 text_blocks: list[PdfBlock] = []
                 for raw_block in layout.get("blocks", []):
                     if "lines" not in raw_block:

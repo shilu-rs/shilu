@@ -1,0 +1,101 @@
+{
+  "cursor": {
+    "source": "turn:7019de0cf719f7ecb1468608ee5ce829b43e7e99b47225565cece1ce13973417",
+    "version": "0b69186ea4e896c80ecd9e41f51c360c6151729a637a93d2fb251afaaae59d05",
+    "text": "中文😅\t\u0001",
+    "private_meta": {
+      "format": "jsonl",
+      "role": "assistant",
+      "actor": "assistant",
+      "family_kind": "append_container"
+    }
+  },
+  "claude-code": {
+    "source": "turn:a2f21163a9c538b92e35207b84c59bb3cd91928b65ef6f3150de1b40082ffdad",
+    "version": "a41a6138807bea7e591acbae98d154f61ba83164c7186cd7717f79073c3144c7",
+    "text": "texte",
+    "private_meta": {
+      "format": "claude-code",
+      "role": "user",
+      "actor": "user",
+      "family_kind": "append_container"
+    }
+  },
+  "codex": {
+    "source": "turn:9ff3e4995ce57bff45326354eef33b0e404339895768d9196c1893802819fbfe",
+    "version": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "text": "hello",
+    "private_meta": {
+      "format": "codex",
+      "role": "user",
+      "actor": "user",
+      "family_kind": "append_container"
+    }
+  },
+  "pi": {
+    "source": "turn:29ff9774c82c963becc8a57ba4188e2bb8e502c1bc04d76f0738928df45c93b2",
+    "version": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "text": "hello",
+    "private_meta": {
+      "format": "pi",
+      "role": "assistant",
+      "actor": "assistant",
+      "family_kind": "append_container"
+    }
+  },
+  "openclaw-archive": {
+    "source": "turn:935fefbf09d07db0e68e7845e489c6be7e096ff19f631e3ae2495e6eb5879f3e",
+    "version": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "text": "hello",
+    "private_meta": {
+      "format": "openclaw-archive",
+      "role": "assistant",
+      "actor": "assistant",
+      "family_kind": "append_container"
+    }
+  },
+  "hermes-export": {
+    "source": "turn:3da05fbc701be7e205923f13a688b7f4f75f473caf0f03b3ac40ce362a2cd176",
+    "version": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "text": "hello",
+    "private_meta": {
+      "format": "hermes-export",
+      "role": "assistant",
+      "actor": "assistant",
+      "family_kind": "append_container"
+    }
+  },
+  "gemini-cli": {
+    "source": "turn:9908d2c448b5ebe5473fd9e6dea5e222434e6b527b5396ff3a9286c6c1a00922",
+    "version": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "text": "hello",
+    "private_meta": {
+      "format": "gemini-cli",
+      "role": "assistant",
+      "actor": "assistant",
+      "family_kind": "append_container"
+    }
+  },
+  "copilot-cli": {
+    "source": "turn:d817d89fb18e852845ed3f02f007c10dc0c0e5fa8875f4ed69908438d1b47b6e",
+    "version": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "text": "hello",
+    "private_meta": {
+      "format": "copilot-cli",
+      "role": "user",
+      "actor": "user",
+      "family_kind": "append_container"
+    }
+  },
+  "deepseek-harness": {
+    "source": "turn:020a61e7c3e46ff557a2dacc91332a63eb2e92f871c90cba1c35bc1f6f96629f",
+    "version": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "text": "hello",
+    "private_meta": {
+      "format": "deepseek-harness",
+      "role": "assistant",
+      "actor": "assistant",
+      "family_kind": "append_container"
+    }
+  }
+}

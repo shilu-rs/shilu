@@ -350,7 +350,7 @@ fn narrow_filters_apply_to_requested_and_neighboring_parents() -> Result<()> {
     let narrow = open(
         &s,
         &i,
-        json!({"query":"left","witness":1,"time_to":4,"strict_time":true}),
+        json!({"query":"left","witness":1,"time_to":10,"strict_time":true}),
     )?;
     assert_eq!(narrow["evidence"].as_array().unwrap().len(), 1);
     assert_eq!(narrow["evidence"][0]["text"], "left");
@@ -362,7 +362,7 @@ fn narrow_filters_apply_to_requested_and_neighboring_parents() -> Result<()> {
     blocked(open(
         &s,
         &i,
-        json!({"query":"left","witnesses":[1,2],"time_to":4}),
+        json!({"query":"left","witnesses":[1,2],"time_to":10}),
     )?);
     Ok(())
 }

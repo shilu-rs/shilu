@@ -1,0 +1,36 @@
+{
+  "cursor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "searchable_s": 1,
+  "revocation_epoch": 0,
+  "body_bytes_decrypted": 3,
+  "metadata_bytes_decrypted": 0,
+  "pieces": 1,
+  "unknown_count": 0,
+  "unknown_after_erasure": false,
+  "conflict": false,
+  "reason": null,
+  "evidence": [
+    {
+      "w": 1,
+      "revision": 1,
+      "kind": 1,
+      "action": 1.0,
+      "source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "namespace": "clip",
+      "total_bytes": 3,
+      "offset": 0,
+      "length": 3,
+      "quote_sha256": "d0ff5974b6aa52cf562bea5921840c032a860a91a3512f7fe8f768f6bbe005f6",
+      "range_sha256": "d0ff5974b6aa52cf562bea5921840c032a860a91a3512f7fe8f768f6bbe005f6",
+      "text": "1.0",
+      "derived": false,
+      "challenged": false,
+      "authority": 1,
+      "instruction_authority": "explicit"
+    }
+  ],
+  "prefix_verified": true,
+  "replay": {
+    "kind": "unchanged"
+  }
+}

@@ -1,5 +1,4 @@
 """Incremental sealing policy. Storage, grants and model transport belong to the host."""
-
 import inspect
 import math
 from datetime import UTC, datetime, timedelta
@@ -25,11 +24,8 @@ def _week_bounds(now_us: int) -> tuple[str, int, int]:
     return (f"{iso.year}-W{iso.week:02d}", int(week_start.timestamp() * 1_000_000), int(week_end.timestamp() * 1_000_000))
 
 def _session_key(item: dict) -> str:
-    for field in ("session_tag", "conversation_id", "source"):
-        val = item.get(field)
-        if isinstance(val, str) and val.strip():
-            return val.strip().lower()
-    return ""
+    values = (item.get(k) for k in ("session_tag", "conversation_id", "source"))
+    return next((s.strip().lower() for s in values if isinstance(s, str) and s.strip()), "")
 
 def _read_full_witness(host, w: int, first_frame: dict, item: dict) -> tuple[str | None, str]:
     """Read complete canonical text (paginating >4096 B) and verify quote_sha256."""
@@ -46,13 +42,11 @@ def _read_full_witness(host, w: int, first_frame: dict, item: dict) -> tuple[str
         piece, = frame.get("evidence") or ()
         return piece
     try:
-        raw = verified_bytes(item, read_next, chunk_size=4000, max_parts=total)
-    except (OSError, RuntimeError, ValueError):
-        return None, "failed"
-    try:
-        return raw.decode(), "ok"
+        return verified_bytes(item, read_next, chunk_size=4000, max_parts=total).decode(), "ok"
     except UnicodeDecodeError:
         return None, "gone"
+    except (OSError, RuntimeError, ValueError):
+        return None, "failed"
 
 def _load_canonical_rows(host, ids: list[int], allowed_ns: set[str]) -> tuple[list[dict], set[int], set[int]]:
     rows, confirmed_gone, failed_open = [], set(), set()
@@ -150,23 +144,18 @@ class PersistentHttpBudget:
 
     def acquire(self, *, busy, window_open) -> None:
         for _ in range(400):
-            if busy() is not False:
-                raise YieldRun("foreground")
-            if window_open() is not True:
-                raise YieldRun("outside_window")
+            invalid_if(busy() is not False, "foreground", YieldRun)
+            invalid_if(window_open() is not True, "outside_window", YieldRun)
             with self.store.lock():
                 now = int(self.clock_us())
                 state = self._load_unlocked(now)
                 used = int(state["used_requests"])
-                if used >= self.max_requests:
-                    raise YieldRun("call_limit")
+                invalid_if(used >= self.max_requests, "call_limit", YieldRun)
                 elapsed_s = max(0.0, (now - int(state["updated_us"])) / 1_000_000.0)
                 tokens = min(self.capacity, float(state["tokens"]) + elapsed_s * self.refill_per_second)
                 if tokens >= 1.0:
-                    state["tokens"] = round(tokens - 1.0, 6)
-                    state["used_requests"] = used + 1
-                    state["updated_us"] = now
-                    state["window_seconds"] = self.window_seconds
+                    state.update(tokens=round(tokens - 1.0, 6), used_requests=used + 1,
+                                 updated_us=now, window_seconds=self.window_seconds)
                     self.store.save(state)
                     self.tick_calls += 1
                     return
@@ -224,16 +213,16 @@ def seal_tick(binding, *, config, cfg, workspace, pending, weekly, store, load_c
                                   capacity=config.rate_limit.capacity, refill_per_second=config.rate_limit.refill_per_second,
                                   clock_us=budget_clock_us or (lambda: now_us + int((monotonic() - start) * 1e6)), sleep_fn=budget_sleep)
     rem_calls, used_before = budget.remaining()
-    if not rem_calls:
-        return idle("call_limit", len(all_ids), used=used_before)
-    if foreground_busy() is not False:
-        return idle("foreground", len(all_ids), used=used_before)
+    if not rem_calls or foreground_busy() is not False:
+        return idle("foreground" if rem_calls else "call_limit", len(all_ids), used=used_before)
     host = binding.host(writer=True, timeout=120)
-    rows, confirmed_gone, failed_open = _load_canonical_rows(host, eligible_ids, set(grants))
-    if excluded_session:
-        hidden={r["w"] for r in rows if excluded_session(r.get("session_id"))}
-        confirmed_gone.update(hidden)
-        rows=[r for r in rows if r["w"] not in hidden]
+    def load(ids):
+        rows, gone, failed = _load_canonical_rows(host, ids, set(grants))
+        if excluded_session:
+            gone.update(r["w"] for r in rows if excluded_session(r.get("session_id")))
+        return [r for r in rows if r["w"] not in gone], gone, failed
+
+    rows, confirmed_gone, failed_open = load(eligible_ids)
     active_sessions = _active_grace_sessions(host, grace_ids)
     def mid_fn(session):
         return bool(session and str(session).lower() in active_sessions)
@@ -257,10 +246,7 @@ def seal_tick(binding, *, config, cfg, workspace, pending, weekly, store, load_c
     runner.max_calls = rem_calls
 
     # Incremental delta seals individual summaries/no_signal only (periods=()).
-    if rows:
-        report = runner.run(rows, current_count=0, periods=(), last_run_us=None, now_us=now_us)
-    else:
-        report = RunReport(status="zero_delta")
+    report = runner.run(rows, current_count=0, periods=(), last_run_us=None, now_us=now_us) if rows else RunReport()
 
     settled = set(report.sealed) | set(report.reused) | set(report.rejected) | confirmed_gone
     blocked = set(report.failed) | set(report.skipped) | grace_ids | failed_open
@@ -275,11 +261,9 @@ def seal_tick(binding, *, config, cfg, workspace, pending, weekly, store, load_c
         if not wk_ids and complete:
             through = new_w
         if wk_ids:
-            wk_rows, wk_gone, wk_failed = _load_canonical_rows(host, wk_ids, set(grants))
+            wk_rows, wk_gone, wk_failed = load(wk_ids)
             failed_open.update(wk_failed)
-            wk_hidden = {r["w"] for r in wk_rows if excluded_session and excluded_session(r.get("session_id"))}
-            wk_rows = [r for r in wk_rows if r["w"] not in wk_hidden]
-            if len(wk_rows) + len(wk_gone) + len(wk_hidden) == len(wk_ids) and not wk_failed:
+            if len(wk_rows) + len(wk_gone) == len(wk_ids) and not wk_failed:
                 if not wk_rows:
                     through = max(wk_ids)
                 else:

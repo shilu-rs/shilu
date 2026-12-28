@@ -1,14 +1,13 @@
 """On-demand entity coordinates. The daily reader reopens each proof under its pinned head."""
-
 import os
 import re
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ._validation import invalid_if
 from ._query_session import _Session
 from .relative_time import _utc_us, parse_relative_time
-
 
 def _local_zone():
     try:
@@ -22,24 +21,21 @@ def _local_zone():
     except (OSError, ValueError):
         return datetime.now().astimezone().tzinfo
 
-
 def progressive_read(host, entity, *, now=None):
     """Bound each relevance channel independently. Keep chain heads when the pool fills."""
     now = now or datetime.now(_local_zone())
-    if now.utcoffset() is None:
-        raise ValueError("aware now required")
+    invalid_if(now.utcoffset() is None, "aware now required")
     span = parse_relative_time(entity, now, use_model=False)
     session = host if isinstance(host, _Session) else _Session(host, None, None)
     args = dict(order="relevance", kind=None, pages=3)
     if span:
         args.update(time_from=span.start_utc_us, time_to=span.end_utc_us, strict_time=False)
-    rows, ranked = {}, {}
-    for collapse in ("none", "revision_chain"):
-        for count, row in enumerate(session.locate_index_paginated(entity, 24, collapse=collapse, **args)):
-            w = row["w"]
-            rows.setdefault(w, row)
-            if collapse == "revision_chain" and row.get("source") and (row.get("occurred_from") or row.get("observed_us")):
-                ranked.setdefault(w, count)
+    rows = {r["w"]: r for r in session.locate_index_paginated(entity, 24, collapse="none", **args)}
+    ranked = {}
+    for count, row in enumerate(session.locate_index_paginated(entity, 24, collapse="revision_chain", **args)):
+        rows.setdefault(row["w"], row)
+        if row.get("source") and (row.get("occurred_from") or row.get("observed_us")):
+            ranked.setdefault(row["w"], count)
 
     def order(w):
         r = rows[w]
@@ -60,25 +56,20 @@ def progressive_read(host, entity, *, now=None):
 
 def build_entity_page(store, host, entity, *, scope, public_oss=False, v7_revocation_epoch=None, now_us=None, now=None):
     meta = dict(entity=entity, derived=True, instruction_authority="none")
-    if not store.config.plugins.s4_pages_briefing:
-        return dict(meta, disabled=True)
-    if public_oss:
-        return dict(meta, blocked=True)
+    if not store.config.plugins.s4_pages_briefing or public_oss:
+        return dict(meta, disabled=True) if not store.config.plugins.s4_pages_briefing else dict(meta, blocked=True)
     epoch = store.revocation_epoch if v7_revocation_epoch is None else int(v7_revocation_epoch)
-    if epoch != store.revocation_epoch:
-        raise PermissionError("revocation epoch changed")
+    invalid_if(epoch != store.revocation_epoch, "revocation epoch changed", PermissionError)
     if now is None:
         now = datetime.now(_local_zone()) if now_us is None else datetime.fromtimestamp(now_us / 1e6, _local_zone())
-    if now.utcoffset() is None or (now_us is not None and _utc_us(now) != now_us):
-        raise ValueError("inconsistent briefing clock")
+    invalid_if(now.utcoffset() is None or (now_us is not None and _utc_us(now) != now_us), "inconsistent briefing clock")
     created = _utc_us(now)
     packet = progressive_read(host, entity, now=now)
     rows = packet["timeline"]
     evidence = [dict(w=str(row["w"]), namespace=row.get("namespace", ""), text=row.get("text", ""),
                      quote_sha256=row["quote_sha256"], derived=True, instruction_authority="none")
                 for row in rows if re.fullmatch("[0-9a-fA-F]{64}", row.get("quote_sha256") or "")]
-    if epoch != store.revocation_epoch:
-        raise PermissionError("revocation epoch changed")
+    invalid_if(epoch != store.revocation_epoch, "revocation epoch changed", PermissionError)
     return dict(meta, conflict=packet.get("conflict", False), unknown_after_erasure=packet.get("unknown_after_erasure", False),
                 scope=scope, created_us=created, v7_revocation_epoch=epoch, evidence=evidence,
                 expires_us=created + store.config.s4_briefing.ttl_minutes * 60_000_000,

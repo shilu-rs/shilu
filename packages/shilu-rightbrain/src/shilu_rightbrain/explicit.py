@@ -1,5 +1,4 @@
 """Direct owner turns. The host pins the active session and serializes all I/O."""
-
 from __future__ import annotations
 import re
 from contextlib import contextmanager
@@ -72,8 +71,7 @@ class _Proposal:
     snapshot: tuple[str, _Head | None]
 
 def _owner(owner_direct):
-    if owner_direct is not True:
-        raise PermissionError("direct owner turn required")
+    invalid_if(owner_direct is not True, "direct owner turn required", PermissionError)
 
 class ExplicitMemory:
     """One authenticated session. Hold the binding and writer guard through readback or compensating erase."""

@@ -1,5 +1,4 @@
 """Prepare checked, local inputs and reuse only grant-checked M1b results."""
-
 from __future__ import annotations
 import hashlib
 import json
@@ -11,7 +10,7 @@ from typing import Any
 from .config import RightBrainConfig
 from .privacy import _attribution, audience_reference, is_excluded_witness, sanitize_evidence as sanitize_capture_text
 from .memo import MemoClient
-from .hygiene_filters import filter_for_rightbrain
+from .hygiene_filters import _CALLS, _OUTPUTS, filter_for_rightbrain
 from .incognito import is_incognito_turn
 from .operators import OperatorInput, Rejection
 
@@ -128,8 +127,7 @@ def _project(row, text):
     if role == "owner":
         role = "user"
     kind = row.get("type")
-    if role not in ("user", "assistant", "system", "developer", "tool", "function",
-                    "tool_output", "tool_result", "function_call_output", "tool_call", "function_call", "tool_use"):
+    if role not in ("user", "assistant", "system", "developer", *_CALLS, *_OUTPUTS):
         if not kind and not row.get("host_injected"):
             return text
         role = None
@@ -145,10 +143,8 @@ def _project(row, text):
                                                                "function_call_output", "tool_output", "tool_result"):
             content = [value]
     turn = dict(role=role, content=content, type=kind, host_injected=row.get("host_injected"))
-    if role in ("tool_use", "tool_call", "function_call") or kind in ("tool_use", "tool_call", "function_call"):
-        if not isinstance(content, list) or len(content) != 1:
-            return ""
-        if content[0].get("type") not in ("tool_use", "tool_call", "function_call"):
+    if role in _CALLS or kind in _CALLS:
+        if not isinstance(content, list) or len(content) != 1 or content[0].get("type") not in _CALLS:
             return ""
         turn = dict(content[0], role="assistant", host_injected=row.get("host_injected"))
     projected = filter_for_rightbrain(turn)
@@ -158,7 +154,6 @@ def _project(row, text):
     lines = [projected["content"]]
     lines.extend("[tool] " + encode(call) for call in projected["tool_calls"])
     return sanitize_capture_text("\n".join(lines)).strip()
-
 
 def prepare(row: Mapping[str, Any], session: str, client: MemoClient, config: RightBrainConfig) -> Source | Rejection:
     ns = row.get("namespace")
@@ -214,18 +209,22 @@ class MemoReuse:
     def theta(self, kind: str, *params: str) -> str:
         return digest(["consolidation/v1", self.version, self.scope, kind, *params])
 
+    def _search(self, key, fallback=()):
+        return self.client.view(key, limit=100)["items"] if self.full else fallback
+
     def lookup(self, theta: str, kind: str, proof: dict[int, str], key: str) -> dict | None:
-        if (cached := self.visible.get((theta, tuple(sorted(proof))))):
-            candidates = [cached]
-        elif self.full:
-            candidates = self.client.view(key, limit=100)["items"]
-        else:
-            return None
-        for row in candidates:
-            if (row["theta"] == theta and row["result_kind"] == kind
-                    and {p["w"]: p["quote_sha256"] for p in row["proof"]} == proof):
-                return row
-        return None
+        cached = self.visible.get((theta, tuple(sorted(proof))))
+        candidates = [cached] if cached else self._search(key)
+        return next((row for row in candidates if row["theta"] == theta and row["result_kind"] == kind
+                     and {p["w"]: p["quote_sha256"] for p in row["proof"]} == proof), None)
+
+    @staticmethod
+    def _decoded(row):
+        try:
+            data = json.loads(row["text"])
+            return data if isinstance(data, dict) else {}
+        except (ValueError, RecursionError):
+            return {}
 
     def rule_key(self, src):
         return digest(["rule", self.scope, src.namespace, src.rule_id])
@@ -233,15 +232,12 @@ class MemoReuse:
     def previous_rule(self, src):
         """Newest grant-visible version, even after changing operator strategy."""
         key = self.rule_key(src)
-        rows = self.client.view(key, limit=100)["items"] if self.full else self.visible.values()
+        rows = self._search(key, self.visible.values())
         for row in sorted(rows, key=lambda r: r["memo_id"], reverse=True):
             if row["result_kind"] != "summary":
                 continue
-            try:
-                data = json.loads(row["text"])
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(data, dict) and data.get("rule_key") == key and isinstance(data.get("summary"), str):
+            data = self._decoded(row)
+            if data.get("rule_key") == key and isinstance(data.get("summary"), str):
                 return data["summary"]
         return ""
 
@@ -272,15 +268,11 @@ class MemoReuse:
             self.client.seal(theta, "summary", [w], encode(dict(meta, summary=value)))
             return value
         if (hit := self.lookup(theta, "summary", {w: src.content_sha256}, key)):
-            try:
-                data = json.loads(hit["text"])
-            except (ValueError, RecursionError):
-                return None
-            if isinstance(data, dict):
-                text = data.pop("summary", None)
-                if (data == meta and isinstance(text, str) and has_visible_text(text)
-                        and len(text.encode()) <= 4096 and sanitize_capture_text(text) == text):
-                    return text
+            data = self._decoded(hit)
+            text = data.pop("summary", None)
+            if (data == meta and isinstance(text, str) and has_visible_text(text)
+                    and len(text.encode()) <= 4096 and sanitize_capture_text(text) == text):
+                return text
         return None
 
     def episode(self, card: dict, proof: dict[int, str], before_write: Callable[[], None]) -> tuple[int, bool]:

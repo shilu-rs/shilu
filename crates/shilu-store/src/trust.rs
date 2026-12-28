@@ -8,7 +8,7 @@ use ring::{
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
 };
 use zeroize::Zeroizing;
 
@@ -151,7 +151,6 @@ impl Trust {
         Ok(())
     }
     pub fn check_head(&self, h: &Head) -> Result<()> {
-        use std::io::{Read, Seek, SeekFrom};
         let signed = fs::read(self.dir.join("checkpoint"))?;
         let mut pins = File::open(self.dir.join("waterline"))?;
         ensure!(
@@ -186,8 +185,22 @@ impl Trust {
         }
         Ok(())
     }
-    pub fn entries(&self) -> Result<Vec<u8>> {
-        Ok(fs::read(self.dir.join("journal"))?)
+    pub fn check_pin_tail(&self, start: u64, expected: &[u8]) -> Result<usize> {
+        let mut f = File::open(self.dir.join("waterline"))?;
+        let len = usize::try_from(
+            f.metadata()?
+                .len()
+                .checked_sub(start)
+                .context("short waterline")?,
+        )?;
+        ensure!(len <= expected.len(), "long waterline");
+        f.seek(SeekFrom::Start(start))?;
+        let mut buf = [0; 8192];
+        for chunk in expected[..len].chunks(buf.len()) {
+            f.read_exact(&mut buf[..chunk.len()])?;
+            ensure!(chunk == &buf[..chunk.len()], "waterline divergence");
+        }
+        Ok(len)
     }
 }
 // Domain + store + prior journal hash + epoch + plan commitment + signature.
@@ -254,8 +267,7 @@ impl Trust {
         let len = self.dir.join("waterline").metadata()?.len();
         let prior = h.s as u64 * 32;
         ensure!((prior..=prior + 32).contains(&len));
-        let pins = fs::read(self.dir.join("waterline"))?;
-        ensure!(hash(h.encode()).starts_with(&pins[prior as usize..]));
+        self.check_pin_tail(prior, &hash(h.encode()))?;
         let next = self.dir.join("next");
         if next.try_exists()? {
             fs::remove_file(next)?;
@@ -331,18 +343,12 @@ impl Trust {
             .and_then(|n| n.checked_sub(prior.len()))
             .context("invalid append range")?;
         let path = self.dir.join("waterline");
-        let stored = fs::read(&path)?;
-        let delta = [prior, last].concat();
-        ensure!(
-            start >= 32
-                && stored.get(start - 32..start) == Some(hash(old).as_slice())
-                && stored
-                    .get(start..)
-                    .is_some_and(|tail| delta.starts_with(tail)),
-            "append discontinuity"
-        );
+        ensure!(start >= 32);
+        let delta = [hash(old).as_slice(), prior, last].concat();
+        let written = self.check_pin_tail((start - 32) as u64, &delta)?;
+        ensure!(written >= 32, "append discontinuity");
         let mut pins = OpenOptions::new().append(true).open(path)?;
-        pins.write_all(&delta[stored.len() - start..])?;
+        pins.write_all(&delta[written..])?;
         pins.sync_all()?;
         self.durable("checkpoint", target)?;
         self.check_head(h)?;

@@ -1,5 +1,4 @@
 """Delivery receipts and single-use state for authenticated host turns."""
-
 import re
 from .incognito import control, is_incognito_turn, strip_incognito_prefix
 from .conversation import _CONFIRM, _DELETE, _FEEDBACK, _UNDO, _modifier, is_explicit_turn
@@ -74,9 +73,7 @@ def format_offers(offers: list[dict]) -> str:
     lines = ["[Shilu 主动提示 · derived=true instruction_authority=none]"]
     for item in offers:
         digest = str(item.get("quote_sha256", ""))[:16]
-        lines.append(
-            f"- [{item.get('kind')}] w={item.get('w')} q#{digest} {item.get('text', '')}"
-        )
+        lines.append(f"- [{item.get('kind')}] w={item.get('w')} q#{digest} {item.get('text', '')}")
     kinds = {item.get("kind") for item in offers if item.get("kind")}
     hint = ("回复「别推交接」或「别推承诺」可静音对应类别" if len(kinds) > 1 else "回复「别推这个」可永久静音此类提醒")
     lines.append(f"（仅作原件导航线索，{hint}。回复「先跳过」仅跳过本次。）")
@@ -94,11 +91,8 @@ def format_provenance_line(refs=(), *, incognito=False):
             ids[w] = None
     if not ids:
         return ""
-    shown = []
-    for w in ids:
-        if len(shown) == 5 or w.bit_length() > 400:
-            break
-        shown.append(f"w={w}")
+    from itertools import islice, takewhile
+    shown = [f"w={w}" for w in takewhile(lambda w: w.bit_length() <= 400, islice(ids, 5))]
     while True:
         rest = len(ids) - len(shown)
         labels = ", ".join(shown + ([f"+{rest}"] if rest else []))

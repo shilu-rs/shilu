@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "shilu"
 version.workspace = true
 edition.workspace = true
@@ -12,6 +13,7 @@ categories.workspace = true
 readme = "../../README.md"
 
 [dependencies]
+shilu-host.workspace = true
 shilu-core.workspace = true
 shilu-store.workspace = true
 anyhow.workspace = true

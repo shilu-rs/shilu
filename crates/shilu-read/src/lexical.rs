@@ -7,26 +7,29 @@ CREATE TABLE IF NOT EXISTS doc(
  source BLOB,parent_r INTEGER,family_hi INTEGER,
  family_kind INTEGER NOT NULL DEFAULT 0,observed_us INTEGER NOT NULL DEFAULT 0,
  occurred_from INTEGER,occurred_to INTEGER,role INTEGER,actor TEXT,
- forward_origin TEXT,len INTEGER NOT NULL DEFAULT 0
+ forward_origin TEXT,len INTEGER NOT NULL DEFAULT 0,
+ speaker TEXT NOT NULL DEFAULT 'import',origin_channel TEXT NOT NULL DEFAULT '',tz_offset_min INTEGER,
+ injected_only INTEGER DEFAULT 0,echo_of_injection INTEGER DEFAULT 0,spans TEXT,prev_user_w INTEGER
 );
 CREATE TABLE IF NOT EXISTS doc_audience(w INTEGER NOT NULL,audience TEXT NOT NULL,PRIMARY KEY(w,audience));
 CREATE TABLE IF NOT EXISTS chain_head(
  ns TEXT NOT NULL,source BLOB NOT NULL,family_kind INTEGER NOT NULL DEFAULT 0,latest_r INTEGER NOT NULL,
  latest_primary_w INTEGER,head_erased INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(ns,source)
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(tokens,content='',contentless_delete=1,tokenize='porter unicode61 remove_diacritics 0');
-CREATE VIRTUAL TABLE IF NOT EXISTS surface USING fts5(tokens,content='',contentless_delete=1,tokenize='unicode61 remove_diacritics 0');
+CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(tokens,content='',contentless_delete=1,tokenize='porter unicode61 remove_diacritics 2 categories ''L* N* Co Mn''');
+CREATE VIRTUAL TABLE IF NOT EXISTS surface USING fts5(tokens,content='',contentless_delete=1,tokenize='unicode61 remove_diacritics 0 categories ''L* N* Co Mn''');
 ";
 pub(super) const INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS doc_turn ON doc(r,w) WHERE kind=1 AND (family_kind=2 OR actor IS NOT NULL);
 CREATE INDEX IF NOT EXISTS doc_unit ON doc(u);
+CREATE INDEX IF NOT EXISTS doc_prev ON doc(prev_user_w) WHERE prev_user_w IS NOT NULL;
 CREATE INDEX IF NOT EXISTS doc_seq ON doc(s);
 CREATE INDEX IF NOT EXISTS doc_source_r ON doc(source,r) WHERE source IS NOT NULL;
 CREATE INDEX IF NOT EXISTS doc_aud_idx ON doc_audience(audience,w);
 ";
 pub(super) const RESET: &str = "DELETE FROM doc_audience; DELETE FROM chain_head; DELETE FROM doc; DELETE FROM terms; DELETE FROM surface;";
 
-fn family_kind_tag(kind: &str) -> Id {
+pub(super) fn family_kind_tag(kind: &str) -> Id {
     match kind {
         "revision_chain" => 1,
         "append_container" => 2,
@@ -48,27 +51,69 @@ pub(super) fn hash_hi(value: Hash) -> Id {
     i64::from_be_bytes(value[..8].try_into().expect("hash prefix"))
 }
 
-/// Keep Latin words intact, split mixed-script boundaries and tokenize each
-/// CJK character. Phrase queries then support arbitrary CJK substrings.
-pub(super) fn tokenize(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\u{3040}'..='\u{30ff}'
-            | '\u{3400}'..='\u{9fff}'
-            | '\u{ac00}'..='\u{d7af}'
-            | '\u{f900}'..='\u{faff}'
-            | '\u{20000}'..='\u{323af}' => {
-                out.push(' ');
-                out.push(c);
-                out.push(' ')
+use text::{tokenize, unspaced as cjk_char};
+
+pub(super) fn has_surface(tokens: &str) -> bool {
+    tokens.chars().any(|c| c.is_alphabetic() && !cjk_char(c))
+}
+pub(super) fn searchable<'a>(d: &shilu_store::Document<'a>) -> std::borrow::Cow<'a, str> {
+    if d.origin_channel == "external_memory" {
+        return "".into();
+    }
+    if d.spans.is_empty() {
+        return String::from_utf8_lossy(d.bytes);
+    }
+    String::from_utf8_lossy(&envelope::masked(d.bytes, &d.spans))
+        .into_owned()
+        .into()
+}
+
+fn previous(
+    db: &Connection,
+    src: &Store,
+    d: &shilu_store::Document<'_>,
+) -> Result<(Option<Id>, bool)> {
+    if d.speaker != "assistant" {
+        return Ok((None, false));
+    }
+    let prior = db
+        .prepare_cached(
+            "SELECT w,u FROM doc WHERE ns=? AND source=? AND label=? AND speaker='user'
+         AND kind=1 AND origin_channel<>'external_memory' ORDER BY w DESC LIMIT 1",
+        )?
+        .query_row(params![d.ns, d.source, d.access], |r| {
+            Ok((r.get::<_, Id>(0)?, r.get::<_, Id>(1)?))
+        })
+        .optional()?;
+    let Some((w, u)) = prior else {
+        return Ok((None, false));
+    };
+    let mut st = db.prepare_cached(
+        "SELECT w,spans FROM doc WHERE u=? AND kind=1 AND spans IS NOT NULL ORDER BY w",
+    )?;
+    let mut rows = st.query([u])?;
+    let mut injected = Vec::new();
+    while let Some(row) = rows.next()? {
+        let spans: Vec<envelope::Injection> = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        for envelope::Injection(lo, hi, _) in spans {
+            for start in (lo..hi).step_by(6000) {
+                injected.extend(
+                    src.open_part(row.get(0)?, start, (hi - start).min(6000))?
+                        .bytes,
+                );
             }
-            _ if c.is_alphanumeric() => out.push(c),
-            _ => out.push(' '),
         }
     }
-    out
+    Ok((
+        Some(w),
+        !injected.is_empty()
+            && envelope::echoes(
+                &String::from_utf8_lossy(d.bytes),
+                std::str::from_utf8(&injected)?,
+            ),
+    ))
 }
+
 pub(super) fn build(
     db: &Connection,
     src: &Store,
@@ -76,7 +121,12 @@ pub(super) fn build(
     top: Id,
     initial_dirty: &BTreeSet<(String, Hash)>,
 ) -> Result<BTreeSet<(String, Hash)>> {
-    let mut doc = db.prepare_cached("INSERT INTO doc(w,u,s,r,ns,label,kind,quote,source,parent_r,family_hi,family_kind,observed_us,occurred_from,occurred_to,role,actor,forward_origin,len) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+    let mut doc = db.prepare_cached(
+        "INSERT INTO doc(w,u,s,r,ns,label,kind,quote,source,parent_r,family_hi,family_kind,
+        observed_us,occurred_from,occurred_to,role,actor,forward_origin,len,speaker,
+        origin_channel,tz_offset_min,injected_only,echo_of_injection,spans,prev_user_w)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    )?;
     let mut terms = db.prepare_cached("INSERT INTO terms(rowid,tokens) VALUES(?,?)")?;
     let mut surface = db.prepare_cached("INSERT INTO surface(rowid,tokens) VALUES(?,?)")?;
     let mut audience =
@@ -85,13 +135,19 @@ pub(super) fn build(
     if last == 0 {
         db.execute_batch("INSERT INTO terms(terms,rank) VALUES('secure-delete',1); INSERT INTO surface(surface,rank) VALUES('secure-delete',1)")?;
     }
+    // These two lookups are used while streaming the initial build.
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS doc_user ON doc(ns,source,label,w) WHERE speaker='user' AND kind=1;
+         CREATE INDEX IF NOT EXISTS doc_injections ON doc(u,w) WHERE spans IS NOT NULL;",
+    )?;
     let mut dirty = initial_dirty.clone();
     src.documents(last, top, |d| {
         let indexed = d.kind != 3;
         if indexed {
             dirty.insert((d.ns.to_owned(), d.source));
         }
-        let text = String::from_utf8_lossy(d.bytes);
+        let text = searchable(&d);
+        let (prev, echo) = previous(db, src, &d)?;
         let source = indexed.then_some(d.source);
         let family_hi = (indexed && d.family != d.source).then(|| hash_hi(d.family));
         let actor = indexed.then_some(d.actor.as_deref()).flatten();
@@ -120,13 +176,22 @@ pub(super) fn build(
             actor,
             forward_origin,
             d.bytes.len() as Id,
+            d.speaker,
+            d.origin_channel,
+            d.tz_offset_min,
+            !d.spans.is_empty() && text.trim().is_empty(),
+            echo,
+            (!d.spans.is_empty())
+                .then(|| serde_json::to_string(&d.spans))
+                .transpose()?,
+            prev,
         ])?;
         if d.kind != 3 {
             let tokens = tokenize(&text);
-            terms.execute(params![d.w, tokens])?;
+            terms.execute(params![d.w, text::fold(&tokens)])?;
             // Porter conflates inflections. Retain an unstemmed posting list
             // for exact lexical boosts, without storing a second body.
-            if tokens.bytes().any(|b| b.is_ascii_alphabetic()) {
+            if has_surface(&tokens) {
                 surface.execute(params![d.w, tokens])?;
             }
         }
@@ -315,6 +380,23 @@ pub(super) struct DocMeta {
     pub is_latest: bool,
     pub head_erased: bool,
     pub audience: Vec<String>,
+    pub speaker: String,
+    pub excluded: bool,
+    pub echo: bool,
+    pub spans: Vec<envelope::Injection>,
+    pub prev: Option<Id>,
+}
+
+impl DocMeta {
+    pub(super) fn check_member(&mut self, store: &Store, w: Id, cut: Id) -> Result<()> {
+        if self.family_kind == "append_container" && !self.is_latest {
+            self.is_latest = store.member_is_latest(w, cut)?;
+            // A live append member is its own evidence, even if the last
+            // source-level edit was erased. Purge removes every copy by logical ID.
+            self.head_erased = false;
+        }
+        Ok(())
+    }
 }
 
 fn family_key(source: Hash, family_hi: Option<Id>) -> Id {
@@ -329,34 +411,9 @@ pub(super) fn chain_status(meta_r: Id, chain: Option<&ChainMeta>) -> (bool, bool
 }
 
 pub(super) fn metadata(db: &Connection, w: Id) -> Result<DocMeta> {
-    let mut meta = db.prepare_cached("SELECT d.kind,d.r,d.s,d.ns,d.label,d.source,d.family_hi,d.quote,d.len,d.observed_us,d.occurred_from,d.family_kind,d.actor,d.forward_origin,c.latest_r,c.latest_primary_w,c.head_erased FROM doc d LEFT JOIN chain_head c ON c.ns=d.ns AND c.source=d.source WHERE d.w=? AND d.source IS NOT NULL")?.query_row([w], |r| {
-        let r_value = r.get(1)?;
-        let chain = if let Some(latest_r) = r.get::<_, Option<Id>>(14)? {
-            Some(ChainMeta {
-                latest_r,
-                latest_primary_w: r.get(15)?,
-                head_erased: r.get(16)?,
-            })
-        } else {
-            None
-        };
-        let (is_latest, head_erased) = chain_status(r_value, chain.as_ref());
-        let source = r.get(5)?;
-        let family = family_key(source, r.get(6)?);
-        Ok(DocMeta {
-            kind: r.get(0)?, r: r_value, seq: r.get(2)?, ns: r.get(3)?, label: r.get(4)?,
-            source, family, quote: r.get(7)?,
-            len: r.get(8)?, observed_us: r.get(9)?, occurred_from: r.get(10)?,
-            family_kind: family_kind_name(r.get(11)?).into(), actor: r.get(12)?,
-            forward_origin: r.get::<_, Option<String>>(13)?.unwrap_or_else(|| "unknown".into()),
-            is_latest, head_erased, audience: vec![],
-        })
-    })?;
-    meta.audience = db
-        .prepare_cached("SELECT audience FROM doc_audience WHERE w=? ORDER BY audience")?
-        .query_map([w], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(meta)
+    metadata_batch(db, &[w], true)?
+        .remove(&w)
+        .context("missing document")
 }
 
 pub(super) fn metadata_batch(
@@ -370,7 +427,8 @@ pub(super) fn metadata_batch(
     let encoded = serde_json::to_string(ids)?;
     let mut result = BTreeMap::new();
     let mut st = db.prepare_cached(
-        "SELECT d.w,d.kind,d.r,d.s,d.ns,d.label,d.source,d.family_hi,d.quote,d.len,d.observed_us,d.occurred_from,d.family_kind,d.actor,d.forward_origin,c.latest_r,c.latest_primary_w,c.head_erased
+        "SELECT d.w,d.kind,d.r,d.s,d.ns,d.label,d.source,d.family_hi,d.quote,d.len,d.observed_us,d.occurred_from,d.family_kind,d.actor,d.forward_origin,c.latest_r,c.latest_primary_w,c.head_erased,
+           d.speaker,d.origin_channel='external_memory' OR d.injected_only,d.echo_of_injection,d.spans,d.prev_user_w
            FROM doc d LEFT JOIN chain_head c ON c.ns=d.ns AND c.source=d.source
           WHERE d.w IN (SELECT value FROM json_each(?)) AND d.source IS NOT NULL",
     )?;
@@ -393,6 +451,15 @@ pub(super) fn metadata_batch(
         result.insert(
             w,
             DocMeta {
+                speaker: row.get(18)?,
+                excluded: row.get(19)?,
+                echo: row.get(20)?,
+                spans: row
+                    .get::<_, Option<String>>(21)?
+                    .map(|x| serde_json::from_str(&x))
+                    .transpose()?
+                    .unwrap_or_default(),
+                prev: row.get(22)?,
                 kind: row.get(1)?,
                 r: r_value,
                 seq: row.get(3)?,
@@ -495,12 +562,9 @@ pub(super) fn chain_heads_batch(
 }
 
 fn cjk(word: &str) -> bool {
-    word.chars().next().is_some_and(|c| {
-        matches!(c,
-        '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' |
-        '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
-    })
+    word.chars().next().is_some_and(cjk_char)
 }
+
 fn stop(word: &str) -> bool {
     const STOP: &str = "a an the and or but of from in on to by at into for with as this these those that which what who when where why how is was were are be been being has have had did do does can could would should will may might about there here me my i am we you your he she his her their they them it its s t re ve ll d any some tell please much many most more than";
     STOP.split_ascii_whitespace().any(|w| w == word)
@@ -515,65 +579,137 @@ fn term(w: &str) -> String {
     }
 }
 
+fn cjk_stop(word: &str) -> bool {
+    "的了是吗呢啊在和与我他她有过请不".contains(word)
+}
+
+// Mark both positions of a stop phrase. Dropping only the phrase itself
+// still leaves overlaps like 次讨 in 上次讨论. Never join across a gap.
+fn cjk_topics(words: &[&str]) -> Vec<bool> {
+    let mut content: Vec<_> = words.iter().map(|w| cjk(w)).collect();
+    for (i, pair) in words.windows(2).enumerate() {
+        const PHRASES: &str = "什么 怎么 哪些 如何 是否 时候 哪里 哪个 可以 多少 为何 请问 目前 最近 一个 这个 那个 他们 我们 现在 有关 关于 以及 中的 上次 讨论";
+        if cjk(pair[0])
+            && PHRASES
+                .split_whitespace()
+                .any(|phrase| phrase.strip_prefix(pair[0]) == Some(pair[1]))
+        {
+            content[i] = false;
+            content[i + 1] = false;
+        }
+    }
+    // Keep particles inside lexical compounds. In a discussion question,
+    // avoid matching across the conjunction between two multi-character topics.
+    let discussion = words.windows(2).any(|w| w == ["讨", "论"]);
+    for i in 0..words.len() {
+        if (words[i] == "的" && (i == 0 || !content[i - 1]))
+            || (discussion
+                && words[i] == "和"
+                && i >= 2
+                && i + 2 < words.len()
+                && words[i + 1] != "平")
+        {
+            content[i] = false;
+        }
+    }
+    content
+}
+
+// Preserve punctuation until we know which token runs form a single anchor.
+// FTS stores the components adjacently, so require the entire phrase. Multiple
+// identifiers are alternatives (comparison queries may span several sources).
+fn identifiers(text: &str) -> impl Iterator<Item = &str> {
+    let separator = |c| matches!(c, '-' | '.' | '_');
+    text.split(move |c: char| !c.is_ascii_alphanumeric() && !separator(c))
+        .map(move |part| part.trim_matches(separator))
+        .filter(move |p| {
+            (4..=96).contains(&p.len())
+                && p.contains(separator)
+                && p.bytes().any(|b| b.is_ascii_digit())
+                && p.bytes().any(|b| b.is_ascii_alphabetic())
+                && !p.split(separator).any(str::is_empty)
+        })
+}
+
+pub(super) fn topic_terms(query: &str) -> BTreeSet<String> {
+    Query::parse(query).map_or_else(BTreeSet::new, |q| q.needles())
+}
+
 struct Query {
     short: bool,
+    identifiers: BTreeSet<String>,
+    literals: BTreeSet<String>,
     exact: String,
     terms: BTreeSet<String>,
     phrases: BTreeSet<String>,
 }
 impl Query {
     fn parse(text: &str) -> Option<Self> {
-        let tokens = tokenize(&text.to_lowercase());
+        let lower = text.to_lowercase();
+        let identifiers: BTreeSet<String> =
+            identifiers(&lower).take(64).map(str::to_owned).collect();
+        let tokens = tokenize(&lower);
         let words: Vec<_> = tokens.split_whitespace().take(64).collect();
-        if words.is_empty() {
+        if words.is_empty()
+            || (words.len() == 1 && (cjk_stop(words[0]) || text::fold(words[0]).is_empty()))
+        {
             return None;
         }
         let exact = format!("\"{}\"", words.join(" "));
         let mut terms = BTreeSet::new();
         let mut phrases = BTreeSet::new();
+        let topics = cjk_topics(&words);
+        let mut skip = 0;
+        let mut literals = identifiers.clone();
+        for part in lower.split(|c: char| !c.is_ascii_digit() && c != '-') {
+            if part.len() == 10
+                && part.as_bytes()[4] == b'-'
+                && part.as_bytes()[7] == b'-'
+                && part.matches('-').count() == 2
+            {
+                literals.insert(part.to_owned());
+            }
+        }
+        let codes: Vec<Vec<_>> = literals
+            .iter()
+            .map(|id| id.split(['-', '_', '.']).collect())
+            .collect();
         for (i, &word) in words.iter().enumerate() {
-            let prev = i.checked_sub(1).map(|j| words[j]);
+            if i < skip {
+                continue;
+            }
+            if let Some(code) = codes.iter().find(|parts| words[i..].starts_with(parts)) {
+                terms.insert(format!("\"{}\"", code.join(" ")));
+                skip = i + code.len();
+                continue;
+            }
             let next = words.get(i + 1).copied();
+            let n = word.bytes().take_while(u8::is_ascii_digit).count();
+            let unit = if n == word.len() {
+                next.unwrap_or_default()
+            } else {
+                &word[n..]
+            };
+            if n > 0
+                && "ms us ns s min h kb mb gb tb kib mib gib hz khz mhz ghz kg km mm cm"
+                    .split_whitespace()
+                    .any(|x| x == unit)
+            {
+                let number = &word[..n];
+                terms.insert(format!("\"{number}{unit}\""));
+                terms.insert(format!("\"{number} {unit}\""));
+                skip = i + 1 + usize::from(n == word.len());
+                continue;
+            }
             if cjk(word) {
-                // Overlapping bigrams retain Chinese substrings without requiring a dictionary.
-                if let Some(b) = next.filter(|b| cjk(b)) {
-                    let pair = format!("{word}{b}");
-                    if !matches!(
-                        pair.as_str(),
-                        "什么"
-                            | "怎么"
-                            | "哪些"
-                            | "如何"
-                            | "是否"
-                            | "时候"
-                            | "哪里"
-                            | "哪个"
-                            | "可以"
-                            | "多少"
-                            | "为何"
-                            | "请问"
-                            | "目前"
-                            | "最近"
-                            | "一个"
-                            | "这个"
-                            | "他的"
-                            | "她的"
-                            | "我的"
-                            | "他们"
-                            | "我们"
-                            | "现在"
-                            | "有关"
-                            | "关于"
-                            | "以及"
-                            | "中的"
-                            | "的是"
-                    ) {
-                        terms.insert(format!("\"{word} {b}\""));
-                    }
-                } else if !prev.is_some_and(cjk)
-                    && (words.len() == 1 || !"的了是吗呢啊在和与我他她有过请".contains(word))
+                if word.starts_with(|c| matches!(c, '\u{e00}'..='\u{e7f}'))
+                    && next.is_none_or(|w| !cjk(w))
+                    && (i == 0 || !cjk(words[i - 1]))
                 {
                     terms.insert(term(word));
+                }
+                if let Some(b) = next.filter(|_| topics[i] && topics[i + 1]) {
+                    terms.insert(format!("\"{word} {b}\""));
                 }
             } else if !stop(word) {
                 terms.insert(term(word));
@@ -582,12 +718,69 @@ impl Query {
                 }
             }
         }
+        // A single character may be the entire topic (猫, 关于猫), but
+        // stripping individual function characters must never reduce 和平
+        // to 平 or 不存在 to 存. Otherwise use only the literal phrase.
+        if terms.is_empty() && words.iter().all(|w| cjk(w)) {
+            let mut remaining = words.iter().zip(topics).filter(|(_, keep)| *keep);
+            if let Some((word, _)) = remaining.next()
+                && remaining.next().is_none()
+                && !cjk_stop(word)
+            {
+                terms.insert(term(word));
+            } else {
+                terms.insert(exact.clone());
+            }
+        }
+
         Some(Self {
             short: words.len() <= 3 || (words.len() == 4 && words.iter().all(|word| cjk(word))),
             exact,
+            identifiers,
+            literals,
             terms,
             phrases,
         })
+    }
+
+    fn restrict(&self, expr: String) -> String {
+        // Hard-AND code gating applies to targeted lookups, not long natural-language
+        // prompts that introduce a brand-new ID (e.g. a new API key or license number).
+        if self.identifiers.is_empty() || self.terms.len() > 8 {
+            return expr;
+        }
+        let ids = self
+            .identifiers
+            .iter()
+            .map(|id| format!("\"{}\"", tokenize(id)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        format!("({ids}) AND ({expr})")
+    }
+
+    fn needles(&self) -> BTreeSet<String> {
+        self.terms
+            .iter()
+            .map(|t| t.trim_matches(['"', '*']))
+            .filter(|t| !t.is_ascii() || !t.contains(' ') || t.split_whitespace().count() == 2)
+            .map(|t| {
+                if t.is_ascii() {
+                    t.to_owned()
+                } else {
+                    t.replace(' ', "")
+                }
+            })
+            .chain(self.literals.iter().cloned())
+            .collect()
+    }
+
+    fn expression(&self) -> String {
+        let clauses = std::iter::once(&self.exact)
+            .chain(&self.terms)
+            .chain(self.phrases.iter().take(8))
+            .map(|s| text::fold(s))
+            .collect::<Vec<_>>();
+        self.restrict(clauses.join(" OR "))
     }
 }
 
@@ -618,12 +811,17 @@ fn rerank(db: &Connection, q: &Query, hits: &mut [(Id, f64)]) -> Result<()> {
     let mut raw = db.prepare_cached(&PRESENCE.replace("terms", "surface"))?;
     for (clause, exact) in q.terms.iter().map(|t| (t, false)).chain([(&q.exact, true)]) {
         let script = if cjk(&clause[1..]) { 1 } else { 2 };
-        let statement = if exact && clause.bytes().any(|b| b.is_ascii_alphabetic()) {
+        let statement = if exact && has_surface(clause) {
             &mut raw
         } else {
             &mut probe
         };
-        let mut rows = statement.query(params![clause, ids[0], ids[ids.len() - 1], pool])?;
+        let key = if exact {
+            clause.clone()
+        } else {
+            text::fold(clause)
+        };
+        let mut rows = statement.query(params![key, ids[0], ids[ids.len() - 1], pool])?;
         while let Some(row) = rows.next()? {
             let w: Id = row.get(0)?;
             let matched = coverage.get_mut(&w).context("outside candidate pool")?;
@@ -656,6 +854,7 @@ fn rerank(db: &Connection, q: &Query, hits: &mut [(Id, f64)]) -> Result<()> {
 #[derive(Default)]
 pub(super) struct Ranked {
     pub ids: Vec<Id>,
+    pub scores: BTreeMap<Id, f64>,
     pub unknown_count: usize,
     pub total: usize,
     pub tail: Vec<Id>,
@@ -665,6 +864,7 @@ pub(super) struct RankOptions<'a> {
     pub scopes: &'a str,
     pub pool: usize,
     pub recency: bool,
+    pub codes: bool,
     pub kind: Option<Id>,
     pub time: Option<(Option<Id>, Option<Id>)>,
     pub perspective: Option<&'a [String]>,
@@ -682,12 +882,28 @@ pub(super) fn wants_tail(text: &str) -> bool {
 }
 
 pub(super) fn fts_expr(query: &str) -> Option<String> {
-    let q = Query::parse(query)?;
-    let mut clauses = vec![q.exact];
-    clauses.extend(q.terms);
-    clauses.extend(q.phrases.into_iter().take(8));
-    Some(clauses.join(" OR "))
+    Some(Query::parse(query)?.expression())
 }
+
+// Preserve leading zeroes and stop words inside identifiers. Surface FTS
+// only proves a token sequence. Punctuation and case need the original.
+fn code_phrases(query: &str) -> Vec<String> {
+    let mut phrases = Vec::new();
+    for code in identifiers(query) {
+        let phrase = format!(r#""{}""#, tokenize(code));
+        if !phrases.contains(&phrase) {
+            phrases.push(phrase);
+            if phrases.len() == 2 {
+                break;
+            }
+        }
+    }
+    phrases
+}
+
+pub(super) const TIME_CLAUSE: &str = " AND (COALESCE(d.occurred_from,NULLIF(d.observed_us,0)) IS NOT NULL \
+             AND (:from IS NULL OR COALESCE(d.occurred_from,NULLIF(d.observed_us,0))>=:from) \
+             AND (:to IS NULL OR COALESCE(d.occurred_from,NULLIF(d.observed_us,0))<:to))";
 
 pub(super) fn rank(
     db: &Connection,
@@ -702,27 +918,40 @@ pub(super) fn rank(
     let Some(q) = Query::parse(query) else {
         return Ok(None);
     };
-    let mut clauses = vec![q.exact.clone()];
-    clauses.extend(q.terms.iter().cloned());
-    clauses.extend(q.phrases.iter().take(8).cloned());
-    let expr = clauses.join(" OR ");
-    let audience = options.perspective.map(|items| {
-        items
-            .iter()
-            .map(|item| item.trim())
-            .filter(|item| !item.is_empty())
-            .map(str::to_owned)
-            .collect::<BTreeSet<_>>()
-    });
+    let expr = q.expression();
+    let audience = query::audience_set(options.perspective);
     let audience_json = audience.as_ref().map(serde_json::to_string).transpose()?;
     let mut base = String::from(
         "SELECT d.w,rank FROM terms JOIN doc d ON d.w=terms.rowid
-        WHERE terms MATCH :expr AND d.label=:capability AND d.s<=:known_at
+        WHERE terms MATCH :expr AND d.origin_channel<>'external_memory' AND d.injected_only=0 AND d.label=:capability AND d.s<=:known_at
         AND instr(:scopes,','||hex(d.ns)||',')>0
         AND ((:kind IS NULL AND d.kind<>3) OR d.kind=:kind)",
     );
     if options.time.is_some() {
-        base.push_str(" AND (COALESCE(d.occurred_from,NULLIF(d.observed_us,0)) IS NOT NULL AND (:from IS NULL OR COALESCE(d.occurred_from,NULLIF(d.observed_us,0))>=:from) AND (:to IS NULL OR COALESCE(d.occurred_from,NULLIF(d.observed_us,0))<=:to))");
+        base.push_str(TIME_CLAUSE);
+    }
+    // Bind authorized namespace bytes directly. Use the same hex list for
+    // large grants to stay well below SQLite's variable limit.
+    let keys: Vec<_> = options
+        .scopes
+        .split_terminator(',')
+        .skip(1)
+        .take(33)
+        .collect();
+    let mut names = Vec::new();
+    if (1..=32).contains(&keys.len()) {
+        for (i, key) in keys.iter().enumerate() {
+            names.push((format!(":ns{i}"), String::from_utf8(hex::decode(key)?)?));
+        }
+        let slots = names
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        base = base.replace(
+            "instr(:scopes,','||hex(d.ns)||',')>0",
+            &format!("d.ns IN ({slots})"),
+        );
     }
     let mut positive_sql = base.clone();
     if audience.is_some() {
@@ -738,9 +967,15 @@ pub(super) fn rank(
         (":expr", &expr),
         (":capability", &p.capability),
         (":known_at", &p.known_at),
-        (":scopes", &options.scopes),
         (":kind", &options.kind),
     ];
+    if names.is_empty() {
+        bindings.push((":scopes", &options.scopes));
+    } else {
+        for (key, value) in &names {
+            bindings.push((key, value));
+        }
+    }
     if options.time.is_some() {
         bindings.push((":from", &from));
         bindings.push((":to", &to));
@@ -748,11 +983,6 @@ pub(super) fn rank(
     if audience.is_some() {
         bindings.push((":audience", &audience_value));
     }
-    let count_sql = positive_sql.replacen("SELECT d.w,rank", "SELECT COUNT(*)", 1);
-    let total = db
-        .prepare_cached(&count_sql)?
-        .query_row(bindings.as_slice(), |row| row.get(0))?;
-    bindings.push((":pool", &options.pool));
     let mut tail = Vec::new();
     // Require topic overlap; do not retrieve on a recency adjective alone.
     // Compound questions often contain dates or several entities, so a
@@ -762,29 +992,100 @@ pub(super) fn rank(
         .iter()
         .filter(|t| !wants_tail(&t.replace(' ', "")))
         .collect::<Vec<_>>();
-    if options.recency && !anchors.is_empty() {
+    // For literal CJK anchors the exact phrase implies at least one anchor.
+    // Only then can the filtered BM25 stream also supply the recency top-k.
+    let recent = options.recency && !anchors.is_empty();
+    let shared = recent
+        && anchors.len() == q.terms.len()
+        && q.phrases.is_empty()
+        && q.exact.trim_matches('"').split_whitespace().all(cjk);
+    if recent && !shared {
         let anchor_expr = anchors
             .into_iter()
-            .cloned()
+            .map(|s| text::fold(s))
             .collect::<Vec<_>>()
             .join(" OR ");
+        let anchor_expr = q.restrict(anchor_expr);
         let mut tail_bindings = bindings.clone();
+        tail_bindings.push((":pool", &options.pool));
         tail_bindings[0] = (":expr", &anchor_expr);
         let sql = format!(
-            "{positive_sql} AND d.occurred_from IS NOT NULL ORDER BY d.occurred_from DESC,d.w DESC LIMIT min(16,:pool)"
+            "{} AND d.occurred_from IS NOT NULL ORDER BY d.occurred_from DESC,d.w DESC LIMIT min(16,:pool)",
+            positive_sql.replacen("d.w,rank", "d.w", 1)
         );
         tail = db
             .prepare_cached(&sql)?
             .query_map(tail_bindings.as_slice(), |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
     }
-    positive_sql.push_str(" ORDER BY rank,d.w LIMIT :pool");
+    // Keep one authorized scan. The global leader keeps its slot.
+    // Reserve at most a quarter of the pool for namespace coverage.
+    let budget = options.pool / 4;
+    let diversify = keys.len() > 1 && budget > 0;
+    let mut groups = BTreeMap::<String, Vec<(Id, f64)>>::new();
+    if shared {
+        positive_sql = positive_sql.replacen("d.w,rank", "d.w,rank,d.occurred_from", 1);
+    }
+    if diversify {
+        positive_sql = positive_sql.replacen(" FROM terms", ",d.ns FROM terms", 1);
+    }
     let mut st = db.prepare_cached(&positive_sql)?;
-    let mut hits = st
-        .query_map(bindings.as_slice(), |r| {
-            Ok((r.get::<_, Id>(0)?, -r.get::<_, f64>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut rows = st.query(bindings.as_slice())?;
+    let mut total = 0;
+    let mut hits = Vec::with_capacity(2 * options.pool);
+    let mut latest = Vec::new();
+    let order = |a: &(Id, f64), b: &(Id, f64)| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
+    let k = options.pool.min(16);
+    while let Some(row) = rows.next()? {
+        total += 1;
+        let w = row.get::<_, Id>(0)?;
+        let hit = (w, -row.get::<_, f64>(1)?);
+        hits.push(hit);
+        if hits.len() == 2 * options.pool {
+            hits.select_nth_unstable_by(options.pool, order);
+            hits.truncate(options.pool);
+        }
+        if diversify {
+            let ns = row.get_ref(2 + usize::from(shared))?.as_str()?;
+            // Bound scratch space even for large grants. Retain the best
+            // namespace heads by score and witness ID, never by name.
+            let group = if let Some(group) = groups.get_mut(ns) {
+                group
+            } else {
+                groups.entry(ns.to_owned()).or_default()
+            };
+            let pos = group.partition_point(|x| order(x, &hit).is_lt());
+            if pos < 8 {
+                group.insert(pos, hit);
+                group.truncate(8);
+            }
+            if groups.len() > budget + 1 {
+                let worst = groups
+                    .iter()
+                    .max_by(|a, b| order(&a.1[0], &b.1[0]))
+                    .unwrap()
+                    .0
+                    .clone();
+                groups.remove(&worst);
+            }
+        }
+        if shared && let Some(t) = row.get::<_, Option<Id>>(2)? {
+            latest.push(std::cmp::Reverse((t, w)));
+            if latest.len() == 2 * k {
+                latest.select_nth_unstable(k);
+                latest.truncate(k);
+            }
+        }
+    }
+    hits.sort_unstable_by(order);
+    hits.truncate(options.pool);
+    latest.sort_unstable();
+    tail.extend(
+        latest
+            .into_iter()
+            .take(k)
+            .map(|std::cmp::Reverse((_, w))| w),
+    );
     let unknown_count = if audience.is_some() {
         let mut count_sql = base;
         count_sql = count_sql.replacen(
@@ -794,26 +1095,89 @@ pub(super) fn rank(
         );
         count_sql.push_str(" AND NOT EXISTS(SELECT 1 FROM doc_audience a WHERE a.w=d.w)");
         let mut count = db.prepare_cached(&count_sql)?;
-        let mut count_bindings: Vec<(&str, &dyn ToSql)> = vec![
-            (":expr", &expr),
-            (":capability", &p.capability),
-            (":known_at", &p.known_at),
-            (":scopes", &options.scopes),
-            (":kind", &options.kind),
-        ];
-        if options.time.is_some() {
-            count_bindings.push((":from", &from));
-            count_bindings.push((":to", &to));
-        }
+        let count_bindings: Vec<_> = bindings
+            .iter()
+            .copied()
+            .filter(|(key, _)| *key != ":audience")
+            .collect();
         count.query_row(count_bindings.as_slice(), |row| row.get::<_, usize>(0))?
     } else {
         0
     };
+    let mut reserved = Vec::new();
+    if total > options.pool && groups.len() > 1 {
+        // First hit of each namespace before second hits, with global BM25
+        // breaking ties. Include the leader's group at subsequent depths.
+        let mut choices = Vec::new();
+        for (ns, group) in groups.into_values().enumerate() {
+            for (depth, hit) in group.into_iter().enumerate() {
+                choices.push((depth, hit, ns));
+            }
+        }
+        choices.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| order(&a.1, &b.1)));
+        choices.truncate(budget + 1);
+        let cutoff = *hits.last().unwrap();
+        let crowded: BTreeSet<_> = choices
+            .iter()
+            .filter(|(_, hit, _)| order(hit, &cutoff).is_gt())
+            .map(|x| x.2)
+            .collect();
+        if !crowded.is_empty() {
+            let keep: BTreeSet<_> = choices.iter().map(|(_, hit, _)| hit.0).collect();
+            hits.retain(|h| !keep.contains(&h.0));
+            hits.truncate(options.pool - choices.len());
+            for (_, hit, ns) in choices {
+                hits.push(hit);
+                if crowded.contains(&ns) {
+                    reserved.push(hit.0);
+                }
+            }
+            hits.sort_unstable_by(order);
+        }
+    }
     rerank(db, &q, &mut hits)?;
+    // Leave the relevance head intact. Give underrepresented namespaces
+    // one slot in three, leaving naturally higher-ranked hits in place.
+    for (i, w) in reserved.into_iter().enumerate() {
+        let slot = 2 + 3 * i;
+        let pos = hits.iter().position(|x| x.0 == w).unwrap();
+        if pos > slot {
+            let promoted = hits.remove(pos);
+            hits.insert(slot, promoted);
+        }
+    }
+    // Probe each phrase independently of the BM25 cutoff. Intersect with
+    // exactly the original authorized MATCH (including the 64-token cap),
+    // so counts, filters and the size of the final pool stay unchanged.
+    let mut ids = Vec::new();
+    if options.codes {
+        for phrase in code_phrases(query) {
+            let sql = format!(
+                "{positive_sql} AND d.w IN
+                (SELECT rowid FROM surface WHERE surface MATCH :code)
+                ORDER BY rank,d.w LIMIT 1"
+            );
+            let mut args = bindings.clone();
+            args.push((":code", &phrase));
+            if let Some(w) = db
+                .prepare_cached(&sql)?
+                .query_row(args.as_slice(), |r| r.get(0))
+                .optional()?
+                && !ids.contains(&w)
+            {
+                ids.push(w);
+            }
+        }
+    }
+    let scores = hits.iter().copied().collect();
+    hits.retain(|(w, _)| !ids.contains(w));
+    ids.extend(hits.into_iter().map(|x| x.0));
+    ids.truncate(options.pool);
     Ok(Some(Ranked {
+        scores,
         total,
         tail,
-        ids: hits.into_iter().map(|x| x.0).collect(),
+        ids,
         unknown_count,
     }))
 }
@@ -848,13 +1212,19 @@ pub(super) fn excerpt(bytes: &[u8], query: &str, length: usize) -> std::ops::Ran
         }
         Err(_) => return fallback,
     };
+    let fallback = 0..text.floor_char_boundary(length.min(text.len()));
     let Some(q) = Query::parse(query) else {
         return fallback;
     };
-    let lower = text.to_ascii_lowercase();
+    let folded = text::Folded::new(text);
+    let lower = &folded.text;
     let mut positions = Vec::new();
-    for (i, t) in q.terms.iter().enumerate() {
-        let term = t.replace(['"', '*', ' '], "");
+    let needles = q.needles();
+    for (i, term) in needles.iter().enumerate() {
+        let term = text::fold(term);
+        if term.is_empty() {
+            continue;
+        }
         let mut matches = lower.match_indices(&term).peekable();
         if matches.peek().is_none()
             && term.len() >= 5
@@ -877,8 +1247,13 @@ pub(super) fn excerpt(bytes: &[u8], query: &str, length: usize) -> std::ops::Ran
             positions.extend(matches.map(|(start, _)| (start, i, term.len())));
         }
     }
+    for (start, _, len) in &mut positions {
+        let raw = folded.raw(*start..*start + *len);
+        *start = raw.start;
+        *len = raw.len();
+    }
     positions.sort_unstable();
-    let mut counts = vec![0usize; q.terms.len()];
+    let mut counts = vec![0usize; needles.len()];
     let (mut left, mut distinct, mut best, mut start) = (0, 0, 0, 0);
     for (right, &(pos, id, len)) in positions.iter().enumerate() {
         distinct += usize::from(counts[id] == 0);
@@ -903,97 +1278,5 @@ pub(super) fn excerpt(bytes: &[u8], query: &str, length: usize) -> std::ops::Ran
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn batched_coverage_matches_point_probes_on_sparse_scoped_ids() -> Result<()> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(TABLES)?;
-        let high = Id::MAX - 10;
-        for (w, text) in [
-            (1, "北辰 launch"),
-            (3, "launch 北辰"),
-            (4, "北辰 launch"), // outside the pool, inside its rowid range
-            (5, "launches launches"),
-            (7, "北辰 重复 北辰"),
-            (high, "北辰 launch"),
-        ] {
-            db.execute(
-                "INSERT INTO surface(rowid,tokens) VALUES(?,?)",
-                params![w, tokenize(text)],
-            )?;
-            db.execute(
-                "INSERT INTO terms(rowid,tokens) VALUES(?,?)",
-                params![w, tokenize(text)],
-            )?;
-        }
-        let mut point =
-            db.prepare("SELECT EXISTS(SELECT 1 FROM terms WHERE rowid=? AND terms MATCH ?)")?;
-        for text in [
-            "北辰 launch",
-            "北辰",
-            "launch",
-            "北辰 北辰",
-            "launching 北辰",
-        ] {
-            let q = Query::parse(text).unwrap();
-            let mut actual = vec![(high, 1.0), (7, 1.5), (5, 1.5), (3, 1.0), (1, 1.0)];
-            let mut expected = actual.clone();
-            for (w, score) in &mut expected {
-                let mut matched =
-                    |t: &str| point.query_row(params![*w, t], |r| r.get::<_, bool>(0));
-                let (mut count, mut scripts) = (0, 0);
-                for t in &q.terms {
-                    if matched(t)? {
-                        count += 1;
-                        scripts |= if cjk(&t[1..]) { 1 } else { 2 };
-                    }
-                }
-                if scripts == 3 {
-                    *score *= 2.0;
-                }
-                let fraction = count as f64 / q.terms.len() as f64;
-                let exact: bool = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM surface WHERE rowid=? AND surface MATCH ?)",
-                    params![*w, q.exact],
-                    |r| r.get(0),
-                )?;
-                let factor = 1.0 + 0.7 * fraction;
-                *score *= factor;
-                if exact {
-                    *score *= if q.short { 2.5 } else { 1.0 + 1.0 / factor };
-                }
-            }
-            rerank(&db, &q, &mut actual)?;
-            expected.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            assert_eq!(actual, expected, "{text}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn presence_scans_one_posting_list_per_clause() -> Result<()> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(TABLES)?;
-        let mut plan = db.prepare(&format!("EXPLAIN QUERY PLAN {PRESENCE}"))?;
-        let steps = plan
-            .query_map(params!["launch", 1, 5, "[1,3,5]"], |row| {
-                row.get::<_, String>(3)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        // With a bare rowid IN, SQLite restarts FTS5 at each equality constraint (=M1).
-        let fts = steps
-            .iter()
-            .find(|s| s.contains("terms VIRTUAL TABLE"))
-            .unwrap();
-        assert!(fts.contains("M1") && !fts.contains('='), "{steps:?}");
-        Ok(())
-    }
-
-    #[test]
-    fn fusion_rewards_consensus_and_preserves_single_channel_rank() {
-        assert_eq!(super::fuse(vec![4, 3], vec![2, 3]), vec![3, 2, 4]);
-        assert_eq!(super::fuse(vec![8, 5], vec![]), vec![8, 5]);
-    }
-}
+#[path = "../tests/unit/lexical.rs"]
+mod tests;

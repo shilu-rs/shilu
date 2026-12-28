@@ -1,5 +1,4 @@
 """Reserve live conversational evidence without changing historical replay."""
-
 from datetime import UTC, datetime
 from ._query_session import EvidenceChanged
 from ._read_boundary import as_of

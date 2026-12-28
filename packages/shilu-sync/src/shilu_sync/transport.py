@@ -115,7 +115,7 @@ class Service:
                 "SELECT device,owner FROM binding WHERE id=1"
             ).fetchone()
             require(pinned == binding)
-            # v0.3.4 predates the durable cleanup watermark. Reconcile all
+            # Legacy tables without cleaned_s need reconciliation of all
             # earlier erasures once; keep the pinned identity and replay state.
             if "cleaned_s" not in {r[1] for r in db.execute("PRAGMA table_info(binding)")}:
                 db.execute("ALTER TABLE binding ADD COLUMN cleaned_s INTEGER NOT NULL DEFAULT 0")

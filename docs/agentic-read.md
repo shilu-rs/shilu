@@ -1,10 +1,12 @@
 # Scoped reading (`read_full` & `unified_read`)
 
-Use `shilu_rightbrain.unified_read.unified_read` for scale-invariant snapshot-bound reading (and `shilu_rightbrain.read_first.read_full` for low-level native tool exchanges). The host supplies the authorized snapshot, verified seed, model transport and current grant generation.
+Use `shilu_rightbrain.unified_read.unified_read` for scoped snapshot reads and
+`shilu_rightbrain.read_first.read_full` for low-level exchanges. The host controls
+grants, seed, snapshot and model transport. Configured readers and sieves may receive original text.
 
-- **`mode="fast"`**: reads authorized stores `≤450 KiB` whole when possible and falls back to `read_full` (`≤16 KiB` seed, at most two follow-up tool calls) for larger stores.
-- **`mode="deep"`**: reads stores `≤450 KiB` whole; for `450 KiB – 1.05 MiB` (`scan`) or `>1.05 MiB` (`outline` + multi-branch neighborhood), runs concurrent two-pass verbatim ID coordinate sieving (`derived_bytes_to_reader = 0`, mandatory B0 seed retention) strictly bounded at `≤36,000` bytes (`audience="standard"`) or `≤32,000` bytes (`audience="decision"`).
-- **Visual binding**: physical-page PNGs (up to 8 pages, 110 DPI) are paired adjacently with `[Physical Page N]` text labels; PDFs `≤450 KiB` retain full text context and larger PDFs prioritize selected pages and ±1 neighbors within `36,000` bytes.
+- Default text thresholds are 450,000 and 1,050,000 bytes. Whole reads depend on scope and framing. Oversized non-PDF fast reads fall back to `read_full`.
+- Deep reads can use scans or outlines and neighborhoods. The sieve receives scoped text and returns IDs. A second pass runs only when needed. Seeds can be omitted to fit 36,000 bytes of text or 32,000 for decisions. A recent-turn search cannot guarantee recall.
+- Visual text is capped at `max(36,000, whole_max_bytes)`. Images are accounted separately. Check coverage and retained evidence before answering.
 
 ```python
 result = read_full(

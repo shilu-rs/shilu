@@ -1,5 +1,4 @@
 """Deterministic evidence projection and scoped native memo access."""
-
 from .config import EpisodeMapConfig, RightBrainConfig, enabled, load_config, validate_authority
 from .incognito import is_incognito_active, is_incognito_turn, strip_incognito_prefix
 from .memo import MemoClient, MemoError

@@ -1,5 +1,4 @@
 """Query-local, permission-checked handles. No generated text enters delivery."""
-
 import json
 import re
 from collections import Counter
@@ -73,6 +72,9 @@ def preview(text, query, limit=512, *, fallback=None):
     window = raw[left:left + width].decode(errors="ignore")
     return ("…" if left else "") + window + ("…" if left + width < len(raw) else "")
 
+def _safe_query(text):
+    return isinstance(text, str) and text.strip() and text.isprintable() and len(text.encode()) <= 512 and sanitize_capture_text(text) == text
+
 def action(raw, directory, pages, *, supplied=(), delivered=()):
     invalid_if(type(raw) is not str or len(raw.encode()) > 2048, "action size")
     a = decode_unique(raw)
@@ -81,18 +83,14 @@ def action(raw, directory, pages, *, supplied=(), delivered=()):
     if op == "search" and set(a) <= {"op", "query", "order", "like"}:
         invalid_if("like" in a and not (type(a["like"]) is str and a["like"].startswith("w") and a["like"] in directory), "invalid source")
         q = a.get("query")
-        if (type(q) is str and q.strip() and q.isprintable() and len(q.encode()) <= 512
-                and sanitize_capture_text(q) == q and a.get("order", "relevance") in ("recent", "relevance")):
+        if type(q) is str and _safe_query(q) and a.get("order", "relevance") in ("recent", "relevance"):
             return a
     if op == "neighbors" and set(a) <= {"op", "id", "end"} and "id" in a and type(a.get("end",False)) is bool:
         ref = a["id"]
         if type(ref) is str and ref in directory and ref.startswith("w"):
             return a
     if op == "open" and set(a) <= {"op", "ids", "focus"} and "ids" in a:
-        if "focus" in a:
-            focus = a["focus"]
-            invalid_if(not (isinstance(focus,str) and focus.strip() and focus.isprintable()
-                        and len(focus.encode()) <= 512 and sanitize_capture_text(focus) == focus), "invalid section focus")
+        invalid_if("focus" in a and not _safe_query(a["focus"]), "invalid section focus")
         refs = a["ids"]
         if (type(refs) is list and 1 <= len(refs) <= 8
                 and all(type(i) is str and i in directory and i not in delivered for i in refs)
@@ -132,11 +130,9 @@ def directory(run, bound):
             r=run.session.opened[int(i[1:])]
             item.update(occurred_us=r.get("occurred_from"),source=r["namespace"])
         rows.append(item)
-    handles={r["id"] for r in rows}|{d["id"] for d in catalog}
-    run.shown=handles | run.partial
+    run.shown = {r["id"] for r in rows + catalog} | run.partial
     candidates=[int(r["id"][1:])for r in rows if r["id"].startswith("w")]
-    delivered=run.seed_refs | run.picks | set(run.exposed)
-    delivered.update(run.fresh)
+    delivered = run.seed_refs.union(run.picks, run.exposed, run.fresh)
     run.windows={} if len(run.steps)>=2 else eligible(run.session,candidates[:12],{int(i[1:])for i in delivered if i.startswith("w")},proofs=run.probes)
     data["neighbors"]=[f"w{i}"for i in run.windows]
     if run.session.conflict or run.session.unknown_after_erasure:
@@ -156,9 +152,7 @@ def directory(run, bound):
             if (length := len(text.encode())) > room:
                 continue
             key = ref if ref not in run.exposed else ref+"@"+str(len(run.steps))
-            part = {"id":ref, "text":text}
-            if key != ref:
-                part["view"]=key
+            part = dict(id=ref, text=text) if key == ref else dict(id=ref, text=text, view=key)
             if ref.startswith("w"):
                 row=run.session.opened[int(ref[1:])]
                 part.update(actor=row.get("actor"),occurred_us=row.get("occurred_from"))
@@ -206,13 +200,11 @@ def project(run,limit):
         reasons[i] = "explicit" if explicit else "search_lead"
         kept.add(i)
         room-=n
-    added=[]
-    for i,text in run.items.items():
-        reasons.setdefault(i,"browse_only")
-        if i in kept and i not in run.seed_refs:
-            added.append(text)
+    added = [text for ref, text in run.items.items() if ref in kept and ref not in run.seed_refs]
+    for ref in run.items:
+        reasons.setdefault(ref, "browse_only")
     for w in run.index:
-        reasons.setdefault(f"w{w}","index_only")
+        reasons.setdefault(f"w{w}", "index_only")
     text="\n".join(([base]if base else [])+added+labels)
     EvidenceChanged.when(len(text.encode())>limit, "delivery budget")
     return text,kept
@@ -282,18 +274,6 @@ class _Media:
         self.pdf, self.render, self.count = pdf, render, page_count
         self.images = list(images)
         self.info = [_info(png, op="initial", image=i) for i, png in enumerate(images, 1)]
-
-    def detail(self, page, box):
-        from .region import render_region
-
-        invalid_if(type(page) is not int or not 1 <= page <= self.count or len(self.images) >= MAX_IMAGES, "invalid detail page or image budget")
-        invalid_if(not isinstance(box, (list, tuple)) or len(box) != 4 or tuple(box) == (0, 0, 1, 1), "local detail required")
-        receipt = {}
-        png = render_region(self.pdf, page, box, dpi=300, receipt=receipt)
-        invalid_if(self.size + _size(png) > MAX_BYTES, "detail image budget")
-        self.size += len(png)
-        self.images.append(png)
-        self.info.append(_info(png, op="detail", image=len(self.images), **receipt))
 
     def add(self, page, room):
         number = len(self.images) + 1

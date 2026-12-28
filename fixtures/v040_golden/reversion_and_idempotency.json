@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "contract": "Each case starts in an empty store. Execute steps in order. Revisions are numbered from 1. inserted counts newly committed revisions per step. A replay never changes the head.",
+  "cases": [
+    {
+      "id": "file-reversion",
+      "source": "notes/route.md",
+      "steps": [
+        {"file": "A", "expect": {"inserted": 1, "head": 1, "parent": null}},
+        {"file": "B", "expect": {"inserted": 1, "head": 2, "parent": 1}},
+        {"file": "A", "expect": {"inserted": 1, "head": 3, "parent": 2}},
+        {"file": "A", "expect": {"inserted": 0, "head": 3, "parent": 2}}
+      ],
+      "expect": {"history": ["A", "B", "A"], "current": "A", "logical_records": 1}
+    },
+    {
+      "id": "crash-between-commit-and-cursor",
+      "source": "notes/route.md",
+      "steps": [
+        {"file": "A", "expect": {"inserted": 1, "cursor_head": 1}},
+        {"file": "B", "crash_after": "commit_before_cursor", "expect": {"inserted": 1, "head": 2, "cursor_head": 1}},
+        {"restart": true, "file": "B", "expect": {"inserted": 0, "head": 2, "cursor_head": 2}},
+        {"file": "A", "expect": {"inserted": 1, "head": 3, "cursor_head": 3}}
+      ],
+      "expect": {"history": ["A", "B", "A"], "current": "A", "logical_records": 1}
+    },
+    {
+      "id": "auto-parent-intra-batch-duplicate",
+      "batch": [
+        {"namespace": "file", "source": "route", "text": "A", "auto_parent": true},
+        {"namespace": "file", "source": "route", "text": "A", "auto_parent": true},
+        {"namespace": "file", "source": "route", "text": "B", "auto_parent": true}
+      ],
+      "expect": {"inserted": 2, "skipped_idempotent": 1, "history": ["A", "B"], "parents": [null, 1], "replay_inserted": 0}
+    },
+    {
+      "id": "chatgpt-title-rename",
+      "format": "chatgpt",
+      "path": "conversations.json",
+      "steps": [
+        {"json": [{"id": "c1", "title": "Plan", "current_node": "n1", "mapping": {"n1": {"parent": null, "message": {"id": "m1", "author": {"role": "user"}, "content": {"parts": ["Book rail"]}}}}}], "expect": {"inserted": 1}},
+        {"json": [{"id": "c1", "title": "Holiday", "current_node": "n1", "mapping": {"n1": {"parent": null, "message": {"id": "m1", "author": {"role": "user"}, "content": {"parts": ["Book rail"]}}}}}], "expect": {"inserted": 0}}
+      ],
+      "expect": {"logical_records": 1, "history": ["Book rail"], "same_witness": true}
+    }
+  ]
+}

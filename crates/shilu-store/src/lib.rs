@@ -13,8 +13,24 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use trust::*;
-pub use verify::Verified;
+pub use verify::{Verified, rebuild_artifacts};
 const SCHEMA: &str = include_str!("schema.sql");
+const PERF_INDEXES_V1: &str = "
+CREATE INDEX units_r ON unit(r, u);
+CREATE INDEX witnesses_r ON witness(r, kind, start_byte, w);
+CREATE INDEX destroyed ON unit_key(status, destroyed_s, u) WHERE destroyed_s IS NOT NULL;
+CREATE INDEX bindings_span ON binding(span_w);
+CREATE INDEX actions_slot ON authority_action(scope, subject, key, s, a);
+CREATE INDEX revisions_source_r ON revision(namespace, source, r DESC);
+CREATE INDEX deps_src ON dependency(src_id, relation, s);
+";
+#[test]
+fn frozen_schema() {
+    assert_eq!(
+        hex_hash(hash(SCHEMA)),
+        "38d6a2c63f6f68a5303a5628db38e155c00ecd53ccf7ba0843c978e02aac29f2"
+    );
+}
 const RULES: &[u8] = b"shilu-v7/rfc9162/cc20p1305/zstd/resolve-1";
 #[derive(Default)]
 struct UnitExtents {
@@ -25,6 +41,7 @@ pub struct Store {
     db: Connection,
     trust: Trust,
     layout_check: std::cell::RefCell<UnitExtents>,
+    decoder: std::cell::RefCell<zstd::bulk::Decompressor<'static>>,
 }
 #[derive(Debug, Clone)]
 pub struct CommitReceipt {
@@ -140,18 +157,97 @@ fn stored_head(db: &Connection, trust: &Trust) -> Result<Head> {
     }
     Ok(h)
 }
+#[cfg(windows)]
+pub fn windows_file_identity(path: &Path) -> Result<(u32, u64, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let file = std::fs::File::open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns the handle throughout the call and info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        info.nNumberOfLinks,
+    ))
+}
+
+#[cfg(windows)]
+fn single_link(path: &Path) -> Result<bool> {
+    Ok(windows_file_identity(path)?.2 == 1)
+}
+
+/// Derive every file-backed cache and its lock from this unique store name.
+pub fn database_path(path: &Path) -> Result<PathBuf> {
+    let real = path.canonicalize()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            real.metadata()?.nlink() == 1,
+            "multiple database hard links"
+        );
+    }
+    #[cfg(windows)]
+    ensure!(single_link(&real)?, "multiple database hard links");
+    #[cfg(not(any(unix, windows)))]
+    bail!("database link count unavailable");
+    if path.is_symlink() {
+        ensure!(
+            !path.with_added_extension("read").try_exists()?,
+            "legacy alias projection requires offline reconciliation"
+        );
+    }
+    Ok(real)
+}
+
 impl Store {
+    pub fn set_performance_indexes(&mut self, enable: bool) -> Result<()> {
+        let _guard = self.trust.writer_lock()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        head(&tx, &self.trust)?;
+        let enhanced = verify::schema(&tx)?;
+        if enable && !enhanced {
+            tx.execute_batch(PERF_INDEXES_V1)?;
+        }
+        if !enable {
+            ensure!(enhanced, "expected enhanced schema");
+            for sql in PERF_INDEXES_V1.trim().lines() {
+                let name = sql
+                    .split_whitespace()
+                    .nth(2)
+                    .context("invalid performance index")?;
+                tx.execute(&format!("DROP INDEX {name}"), [])?;
+            }
+        }
+        ensure!(verify::schema(&tx)? == enable);
+        tx.commit()?;
+        Ok(())
+    }
     pub fn init(path: &Path, root: &Path, origin: Hash) -> Result<Self> {
         ensure!(
             !path.exists() && !root.exists(),
             "refusing to replace database or trust root"
         );
+        let path = std::path::absolute(path)?;
+        let path = path
+            .parent()
+            .context("database parent")?
+            .canonicalize()?
+            .join(path.file_name().context("database name")?);
         let trust = Trust::create(root)?;
-        put(path, &[])?;
+        put(&path, &[])?;
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure(&db)?;
         db.execute_batch("PRAGMA page_size=16384; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(PERF_INDEXES_V1)?;
         let id = random()?;
         let domain = trust.tag("domain", "", &id)?;
         let signer = hash(trust.public);
@@ -167,11 +263,12 @@ impl Store {
             db,
             trust,
             layout_check: Default::default(),
+            decoder: std::cell::RefCell::new(zstd::bulk::Decompressor::new()?),
         })
     }
     pub fn open(path: &Path, root: &Path, writer: bool) -> Result<Self> {
         let db = Connection::open_with_flags(
-            path,
+            database_path(path)?,
             if writer {
                 OpenFlags::SQLITE_OPEN_READ_WRITE
             } else {
@@ -186,6 +283,7 @@ impl Store {
             db,
             trust,
             layout_check: Default::default(),
+            decoder: std::cell::RefCell::new(zstd::bulk::Decompressor::new()?),
         })
     }
     pub fn tag(&self, domain: &str, ns: &str, bytes: &[u8]) -> Result<Hash> {
@@ -225,10 +323,119 @@ impl Store {
         Ok(())
     }
     pub fn commit_revision(&mut self, rev: &SourceRevision, idem: Hash) -> Result<CommitReceipt> {
-        self.commit_revisions(idem, request(rev), |w| {
+        let _guard = self.trust.writer_lock()?;
+        let idem = self.revision_key(rev, idem)?;
+        self.write_stream(idem, request(rev), |w| {
             w.commit_revision(rev)?;
             Ok(())
         })
+    }
+    // Older file and JSONL adapters used distinct keys. Reuse the original
+    // batch key only when the incoming key is unused. The caller still checks
+    // the full canonical request digest and erasure status before replay.
+    fn revision_key(&self, rev: &SourceRevision, key: Hash) -> Result<Hash> {
+        let source = self.trust.tag("source", &rev.namespace, &rev.source)?;
+        let prior = self
+            .db
+            .prepare_cached(
+                "SELECT b.idem FROM revision r JOIN batch b USING(s)
+            WHERE r.namespace=? AND r.source=? AND r.version=? AND b.op=1",
+            )?
+            .query_row(params![rev.namespace, source, rev.version], |row| {
+                row.get::<_, Hash>(0)
+            })
+            .optional()?;
+        if let Some(old) = prior
+            && old != key
+        {
+            ensure!(!self.has_idempotency_key(key)?, "idempotency collision");
+            return Ok(old);
+        }
+        Ok(key)
+    }
+    /// Snapshot identity includes the actual source head, including erased heads.
+    pub fn commit_files(&mut self, files: &[SourceRevision]) -> Result<(Id, usize)> {
+        self.commit_snapshots(files, None)
+    }
+    /// Obsidian frontmatter is part of the content identity, but not quoted evidence.
+    pub fn commit_vault_note(&mut self, note: &SourceRevision) -> Result<(Id, usize)> {
+        ensure!(note.namespace == "obsidian");
+        self.commit_snapshots(std::slice::from_ref(note), Some(parse_hash(&note.version)?))
+    }
+    fn commit_snapshots(
+        &mut self,
+        files: &[SourceRevision],
+        fingerprint: Option<Hash>,
+    ) -> Result<(Id, usize)> {
+        let _guard = self.trust.writer_lock()?;
+        let mut rows = Vec::with_capacity(files.len());
+        for file in files {
+            let mut rev = file.clone();
+            let ns = &rev.namespace;
+            let source = self.trust.tag("source", ns, &rev.source)?;
+            let content = fingerprint.unwrap_or_else(|| hash(&rev.raw));
+            let head = self.file_head(ns, source)?;
+            let version = if let Some((r, parent, old)) = head {
+                let v = file_version(ns, source, parent, content);
+                if old == hex_hash(content) || old == hex_hash(v) {
+                    // Replay through the ordinary digest and live-key checks.
+                    rev.parent = parent;
+                    rev.version = old;
+                    v
+                } else {
+                    rev.parent = Some(r);
+                    let v = file_version(ns, source, rev.parent, content);
+                    rev.version = hex_hash(v);
+                    v
+                }
+            } else {
+                rev.parent = None;
+                let v = file_version(ns, source, None, content);
+                rev.version = hex_hash(v);
+                v
+            };
+            let key = Wire::default()
+                .bytes(b"file-import/v2")
+                .bytes(ns.as_bytes())
+                .bytes(&source)
+                .bytes(&version)
+                .digest();
+            rows.push((key, rev));
+        }
+        let (seq, n, _) = self.commit_locked(&rows)?;
+        Ok((seq, n))
+    }
+    fn file_head(&self, ns: &str, source: Hash) -> Result<Option<(Id, Option<Id>, String)>> {
+        Ok(self.db.prepare_cached("SELECT r,parent_r,version FROM revision WHERE namespace=? AND source=? ORDER BY r DESC LIMIT 1")?.query_row(params![ns,source],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
+    }
+    /// Compare a pre-native watcher mark with the actual head, never a historical match.
+    pub fn matches_file_head(&self, ns: &str, raw_source: &[u8], version: &str) -> Result<bool> {
+        let tag = self.trust.tag("source", ns, raw_source)?;
+        let Some((_, parent, current)) = self.file_head(ns, tag)? else {
+            return Ok(false);
+        };
+        Ok(current == version
+            || parse_hash(version)
+                .is_ok_and(|content| current == hex_hash(file_version(ns, tag, parent, content))))
+    }
+
+    /// A SHA-version JSONL replay of a file must still match its entire original request.
+    pub fn normalize_file_replay(&self, rev: &mut SourceRevision) -> Result<()> {
+        if rev.version.len() == 64
+            && let Ok(raw) = parse_hash(&rev.version)
+        {
+            let ns = &rev.namespace;
+            let source = self.trust.tag("source", ns, &rev.source)?;
+            if let Some((_, parent, version)) = self.file_head(ns, source)?
+                && version == hex_hash(file_version(ns, source, parent, raw))
+                && self
+                    .revision_parent(ns, &rev.source, &rev.version)?
+                    .is_none()
+            {
+                rev.version = version;
+            }
+        }
+        Ok(())
     }
     /// One transaction and checkpoint, with a canonical batch per distinct key.
     /// Replays may be reordered or mixed with new records.
@@ -237,6 +444,12 @@ impl Store {
         rows: &[(Hash, SourceRevision)],
     ) -> Result<(Id, usize, Vec<Vec<Id>>)> {
         let _guard = self.trust.writer_lock()?;
+        self.commit_locked(rows)
+    }
+    fn commit_locked(
+        &mut self,
+        rows: &[(Hash, SourceRevision)],
+    ) -> Result<(Id, usize, Vec<Vec<Id>>)> {
         ensure!(!rows.is_empty(), "empty input");
         let mut seen = std::collections::BTreeMap::new();
         let mut fresh = vec![];
@@ -249,10 +462,13 @@ impl Store {
                 continue;
             }
             seen.insert(*key, (digest, i));
+            let replay_key = self.revision_key(rev, *key)?;
             let prior = self
                 .db
                 .prepare_cached("SELECT s,request_hash FROM batch WHERE idem=? AND op=1")?
-                .query_row([key], |r| Ok((r.get::<_, Id>(0)?, r.get::<_, Hash>(1)?)))
+                .query_row([replay_key], |r| {
+                    Ok((r.get::<_, Id>(0)?, r.get::<_, Hash>(1)?))
+                })
                 .optional()?;
             if let Some((seq, old)) = prior {
                 ensure!(old == digest, "idempotency collision");
@@ -376,6 +592,7 @@ impl Store {
         build: impl FnOnce(Id, Id) -> AuthorityAction,
     ) -> Result<(CommitReceipt, Id)> {
         let _guard = self.trust.writer_lock()?;
+        let idem = self.revision_key(rev, idem)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
@@ -643,6 +860,31 @@ fn check_authority_expectation(
     }
     Ok(())
 }
+fn hex_hash(h: Hash) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for b in h {
+        write!(out, "{b:02x}").unwrap();
+    }
+    out
+}
+fn parse_hash(s: &str) -> Result<Hash> {
+    let mut out = [0; 32];
+    ensure!(s.len() == 64 && s.is_ascii());
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)?;
+    }
+    Ok(out)
+}
+fn file_version(ns: &str, source: Hash, parent: Option<Id>, content: Hash) -> Hash {
+    Wire::default()
+        .bytes(b"file-revision/v2")
+        .bytes(ns.as_bytes())
+        .bytes(&source)
+        .i(parent.unwrap_or(0))
+        .bytes(&content)
+        .digest()
+}
 fn request(r: &SourceRevision) -> Hash {
     let mut w = Wire::default();
     w.bytes(r.namespace.as_bytes())
@@ -695,23 +937,61 @@ fn next(db: &Connection, t: &str, key: &str) -> Result<Id> {
         |r| r.get(0),
     )?)
 }
+// Never infer provenance from a disposable projection or caller-supplied action fields.
+fn eligible(db: &Connection, w: Id) -> Result<bool> {
+    let (u,id,packed)=db.query_row("SELECT u,store_id,namespace='legacy.owner_slots' AND legacy_known_s IS NOT NULL FROM witness JOIN unit_key USING(u) JOIN revision USING(r) CROSS JOIN store WHERE w=? AND status=0",[w],|row|Ok((row.get(0)?,row.get(1)?,row.get::<_,bool>(2)?))).context("erased basis")?;
+    let opened = payload::decrypt(db, &id, u, &mut zstd::bulk::Decompressor::new()?)?;
+    let meta: serde_json::Value = if opened.private.is_empty() {
+        serde_json::Value::Null
+    } else {
+        match serde_json::from_slice(&opened.private) {
+            Ok(v) => v,
+            // Packed v6 slots carry the original JSON in the authenticated body.
+            Err(_) if packed => serde_json::from_slice(&opened.bytes)?,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let field = |name: &str| {
+        meta[name]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    };
+    for name in ["actor", "speaker"] {
+        ensure!(
+            !matches!(field(name).as_str(), "assistant" | "tool"),
+            "ineligible speaker"
+        );
+    }
+    ensure!(
+        !matches!(
+            field("origin_channel").as_str(),
+            "external_memory" | "unknown"
+        ),
+        "ineligible origin"
+    );
+    Ok(field("basis") != "agent_asserted" && field("actor") != "agent" && meta["authority"] != 0)
+}
+impl Store {
+    pub fn owner_eligible(&self, w: Id) -> Result<bool> {
+        eligible(&self.db, w)
+    }
+}
 fn insert_action(db: &Connection, s: Id, a: &AuthorityAction) -> Result<()> {
     ensure!(
         a.op != Op::Retire || a.to.is_none(),
         "bounded retire is forbidden"
     );
-    ensure!(a.id == next(db, "authority_action", "a")? && a.known == s && a.authority > 0);
+    ensure!(a.id == next(db, "authority_action", "a")? && a.known == s && a.authority >= 0);
     for w in [Some(a.policy), Some(a.basis), a.value]
         .into_iter()
         .flatten()
+        .collect::<std::collections::BTreeSet<_>>()
     {
         ensure!(
-            db.query_row(
-                "SELECT status FROM witness JOIN unit_key USING(u) WHERE w=?",
-                [w],
-                |r| r.get::<_, i64>(0)
-            )? == 0,
-            "erased basis"
+            eligible(db, w)? == (a.authority > 0),
+            "ineligible authority witness"
         );
     }
     if let Some(t) = a.target {
@@ -979,4 +1259,4 @@ fn checkpoint(
     Ok(receipt(h.s, h.root))
 }
 mod read;
-pub use read::{Bound, Document, EvidenceCoordinates, Info, Part, RevisionInfo};
+pub use read::{Bound, Document, EvidenceCoordinates, Info, Part, RevisionInfo, Waterline};

@@ -1,4 +1,6 @@
 //! Format 7. No clock, filesystem, database or model access.
+pub mod envelope;
+pub mod text;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -344,3 +346,4 @@ pub trait Projection {
     fn rebuild(&mut self, source: &Self::Source<'_>) -> Result<(), Self::Error>;
     fn purge(&mut self, plan: &ErasurePlan) -> Result<Hash, Self::Error>;
 }
+pub mod dependency;

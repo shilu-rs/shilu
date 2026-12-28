@@ -1,5 +1,4 @@
 """Scoped, stateless access to the Rust memo boundary."""
-
 from __future__ import annotations
 import json
 import os
@@ -89,8 +88,7 @@ class MemoClient:
             result = self._run("view", "--query-stdin", "--limit", str(limit), payload={"query": query})
         else:
             result = self._run("view", "--limit", str(limit))
-        if not _derived(result, _AUTHORITY | {"items"}):
-            raise MemoError("invalid view envelope")
+        invalid_if(not _derived(result, _AUTHORITY | {"items"}), "invalid view envelope", MemoError)
         items = result["items"]
         if not isinstance(items, list) or len(items) > limit or not all(map(_item, items)):
             raise MemoError("invalid view items")

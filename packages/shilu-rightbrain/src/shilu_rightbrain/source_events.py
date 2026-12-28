@@ -1,5 +1,4 @@
 """Turn verified native coordinates into session-start candidates. Never infer a speaker."""
-
 from __future__ import annotations
 import re
 from datetime import datetime
@@ -44,18 +43,15 @@ def nominate(row, *, source, scope, topic, session_id, cwd_root, now_us, zone, w
             or type(stamp) is not int or not 0 < stamp <= now_us or not isinstance(text, str)
             or _tag(text) != row.get("quote_sha256") or audience_reference(row) == "unknown"):
         return None
-    if (source == "host" or (source == "confirmed" and scope == "work")) and (not root or root != cwd_root):
+    local = source == "host" or (source == "confirmed" and scope == "work")
+    if (local and not root) or (root and root != cwd_root):
         return None
-    if root and root != cwd_root:
-        return None
-    if source == "chat" and row.get("topic_tag") == session:
-        # A chat room identifies the audience, never the subject.
+    # A chat room identifies the audience, never the subject.
+    tag = row.get("topic_tag")
+    if not tag or (source == "chat" and tag == session):
         if not _mentions(text, topic):
             return None
-    elif row.get("topic_tag"):
-        if row["topic_tag"] != _tag(topic):
-            return None
-    elif not _mentions(text, topic):
+    elif tag != _tag(topic):
         return None
     due = due_time(text, zone)
     if _CANCEL.search(text):
@@ -64,14 +60,9 @@ def nominate(row, *, source, scope, topic, session_id, cwd_root, now_us, zone, w
     if due is not None and not now_us < due <= now_us + 1_800_000_000:
         # A second appointment is not a cancellation of the first.
         return (None, {"stop_focus": True}) if source == "host" else None
-    if due is not None:
-        kind = "commitment"
-    elif source == "host":
-        kind = "handoff"
-    else:
+    if due is None and (source != "host" or not is_substantive_handoff(text)):
         return None
-    if kind == "handoff" and not is_substantive_handoff(text):
-        return None
+    kind = "handoff" if due is None else "commitment"
     event = EventSignal(kind, "owner", scope, topic, session, stamp, row["w"], row["quote_sha256"], "owner",
                         audience_reference(row), "direct", waterline, due, cwd_root=root)
     tag = dict(domain_id="owner", scope=scope, topic=topic, session_id=session, cwd_root=root, due_us=due,

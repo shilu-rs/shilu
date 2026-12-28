@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 328" width="900" height="328" role="img" aria-labelledby="title desc">
+  <title id="title">Shilu v0.4.0: 60-second onboarding and cross-tool verbatim recall</title>
+  <desc id="desc">Left panel shows shilu onboard detecting AI tools, importing local chat history, and wiring MCP. Right panel shows Claude Code / Codex citing an exact SHA-256 verified decision from Cursor and refusing to resurrect a retired plan after erasure.</desc>
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1; }
+      .sub { fill: #0d1117; stroke: #262c36; stroke-width: 1; }
+      .pill { fill: #2d1816; stroke: #ef5a42; stroke-opacity: 0.45; stroke-width: 1; }
+      .quote-bg { fill: #121d2b; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .fg { fill: #e6edf3; }
+      .muted { fill: #8b949e; }
+      .ok { fill: #3fb950; font-weight: 600; }
+      .warn { fill: #d29922; font-weight: 600; }
+      .err { fill: #f85149; font-weight: 600; }
+      .accent { fill: #ef5a42; font-weight: 600; }
+      .blue { fill: #58a6ff; }
+      .bold { font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect class="bg" x="0" y="0" width="900" height="328" rx="14" />
+  <rect class="card" x="1" y="1" width="898" height="326" rx="13" />
+
+  <!-- Top Chrome -->
+  <circle cx="24" cy="24" r="5" fill="#484f58" />
+  <circle cx="40" cy="24" r="5" fill="#484f58" />
+  <circle cx="56" cy="24" r="5" fill="#484f58" />
+  <text x="74" y="28" class="sans muted" font-size="12">One native binary · imports your existing chats &amp; notes · ready across 15 AI tools</text>
+  <rect class="pill" x="688" y="12" width="194" height="23" rx="11.5" />
+  <text x="785" y="27.5" text-anchor="middle" class="mono accent" font-size="11">$0 write · 0.61 ms recall</text>
+
+  <!-- Left Pane: Terminal -->
+  <rect class="sub" x="18" y="48" width="424" height="262" rx="9" />
+  <text x="34" y="70" class="sans muted bold" font-size="11">1. TERMINAL · WIRE YOUR TOOLS IN 60 SECONDS</text>
+  <text x="426" y="70" text-anchor="end" class="mono muted" font-size="11">no empty DB</text>
+  <line x1="34" y1="80" x2="426" y2="80" stroke="#21262d" stroke-width="1" />
+
+  <text x="34" y="104" class="mono fg bold" font-size="12.5">$ shilu onboard</text>
+  <text x="34" y="130" class="mono ok" font-size="12">✓</text>
+  <text x="50" y="130" class="mono fg" font-size="12">Detected: Claude Code, Codex, Cursor, Windsurf</text>
+
+  <text x="34" y="156" class="mono ok" font-size="12">✓</text>
+  <text x="50" y="156" class="mono fg" font-size="12">Imported 1,842 local turns (0 API keys, $0)</text>
+
+  <text x="34" y="182" class="mono ok" font-size="12">✓</text>
+  <text x="50" y="182" class="mono fg" font-size="12">Connected MCP &amp; started incremental sync</text>
+
+  <text x="34" y="208" class="mono warn" font-size="12">!</text>
+  <text x="50" y="208" class="mono fg" font-size="12">Competing host memory flagged (drift guard)</text>
+
+  <text x="34" y="242" class="mono muted" font-size="11.5">Store: ~/.shilu/canonical.db  ·  Schema 7</text>
+  <text x="34" y="264" class="mono muted" font-size="11.5">Preview first: shilu onboard --dry-run</text>
+  <text x="34" y="286" class="mono blue" font-size="12">→ Restart your AI tool and ask anything</text>
+
+  <!-- Right Pane: AI Chat -->
+  <rect class="sub" x="458" y="48" width="424" height="262" rx="9" />
+  <text x="474" y="70" class="sans muted bold" font-size="11">2. ASK CLAUDE CODE OR CODEX DIRECTLY</text>
+  <text x="866" y="70" text-anchor="end" class="mono ok" font-size="11">exact receipt</text>
+  <line x1="474" y1="80" x2="866" y2="80" stroke="#21262d" stroke-width="1" />
+
+  <!-- User prompt bubble -->
+  <rect x="474" y="92" width="392" height="44" rx="6" fill="#21262d" />
+  <text x="486" y="110" class="sans fg bold" font-size="12">You:</text>
+  <text x="518" y="110" class="sans fg" font-size="12">Which storage plan did we pick in Cursor last week?</text>
+  <text x="486" y="128" class="sans muted" font-size="11.5">Quote my exact words.</text>
+
+  <!-- Assistant answer -->
+  <text x="474" y="158" class="sans fg" font-size="12">Active decision: <tspan class="bold">Plan B (local SQLite)</tspan>, superseded Plan A:</text>
+
+  <!-- Citation block -->
+  <rect class="quote-bg" x="474" y="168" width="392" height="58" rx="4" />
+  <rect x="474" y="168" width="3.5" height="58" rx="1.5" fill="#58a6ff" />
+  <text x="486" y="186" class="mono blue" font-size="11">[w#412 · Cursor · Tue 14:22 · sha256:9f3a8c…]</text>
+  <text x="486" y="205" class="mono fg" font-size="11.5">"Drop Plan A. Ship single-file SQLite, no vector DB."</text>
+  <text x="486" y="220" class="mono muted" font-size="10.5">status: SUPERSEDE(Plan A → Plan B) · verified</text>
+
+  <!-- Erasure & G5 line -->
+  <text x="474" y="250" class="mono err" font-size="11.5">✗</text>
+  <text x="488" y="250" class="sans fg" font-size="11.8">If Plan B is erased: returns <tspan class="mono blue">unknown_after_erasure</tspan></text>
+  <text x="488" y="270" class="sans muted" font-size="11.5">Plan A stays retired · <tspan class="mono fg">git pre-push</tspan> blocks stale actions</text>
+  <text x="488" y="294" class="mono ok" font-size="11">verified in 0.44 ms · 0 derived bytes fed to model</text>
+</svg>

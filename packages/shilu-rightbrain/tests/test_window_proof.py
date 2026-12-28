@@ -50,10 +50,22 @@ def test_two_centers_retain_longest_unread_probe(monkeypatch):
     from types import SimpleNamespace
 
     samples = {131: row("nd layo"), 132: row("nd layou")}
+    consumed = []
+
+    def probe(session, center, radius, *, pages):
+        consumed.append(next(pages))
+        return {135: samples[center]}
+
     monkeypatch.setattr(windows, "_possible", lambda *args: True)
-    monkeypatch.setattr(windows, "_window", lambda _, center, radius: {135: samples[center]})
+    monkeypatch.setattr(windows, "_window", probe)
     monkeypatch.setattr(windows, "_unread", lambda *args: [135])
     session = SimpleNamespace(opened=samples, excluded={})
     proofs = {}
     assert windows.eligible(session, [131, 132], set(), proofs=proofs) == {131: [135], 132: [135]}
     assert proofs[135] is samples[132]
+    assert consumed == [0, 1]
+
+
+def test_exhausted_window_budget_does_not_request_another_page():
+    # The session would raise if the reader tried to issue even one request.
+    assert windows._window(object(), 131, windows.RADIUS, pages=iter(())) is None

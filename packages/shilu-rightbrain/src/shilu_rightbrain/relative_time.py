@@ -1,5 +1,4 @@
 """Resolve unambiguous calendar expressions using the session's civil time."""
-
 import re
 from calendar import monthrange
 from dataclasses import dataclass
@@ -67,12 +66,10 @@ def _number(text: str) -> int:
     return 10 * _CHINESE_NUMBERS.get(tens, 1) + _CHINESE_NUMBERS.get(units, 0) if separator else _CHINESE_NUMBERS[text]
 
 def _calendar_period(day: date, unit: str, offset: int) -> tuple[date, date]:
-    if unit == "day":
-        start = day + timedelta(days=offset)
-        return start, start + timedelta(days=1)
-    if unit == "week":
-        start = day - timedelta(days=day.weekday()) + timedelta(weeks=offset)
-        return start, start + timedelta(weeks=1)
+    if unit in ("day", "week"):
+        period = timedelta(days=1 if unit == "day" else 7)
+        start = day + offset * period - timedelta(days=day.weekday() if unit == "week" else 0)
+        return start, start + period
     months = {"year": 12, "quarter": 3}.get(unit, 1)
     first = day.replace(month=(day.month - 1) // months * months + 1, day=1)
     start = _shift_month(first, months * offset)
@@ -82,11 +79,10 @@ def _english(phrase: str) -> str:
     return " ".join(phrase.lower().split())
 
 def _calendar_bounds(match: re.Match, day: date) -> tuple[date, date]:
-    if match["named_month"]:
-        first = date(int(match["calendar_year"]), _MONTHS.index(match["named_month"].casefold()) + 1, 1)
-        return first, _shift_month(first, 1)
-    if match["year"]:
-        first = date(int(match["year"]), int(match["month"]), 1)
+    if match["named_month"] or match["year"]:
+        year = int(match["year"] or match["calendar_year"])
+        month = int(match["month"]) if match["month"] else _MONTH_NUMBERS[match["named_month"][:3].casefold()]
+        first = date(year, month, 1)
         return first, _shift_month(first, 1)
     if quarter_year := match["quarter_year"] or match["en_quarter_year"]:
         quarter = int(match["quarter"] or match["en_quarter"])
@@ -164,22 +160,14 @@ def _guarded_model_window(query: str, now: datetime) -> RelativeTimeWindow | Non
         return None
     try:
         try:
-            ranges = parser.parse(sanitized, now, getattr(now.tzinfo, "key", "UTC"))
+            candidate, = parser.parse(sanitized, now, getattr(now.tzinfo, "key", "UTC"))
         except TypeError:
-            ranges = parser.parse(sanitized, reference_date=now)
+            candidate, = parser.parse(sanitized, reference_date=now)
+        start, end = candidate.start, candidate.end
+        if isinstance(start, date) and isinstance(end, date) and start <= end:
+            return _time_window(query, now, datetime.combine(start, time.min, now.tzinfo),
+                                datetime.combine(end + timedelta(days=1), time.min, now.tzinfo), 0.85, "hs-date-1")
     except Exception:
-        return None
-    if len(ranges) != 1:
-        return None
-    candidate = ranges[0]
-    start_day, end_day = candidate.start, candidate.end
-    if not isinstance(start_day, date) or not isinstance(end_day, date) or start_day > end_day:
-        return None
-    try:
-        start = datetime.combine(start_day, time.min, now.tzinfo)
-        end = datetime.combine(end_day + timedelta(days=1), time.min, now.tzinfo)
-        return _time_window(query, now, start, end, 0.85, "hs-date-1")
-    except (OverflowError, ValueError, ZoneInfoNotFoundError):
         return None
 
 def parse_relative_time(query: str, now: datetime, *, use_model: bool = True) -> RelativeTimeWindow | None:

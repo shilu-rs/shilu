@@ -12,8 +12,8 @@ SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 TARGETS = (
     ("macos_arm", "aarch64-apple-darwin"),
     ("macos_intel", "x86_64-apple-darwin"),
-    ("linux_arm", "aarch64-unknown-linux-gnu"),
-    ("linux_intel", "x86_64-unknown-linux-gnu"),
+    ("linux_arm", "aarch64-unknown-linux-musl"),
+    ("linux_intel", "x86_64-unknown-linux-musl"),
 )
 
 
@@ -52,7 +52,7 @@ def render_formula(tag: str, sums: dict[str, str], repo: str = "shilu-rs/shilu")
         resolved[key] = (f"{base}/{archive}", digest)
 
     return f'''class Shilu < Formula
-  desc "Local, verifiable AI memory with evidence-backed provenance and hard erasure"
+  desc "Local, verifiable AI memory with evidence-backed provenance and local erasure"
   homepage "https://github.com/{repo}"
   version "{version}"
   license "AGPL-3.0-only"
@@ -81,19 +81,20 @@ def render_formula(tag: str, sums: dict[str, str], repo: str = "shilu-rs/shilu")
 
   def install
     bin.install "shilu"
-    pkgshare.install "scripts" if Dir.exist?("scripts")
+    pkgshare.install "LICENSE"
+    (pkgshare/"SOURCE").write "https://github.com/{repo}/tree/{tag}"
     pkgshare.install "skills" if Dir.exist?("skills")
     pkgshare.install "docs" if Dir.exist?("docs")
   end
 
   def caveats
-    <<~EOS
-      Connect an MCP host (preview first, then add --init --write):
-        python3 #{{pkgshare}}/scripts/connect.py --host codex --shilu #{{opt_bin}}/shilu
-
-      Or use pure CLI mode and disable competing built-in auto-memory:
-        #{{pkgshare}}/docs/SETUP.md
+    message = <<~EOS
+      Preview local discovery with shilu onboard --dry-run.
+      Run shilu onboard to connect, then shilu status to inspect coverage.
     EOS
+    setup = pkgshare/"docs/SETUP.md"
+    message << "#{{setup}}\\n" if setup.file?
+    message
   end
 
   test do
@@ -112,7 +113,7 @@ end
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Render Homebrew Formula/shilu.rb from SHA256SUMS.txt.")
-    parser.add_argument("--tag", required=True, help="Release tag (e.g. v0.3.2)")
+    parser.add_argument("--tag", required=True, help="Release tag (e.g. v0.4.0)")
     parser.add_argument("--sums", required=True, type=Path, help="Path to SHA256SUMS.txt")
     parser.add_argument("--repo", default="shilu-rs/shilu", help="GitHub owner/repo")
     parser.add_argument("--output", type=Path, help="Output file path (default: stdout)")

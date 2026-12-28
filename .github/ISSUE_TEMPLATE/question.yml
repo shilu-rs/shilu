@@ -12,8 +12,8 @@ body:
     attributes:
       label: Topic
       options:
-        - Install / Offline setup (`init` / `verify`)
-        - MCP integration (`serve --stdio` / `connect.py`)
+        - Install / Offline setup (`shilu onboard` / `shilu sync` / `shilu status`)
+        - MCP integration (`shilu serve --stdio` / `shilu connect`)
         - Bitemporal replay / Erasure / Verification
         - Text / JSONL imports / Vector feeds
         - General question or feedback

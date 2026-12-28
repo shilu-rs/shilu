@@ -102,6 +102,49 @@ mod feed;
 use feed::runs;
 pub use feed::{append, pending};
 
+pub(super) fn preflight(dir: &Path, p: &ErasurePlan, store: Hash) -> Result<()> {
+    let root = dir.join("vector");
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    ensure!(root.symlink_metadata()?.is_dir());
+    for name in ["base", "delta", "visibility"] {
+        let path = root.join(name);
+        if path.try_exists()? {
+            ensure!(path.symlink_metadata()?.is_dir());
+        }
+    }
+    let v = Vector::open(dir)?;
+    deny(&root)?;
+    ensure!(
+        (v.stamp.store_id == store || (v.stamp.store_id == [0; 32] && v.segments.is_empty()))
+            && v.stamp.revocation_epoch <= p.epoch
+            && v.stamp.input_seq <= p.base
+    );
+    for sub in ["", "base", "delta", "visibility"] {
+        let path = root.join(sub);
+        if !sub.is_empty() {
+            for entry in path.read_dir()? {
+                let entry = entry?;
+                ensure!(
+                    entry.file_type()?.is_file() && !entry.metadata()?.permissions().readonly()
+                );
+            }
+        }
+        let probe = path.join(format!(".purge-check-{}", std::process::id()));
+        drop(fs::File::create_new(&probe)?);
+        fs::remove_file(probe)?;
+    }
+    for name in ["manifest", "manifest.tmp"] {
+        let path = root.join(name);
+        if path.try_exists()? {
+            ensure!(
+                path.symlink_metadata()?.is_file() && !path.metadata()?.permissions().readonly()
+            );
+        }
+    }
+    Ok(())
+}
 impl Vector {
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join("vector");
@@ -181,7 +224,7 @@ impl Vector {
             seq: self.stamp.input_seq,
             root: self.stamp.input_root,
             epoch: self.stamp.revocation_epoch,
-            version: VERSION,
+            version: VECTOR_VERSION,
             profile: self.profile,
             dim: self.dim,
             files: self.files(),
@@ -232,7 +275,7 @@ impl Vector {
     fn update(&mut self, src: &Input<'_>, reset: bool) -> Result<()> {
         let _lock = lock_projections(self.path.parent().context("index")?)?;
         ensure!(reset || self.current_files()?, "reopen stale vector writer");
-        let top = src.store.manifest(VERSION)?;
+        let top = src.store.manifest(VECTOR_VERSION)?;
         let prior = if reset {
             ProjectionManifest::default()
         } else {
@@ -297,7 +340,7 @@ impl Vector {
         if !rows.is_empty() {
             next.segments.push(write_segment(&self.path, kind, rows)?);
         }
-        ensure!(src.store.manifest(VERSION)? == top);
+        ensure!(src.store.manifest(VECTOR_VERSION)? == top);
         next.publish()?;
         *self = next;
         Ok(())

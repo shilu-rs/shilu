@@ -157,10 +157,12 @@ def test_track2_r2_mixed_undated_and_dated_source_under_as_of(tmp_path: Path):
     db, trust = tmp_path / "canonical.db", tmp_path / "trust"
     _cli(binary, db, trust, "init")
     nov_us = int(datetime(2023, 11, 1, tzinfo=UTC).timestamp() * 1e6)
+    cutoff = int(datetime(2024, 1, 2, tzinfo=UTC).timestamp() * 1e6) - 1
     lines = [
         json.dumps({"namespace": "chat", "source": "src-a", "version": "1", "private_meta": {"family_kind": "append_container"}, "observed_us": nov_us, "occurred_from": nov_us, "text": "Orion bought a cello."}),
         json.dumps({"namespace": "chat", "source": "src-b", "version": "1", "private_meta": {"family_kind": "append_container"}, "observed_us": nov_us, "text": "Orion undated note."}),
-        json.dumps({"namespace": "chat", "source": "src-b", "version": "2", "private_meta": {"family_kind": "append_container"}, "observed_us": nov_us, "occurred_from": nov_us + 1000, "text": "Orion bought a violin."}),
+        json.dumps({"namespace": "chat", "source": "src-b", "version": "2", "private_meta": {"family_kind": "append_container"}, "observed_us": nov_us, "occurred_from": cutoff, "text": "Orion bought a violin."}),
+        json.dumps({"namespace": "chat", "source": "src-c", "occurred_from": cutoff + 1, "text": "Orion bought a guitar."}),
     ]
     _cli(binary, db, trust, "import", "--jsonl", "-", stdin_bytes=("\n".join(lines) + "\n").encode())
     _cli(binary, db, trust, "index")
@@ -181,9 +183,9 @@ def test_track2_r2_mixed_undated_and_dated_source_under_as_of(tmp_path: Path):
 
 def test_track2_legacy_v031_binary_capability_fallback(tmp_path: Path):
     env_legacy = os.environ.get("SHILU_LEGACY_V031_BIN")
-    legacy = Path(env_legacy) if env_legacy else Path.home() / ".local/lib/shilu/releases/shilu-v7-ef47051a2b37"
-    if not legacy.is_file():
-        pytest.skip("legacy v0.3.1 binary not present")
+    if not env_legacy:
+        pytest.skip("set SHILU_LEGACY_V031_BIN to an isolated legacy build")
+    legacy = Path(env_legacy).resolve(strict=True)
     db, trust = tmp_path / "canonical.db", tmp_path / "trust"
     _cli(legacy, db, trust, "init")
     rec = json.dumps({"namespace": "chat", "source": "s1", "version": "1", "private_meta": {"family_kind": "append_container"}, "text": "Orion bought a guitar."})

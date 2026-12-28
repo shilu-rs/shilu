@@ -1,8 +1,10 @@
 # Shilu for Python
 
-Install a released package with `pip install shilu` on Python 3.10+. From this
-directory use `pip install .`. The SDK has no runtime dependencies beyond Python
-and the native Shilu executable.
+Python 3.10+. Use a verified distribution for your platform or build from this checkout.
+Supply the matching native executable explicitly unless its bundled version has been verified.
+For 0.4.0 record both package and native SHA-256, tag, commit and platform.
+Check `shilu --version` and `verify --dependencies` protocol 1 with a minimal PATH.
+The native release workflow does not distribute SDKs or optional platform packages.
 
 ```python
 from shilu import Memory
@@ -12,14 +14,25 @@ a = m.read("When does Orchid launch?")
 assert m.verify(a)
 ```
 
-A new directory gets `canonical.db` and `trust/`. Keep them together. Supply
+A new directory gets `canonical.db` and `trust/`. Pair them at runtime. Supply
 `allow=["file", "clip"]` to change the host grants from these defaults. The
 executable search order is `binary=`, a bundled `shilu/_bin/shilu`, the
 `SHILU_BINARY` path, then `shilu` on PATH. To build a platform wheel, stage
 the matching executable in `src/shilu/_bin/` (use `shilu.exe` on Windows)
 before building in a clean tree. Without a binary the wheel is portable.
 
+Use `with Memory("./memory") as m:` or call `m.close()` to reap the lazy
+read-only stdio process. Native administration and writes run separately.
+
+Preserve the latest trust state, host floors and projection authentication files
+independently of database restores. Quarantine restores of unknown freshness.
+Rolling everything back together can expose old data.
+
 ## Originals and readers
+
+The SDK exposes `collect`, `locate`, `open` and
+`resolve` directly. Its `read` helper uses one search page and does not certify
+coverage. Use native frames and continuation fields for exhaustive review.
 
 `read` uses one native search page, reopens each text witness under that
 snapshot and checks the UTF-8 bytes against the range and full quote hashes.
@@ -53,6 +66,9 @@ Native `remember --json` uses process arguments. For sensitive text, prefer
 
 ## Erasure
 
+Zero body bytes refers only to reopens of the listed witnesses. Check interrupted
+rebuilds, host caches, exports and backups separately.
+
 ```python
 plan = m.forget_preview(r["logical"])
 # Review target_count and approve this exact plan before continuing.
@@ -61,11 +77,10 @@ assert receipt["bytes_decryptable"] == 0
 assert not m.verify(a)
 ```
 
-Confirmation is irreversible. It compares paged native index snapshots,
-cross-checks the revoked unit and quote counts and reopens every removed
-witness for zero decrypted bytes. Cost scales with visible index size.
-Use a quiet store. Incomplete scans, concurrent writes or unavailable
-witnesses can prevent proof. An error saying erasure committed means the
+Confirmation is irreversible. The SDK checks the JSON erasure receipt against
+the store heads and counts, then opens only the erased witnesses to verify
+zero decrypted bytes. Native store audits can still scale with store size.
+Concurrent writes or inaccessible witnesses can prevent proof. An error saying erasure committed means the
 write succeeded and the proof is incomplete. Previously exported copies,
 including in-memory answers, remain with their recipients.
 
@@ -78,3 +93,28 @@ and its keyword arguments. For example, use
 `openai_reader(client.chat.completions.create, model=model)`.
 `langgraph_tools()`, `openai_tools()` and `anthropic_tools()` return JSON
 definitions for locate, open and resolve. Bind them to a scoped instance.
+
+## Receipt checks
+
+Use `check_receipt` for a single decision and `validate_chain` with the complete, authenticated
+envelope set and host-maintained floor for a dependency chain. Both verify
+the original prefix and use the matching native executable for sparse replay.
+Only intervening batches touching the premise count toward the 512-batch bound.
+A withdrawn conflict still invalidates the decision. Missing proof blocks reuse.
+Registered envelopes require the current `dependency_versions` map in the
+protected floor. Rebuild from the trusted complete set to upgrade a legacy
+floor. A parent reissue at the same head invalidates children pinned to its old
+version. Keep reasons private. They may include replacement text or summarized causes.
+A native head alone cannot distinguish a complete older set reissued at the same head.
+The SDK calls stateless `verify --dependencies` and does not advance the floor.
+A single receipt check cannot establish the current envelope set.
+
+The exported `check_exit` accepts a check or chain. It returns 0 for reusable
+`VALID` results, 1 for `INVALIDATED` or `MUST_REREAD`, and 3 for
+`UNVERIFIABLE` or inconsistent status flags. Keep the floor separate from
+backups. Recheck the exact approved envelope immediately before use.
+
+An empty list also maps to 0. Before every action authenticate the current
+version, target and entire expected ancestor closure. Require an explicit
+`VALID`, reusable row for that exact target. Stop on missing or incomplete
+responses and exceptions. Authorization remains a separate host decision.

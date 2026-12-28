@@ -1,6 +1,6 @@
-# Run with PowerShell on Windows. Options: --tag v0.3.3, --cn, --from-source, --with-cli
+# Run with PowerShell on Windows. Options: --tag vX.Y.Z, --mirror HTTPS-URL, --from-source, --with-cli
 $ErrorActionPreference = 'Stop'
-$tag = 'v0.3.3'
+$tag = ''
 $repo = 'https://github.com/shilu-rs/shilu'
 $mirror = $env:SHILU_MIRROR
 $sourceBuild = $false
@@ -8,104 +8,126 @@ $withCli = $false
 for ($i = 0; $i -lt $args.Count; $i++) {
     switch ($args[$i]) {
         '--with-cli' { $withCli = $true }
-        '--cn' { if (!$mirror) { $mirror = 'https://ghfast.top' } }
+        '--mirror' { $i++; $mirror = $args[$i]; if (!$mirror) { throw 'Missing mirror' } }
         { $_ -clike 'v*' } { $tag = $_ }
-        '--tag' { $i++; $tag = $args[$i] }
+        '--tag' { $i++; $tag = $args[$i]; if (!$tag) { throw 'Missing tag' } }
         '--from-source' { $sourceBuild = $true }
         default { throw "Unknown option: $_" }
     }
 }
-if ($tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Invalid tag' }
+if ($mirror -and $mirror -notmatch '^https://.+') { throw 'Mirror must be an HTTPS prefix' }
+if (!$tag) {
+    $tag = (Invoke-RestMethod -Uri 'https://api.github.com/repos/shilu-rs/shilu/releases/latest').tag_name
+}
+if (!$tag -or $tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Specify a published --tag vX.Y.Z' }
 $prefix = Join-Path $env:USERPROFILE '.local'
 $bin = Join-Path $prefix 'bin'
+if ($withCli) {
+    $ready = $false
+    $detected = 'unavailable'
+    try {
+        $version = & python -c 'import sys; print(sys.version.split()[0]); sys.exit(sys.version_info < (3, 11))' 2>$null
+        if ($version) {
+            $detected = $version
+            $ready = $LASTEXITCODE -eq 0
+        }
+    } catch {
+        $ready = $false
+    }
+    if (!$ready) {
+        Write-Warning "python $detected. Rust shilu works standalone with no Python dependency."
+        Write-Warning 'shilu-cli requires Python 3.11+. Install Python 3.11+ or use uv and ensure python is on PATH.'
+        throw 'Retry without --with-cli for the standalone binary.'
+    }
+}
 $tmp = Join-Path $bin ('.shilu.' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 $share = Join-Path $prefix 'share/shilu'
-$helpers = @('scripts/connect.py', 'scripts/import_sessions.py', 'scripts/litmus_benchmark.py', 'skills/shilu-memory/SKILL.md')
-$optionalHelpers = @('skills/shilu-setup/SKILL.md', 'docs/SETUP.md')
-if ($tag -eq 'v0.2.0') { $helpers = @() }
+$helpers = @('skills/shilu-memory/SKILL.md', 'skills/shilu-setup/SKILL.md', 'docs/SETUP.md', 'docs/recipes/G5_GATEHOOKS.md')
+function Get-VerifiedAsset([string]$FileName) {
+    $url = "$release/$FileName"
+    if ($mirror) { $url = $mirror.TrimEnd('/') + '/' + $url }
+    $pattern = '^([0-9a-f]{64})\s+' + [regex]::Escape($FileName) + '$'
+    $entries = @(Select-String -LiteralPath $sums -Pattern $pattern -CaseSensitive)
+    if ($entries.Count -ne 1) { throw 'Missing or ambiguous SHA-256' }
+    $expected = $entries[0].Matches[0].Groups[1].Value
+    $dest = Join-Path $tmp $FileName
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $dest
+    if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $expected) {
+        throw 'SHA-256 mismatch'
+    }
+}
 try {
     $cli = Join-Path $tmp 'shilu-cli.pyz'
-    if ($withCli) {
-        & python (Join-Path $PSScriptRoot 'package_cli.py') $cli
-        if ($LASTEXITCODE -ne 0) { throw 'CLI build failed' }
-    }
     if ($sourceBuild) {
         $name = 'source'
         & git clone --quiet --depth 1 --branch $tag $repo (Join-Path $tmp $name)
         if ($LASTEXITCODE -ne 0) { throw 'Checkout failed' }
-        & cargo install --locked --path (Join-Path $tmp "$name/crates/shilu") --root $prefix
+        & cargo install --locked --path (Join-Path $tmp "$name/crates/shilu") --root $tmp
         if ($LASTEXITCODE -ne 0) { throw 'Cargo installation failed' }
+        Move-Item -LiteralPath (Join-Path $tmp 'bin/shilu.exe') -Destination (Join-Path $tmp $name)
     } else {
         $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-        if ($arch -ne 'X64') { throw 'Windows x64 required. Try --from-source.' }
-        $name = "shilu-$tag-x86_64-pc-windows-msvc"
+        $cpu = switch ($arch.ToString()) {
+            'Arm64' { 'aarch64' }
+            'X64' { 'x86_64' }
+            default { throw 'Windows x64 or ARM64 required. Try --from-source.' }
+        }
+        $name = "shilu-$tag-$cpu-pc-windows-msvc"
         $archive = "$name.zip"
         $release = "$repo/releases/download/$tag"
-        $url = "$release/$archive"
-        if ($mirror) {
-            if ($mirror -notmatch '^https://.+') { throw 'SHILU_MIRROR must be an HTTPS prefix' }
-            $url = $mirror.TrimEnd('/') + '/' + $url
-        }
         $sums = Join-Path $tmp 'SHA256SUMS.txt'
         $zip = Join-Path $tmp $archive
         Invoke-WebRequest -UseBasicParsing -Uri "$release/SHA256SUMS.txt" -OutFile $sums
-        $pattern = '^([0-9a-f]{64})\s+' + [regex]::Escape($archive) + '$'
-        $entries = @(Select-String -LiteralPath $sums -Pattern $pattern -CaseSensitive)
-        if ($entries.Count -ne 1) { throw 'Missing or ambiguous SHA-256' }
-        $expected = $entries[0].Matches[0].Groups[1].Value
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
-            throw 'SHA-256 mismatch'
-        }
+        Get-VerifiedAsset $archive
+        if ($withCli) { Get-VerifiedAsset 'shilu-cli.pyz' }
         Expand-Archive -LiteralPath $zip -DestinationPath $tmp
         foreach ($file in $helpers) {
             if (!(Test-Path -LiteralPath (Join-Path $tmp "$name/$file") -PathType Leaf)) {
                 throw "Missing archive member: $file"
             }
         }
-        $dest = Join-Path $bin 'shilu.exe'
-        Move-Item -LiteralPath (Join-Path $tmp "$name/shilu.exe") -Destination $dest -Force
     }
-    $bundled = Join-Path $tmp "$name/shilu-cli.pyz"
-    $builder = Join-Path $tmp "$name/scripts/package_cli.py"
+    $binary = Join-Path $tmp "$name/shilu.exe"
+    $license = Join-Path $tmp "$name/LICENSE"
+    if (!(Test-Path -LiteralPath $license -PathType Leaf)) { throw 'Missing LICENSE' }
+    $actual = & $binary --version
+    if ($LASTEXITCODE -ne 0 -or $actual -cne "shilu $($tag.Substring(1))") { throw 'Native version mismatch' }
     if ($withCli) {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'connect.py') -Destination (Join-Path $tmp "$name/scripts/connect.py") -Force
-    } elseif (Test-Path -LiteralPath $bundled -PathType Leaf) {
-        Move-Item -LiteralPath $bundled -Destination $cli
-    } elseif ($sourceBuild -and (Test-Path -LiteralPath $builder -PathType Leaf)) {
-        & python $builder $cli
-        if ($LASTEXITCODE -ne 0) { throw 'CLI build failed' }
+        if ($sourceBuild) {
+            & python (Join-Path $tmp "$name/scripts/package_cli.py") $cli
+            if ($LASTEXITCODE -ne 0) { throw 'CLI build failed' }
+        }
+        $cliVersion = & python $cli --version
+        if ($LASTEXITCODE -ne 0 -or $cliVersion -cne "shilu-cli $($tag.Substring(1))") {
+            throw 'CLI version mismatch'
+        }
+        & python $cli demo --binary $binary
+        if ($LASTEXITCODE -ne 0) { throw 'CLI probe failed' }
     }
-    if (Test-Path -LiteralPath $cli -PathType Leaf) {
+    New-Item -ItemType Directory -Path $share -Force | Out-Null
+    Move-Item -LiteralPath $binary -Destination (Join-Path $bin 'shilu.exe') -Force
+    Move-Item -LiteralPath $license -Destination (Join-Path $share 'LICENSE') -Force
+    Set-Content -LiteralPath (Join-Path $share 'SOURCE') -Value "$repo/tree/$tag"
+    if ($withCli) {
         Move-Item -LiteralPath $cli -Destination (Join-Path $bin 'shilu-cli.pyz') -Force
         Set-Content -LiteralPath (Join-Path $bin 'shilu-cli.cmd') -Encoding ASCII -Value '@python "%~dp0shilu-cli.pyz" %*'
-        Write-Output 'Installed shilu-cli (Python 3.11+). Try shilu-cli demo'
+        Write-Output "Installed shilu-cli $tag (Python 3.11+). Try shilu-cli demo"
+    } elseif (Test-Path -LiteralPath (Join-Path $bin 'shilu-cli.cmd')) {
+        Write-Output 'Retained existing shilu-cli. Version and compatibility unverified.'
     }
     foreach ($file in $helpers) {
         $path = Join-Path $share $file
         New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force | Out-Null
         Move-Item -LiteralPath (Join-Path $tmp "$name/$file") -Destination $path -Force
     }
-    foreach ($file in $optionalHelpers) {
-        $src = Join-Path $tmp "$name/$file"
-        $path = Join-Path $share $file
-        if (Test-Path -LiteralPath $src -PathType Leaf) {
-            New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force | Out-Null
-            Move-Item -LiteralPath $src -Destination $path -Force
-        } elseif (Test-Path -LiteralPath $path -PathType Leaf) {
-            Remove-Item -LiteralPath $path -Force
-        }
-    }
     Write-Output "Installed Shilu $tag in $bin"
     if (($env:Path -split ';') -notcontains $bin) {
         Write-Output 'Add to PATH: $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"'
     }
-    if ($helpers.Count) {
-        Write-Output 'python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --init --write'
-        Write-Output 'python "$env:USERPROFILE\.local\share\shilu\scripts\connect.py" --host codex --status'
-        Write-Output 'Other --host choices: workbuddy, claude-code, cursor, claude-desktop, windsurf'
-    }
+    Write-Output 'Next: shilu onboard --dry-run'
+    Write-Output 'Then: shilu onboard'
+    Write-Output 'Check: shilu status'
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force
 }

@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: Shilu version & environment
-      placeholder: "e.g., shilu 0.3.2 · macOS ARM64 · Codex / Claude Code / Python 3.12"
+      placeholder: "e.g., shilu 0.4.0 · macOS ARM64 · Codex / Claude Code / Python 3.12"
     validations:
       required: true
   - type: textarea
@@ -25,6 +25,6 @@ body:
     id: actual
     attributes:
       label: Expected vs. actual behavior
-      description: Include terminal output or `connect.py --host <host> --status` output (synthetic data only).
+      description: Include terminal output or `shilu status --json` output (synthetic data only).
     validations:
       required: true

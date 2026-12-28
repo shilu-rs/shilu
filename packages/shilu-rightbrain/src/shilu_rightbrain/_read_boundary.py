@@ -4,7 +4,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from ._query_session import EvidenceChanged, _Pinned, _Scoped, _same
 from ._turn_window import _prefix
-from .relative_time import _MONTHS, _utc_us as _us
+from .relative_time import _MONTHS, _MONTH_NUMBERS, _utc_us as _us
 
 _MONTH = r"(" + "|".join(f"{m[:3]}(?:{m[3:]})?" for m in _MONTHS) + r"|sept)\.?"
 _DAY, _YEAR = r"(\d{1,2})(?:st|nd|rd|th)?", r"(\d{4})"
@@ -23,8 +23,7 @@ def as_of(question, now):
         if m[1]:
             y, month, day = map(int, m.group(1, 2, 3))
         elif m[4] or m[8]:
-            name = (m[4] or m[8]).lower()[:3]
-            month = next(i for i, n in enumerate(_MONTHS, 1) if n.startswith(name))
+            month = _MONTH_NUMBERS[(m[4] or m[8]).lower()[:3]]
             y, day = int(m[6] or m[9]), int(m[5] or m[7])
         else:
             month, day, y = map(int, m.group(10, 11, 12))
@@ -92,10 +91,9 @@ class _View:
 
     def allowed(self, w):
         _, t, observed = self.seen[w]
-        if hasattr(self, "native_valid_at") and observed is not None:
-            if type(observed) is not int or observed > self.native_valid_at:
-                return False
-        return type(t) is int and abs(t) >= 10**14 and t <= self.limit
+        in_scope = (observed is None or not hasattr(self, "native_valid_at")
+                    or type(observed) is int and observed <= self.native_valid_at)
+        return in_scope and type(t) is int and abs(t) >= 10**14 and t <= self.limit
 
     def internal(self, op, **kw):
         EvidenceChanged.when((op not in ("open", "locate") or kw.pop("cursor", self.stamp[0]) != self.stamp[0]
@@ -104,8 +102,12 @@ class _View:
         grants = kw.pop("namespaces", self.namespaces)
         if op == "locate" and (kw.get("fields") == "outline" or kw.get("order") == "scan"):
             cur_to = kw.get("time_to")
-            kw["time_to"] = min(cur_to, self.limit) if type(cur_to) is int else self.limit
+            kw["time_to"] = min(cur_to, self.limit + 1) if type(cur_to) is int else self.limit + 1
             kw["strict_time"] = True
+            # Group only dated turns. An undated first row can hide a source's
+            # dated members when the host falls back to the import timestamp.
+            if getattr(getattr(self.host, "reader", self.host), "supports_event_only", False):
+                kw["event_only"] = True
         frame = self._request(op, grants, **kw)
         rows = frame["evidence"]
         if op == "locate":
@@ -155,12 +157,8 @@ def prepare(host, question, seed, now, known_at, *, valid_at=None):
         view.native_valid_at = valid_at
     fields = ("ids", "browse_ids", "direct", "candidates")
     flags = view.lookup([w for k in fields for w in seed.get(k, ())], view.namespaces)
-    out = dict(seed)
-    for k, v in flags.items():
-        out[k] = bool(seed.get(k) or v)
-    for k in fields:
-        if k in seed:
-            out[k] = [w for w in seed[k] if view.allowed(w)]
+    out = dict(seed, **{k: bool(seed.get(k) or v) for k, v in flags.items()})
+    out.update({k: [w for w in seed[k] if view.allowed(w)] for k in fields if k in seed})
     docs = seed.get("docs", {})
 
     def eligible(doc):

@@ -31,10 +31,10 @@ pub(super) fn clear(db: &Connection, w: Id, dirty: &mut BTreeSet<Key>) -> Result
 }
 pub(super) fn build(db: &Connection, src: &Store, last: Id, top: Id) -> Result<()> {
     let mut bind = db.prepare_cached(
-        "INSERT INTO subject_witness SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM doc WHERE w=?)",
+        "INSERT INTO subject_witness SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM doc WHERE w=? AND origin_channel<>'external_memory' AND injected_only=0)",
     )?;
     let mut alias =
-        db.prepare_cached("INSERT INTO alias_lookup SELECT ?,quote,w FROM doc WHERE w=?")?;
+        db.prepare_cached("INSERT INTO alias_lookup SELECT ?,quote,w FROM doc WHERE w=? AND origin_channel<>'external_memory' AND injected_only=0")?;
     src.bindings(last, top, |b| {
         if bind.execute(params![b.id, b.subject, b.w, b.seq, b.from, b.to, b.w])? == 1
             && let Some(span) = b.alias
@@ -45,6 +45,15 @@ pub(super) fn build(db: &Connection, src: &Store, last: Id, top: Id) -> Result<(
     })?;
     let mut dirty = BTreeSet::new();
     src.actions(last, top, |a| {
+        if db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM doc WHERE w IN (?,?,?)
+             AND (origin_channel='external_memory' OR injected_only))",
+            )?
+            .query_row(params![a.policy, a.basis, a.value], |r| r.get::<_, bool>(0))?
+        {
+            return Ok(());
+        }
         db.execute(
             "INSERT INTO actions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![

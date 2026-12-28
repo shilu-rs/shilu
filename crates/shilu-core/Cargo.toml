@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "shilu-core"
 version.workspace = true
 edition.workspace = true
@@ -6,9 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 documentation.workspace = true
-description.workspace = true
+description = "Evidence types and state transitions"
 keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
 sha2.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+hex.workspace = true
+anyhow.workspace = true

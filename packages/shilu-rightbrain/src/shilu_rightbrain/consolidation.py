@@ -22,11 +22,9 @@ _OMISSION = re.compile(
     re.I,
 )
 
-
 def validate_card(card: str, *, previous="", explicit_delete=False, min_retention=0.7):
     """One complete rule plus literal override per line. Count content without boilerplate."""
-    if not 0 < min_retention <= 1 or type(explicit_delete) is not bool:
-        raise ValueError("invalid card policy")
+    invalid_if(not 0 < min_retention <= 1 or type(explicit_delete) is not bool, "invalid card policy")
     if not card.strip():
         return () if explicit_delete else ("empty_card",)
     errors = []
@@ -48,7 +46,6 @@ def validate_card(card: str, *, previous="", explicit_delete=False, min_retentio
     if not explicit_delete and size(card) < min_retention * size(previous):
         errors.append("collapse")
     return tuple(errors)
-
 
 def compile_with_bisection(
     items: list[Any], compiler: Callable[[list[Any]], Any], *, retry: type[Exception] = Exception,
@@ -109,10 +106,8 @@ def _dispatch(pool: SubscriptionPool, batch: list[Source]) -> dict[int, str | Re
                 raise ValueError
             if not has_visible_text(clean):
                 checked[w] = Rejection.PRIVATE
-            elif not navigation_only(clean):
-                checked[w] = Rejection.NO_SIGNAL
             else:
-                checked[w] = clean
+                checked[w] = clean if navigation_only(clean) else Rejection.NO_SIGNAL
         return checked
     except YieldRun as exc:
         if str(exc) == "foreground":
@@ -181,8 +176,7 @@ class ConsolidationRunner:
     def _run(self, selection: list[Mapping[str, Any]], current_count: int, periods: tuple[str, ...],
              last_run_us: int | None, now_us: int | None, report: RunReport) -> None:
         sources = self._sources(selection, report)
-        if exceeds_net_wipe(current_count, len(sources)):
-            raise YieldRun("net_wipe")
+        invalid_if(exceeds_net_wipe(current_count, len(sources)), "net_wipe", YieldRun)
         if not sources:
             raise YieldRun("mid_turn" if report.skipped else "rejected")
         self.pool.check()
@@ -196,8 +190,7 @@ class ConsolidationRunner:
                 min_interval_seconds=cfg.weekly_interval_seconds if "week" in periods else cfg.monthly_interval_seconds,
                 min_unread_sessions=cfg.min_unread_sessions, min_unread_witnesses=cfg.min_unread_witnesses,
                 max_silence_seconds=cfg.max_silence_seconds)
-            if not ready:
-                raise YieldRun(reason)
+            invalid_if(not ready, reason, YieldRun)
 
         verified, deferred = [], False
         for src in pending:
@@ -214,17 +207,16 @@ class ConsolidationRunner:
             except MemoError:
                 report.failed.append(src.request.w)
         # Only explicit rejections shrink the selection. Defer failed lookups to a later tick.
-        def would_wipe():
-            return exceeds_net_wipe(current_count, sum(w not in report.rejected for w in sources))
+        def check_retention():
+            if exceeds_net_wipe(current_count, len(sources.keys() - report.rejected.keys())):
+                raise YieldRun("net_wipe")
 
-        if would_wipe():
-            raise YieldRun("net_wipe")
+        check_retention()
         fresh = self._compile(verified, report)
         if deferred:
             report.status = "call_limit"
         summaries.update(fresh)
-        if would_wipe():
-            raise YieldRun("net_wipe")
+        check_retention()
         self._guard_rules(cache, verified, fresh, report)
         self._seal(cache, sources, verified, fresh, summaries, periods, report)
 
@@ -274,21 +266,22 @@ class ConsolidationRunner:
 
     def _seal(self, cache, sources, verified, fresh, summaries, periods, report):
         for source in verified:
-            if report.rejected.get(source.request.w) is Rejection.NO_SIGNAL:
-                self.pool.check(_sessions([source]))
-                try:
-                    cache.no_signal(source, commit=True)
-                except MemoError:
-                    del report.rejected[source.request.w]
-                    report.failed.append(source.request.w)
+            w = source.request.w
+            if report.rejected.get(w) is not Rejection.NO_SIGNAL:
+                continue
+            self.pool.check(_sessions([source]))
+            try:
+                cache.no_signal(source, commit=True)
+            except MemoError:
+                del report.rejected[w]
+                report.failed.append(w)
         for w, value in fresh.items():
             self.pool.check(_sessions([sources[w]]))
             try:
                 cache.summary(sources[w], value)
+                report.sealed.append(w)
             except MemoError:
                 report.failed.append(w)
-                continue
-            report.sealed.append(w)
 
         if periods and summaries and report.status != "call_limit" and not report.failed:
             self.pool.check()
@@ -308,16 +301,10 @@ class ConsolidationRunner:
                         continue
                     report.episodes.append(memo_id)
                     report.new_episodes += int(created)
-        if report.status == "call_limit":
-            return
-        if report.failed:
-            report.status = "partial_failure"
-        elif report.sealed or report.new_episodes:
-            report.status = "completed"
-        elif report.rejected:
-            report.status = "rejected"
-        elif report.skipped:
-            report.status = "mid_turn"
+        if report.status != "call_limit":
+            outcomes = ((report.failed, "partial_failure"), (report.sealed or report.new_episodes, "completed"),
+                        (report.rejected, "rejected"), (report.skipped, "mid_turn"))
+            report.status = next((name for items, name in outcomes if items), report.status)
 
     def _compile(self, verified: list[Source], report: RunReport) -> dict[int, str]:
         accepted = {}
@@ -332,10 +319,8 @@ class ConsolidationRunner:
             results = _dispatch(self.pool, batch)
             self.pool.check(sessions)
             for w, value in results.items():
-                if isinstance(value, Rejection):
-                    report.rejected[w] = value
-                else:
-                    accepted[w] = value
+                destination = report.rejected if isinstance(value, Rejection) else accepted
+                destination[w] = value
 
         for i in range(0, len(verified), self.batch_size):
             chunk = verified[i:i + self.batch_size]

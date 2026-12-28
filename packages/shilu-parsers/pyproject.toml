@@ -1,14 +1,14 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "shilu-parsers"
-version = "0.3.3"
+version = "0.4.0"
 description = "Deterministic PDF and PowerPoint parsers with pluggable OCR and visual page slots"
 requires-python = ">=3.10"
 license = "AGPL-3.0-only"
-license-files = ["../../LICENSE"]
+license-files = ["LICENSE"]
 authors = [{name = "Shilu contributors"}]
 dependencies = ["Pillow>=10"]
 

@@ -70,6 +70,16 @@ fn stable_text_import_clip_preview_and_confirm() {
         true,
     );
     assert!(run(&["verify"], true).contains("live=1 erased=1 quotes=2"));
+    run(&["index"], true);
+    let read = rusqlite::Connection::open(root.join("canonical.db.read/read.db")).unwrap();
+    assert_eq!(
+        read.execute("DELETE FROM terms WHERE rowid=1", []).unwrap(),
+        1
+    );
+    drop(read);
+    assert!(run(&["verify"], false).is_empty());
+    run(&["index", "--rebuild"], true);
+    assert!(run(&["verify"], true).contains("live=1 erased=1 quotes=2"));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -94,15 +104,32 @@ fn stdio_tool_policy_and_frame_recovery() {
             .status
             .success()
     );
+    assert!(
+        !cmd()
+            .args(["serve", "--stdio", "--mcp-text-only", "--mcp-structured"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     for write in [false, true] {
-        for text_only in [false, true] {
+        for (version, flag, text_only) in [
+            ("", "", true),
+            ("2025-06-18", "--mcp-text-only", true),
+            ("2024-11-05", "", true),
+            ("2025-03-26", "", true),
+            ("2025-03-26", "--mcp-structured", false),
+            ("2025-06-18", "", true),
+            ("2025-06-18", "--mcp-structured", false),
+            ("future", "", true),
+        ] {
             let mut c = cmd();
             c.args(["serve", "--stdio"]);
             if write {
                 c.arg("--allow-write");
             }
-            if text_only {
-                c.arg("--mcp-text-only");
+            if !flag.is_empty() {
+                c.arg(flag);
             }
             let mut child = c
                 .stdin(Stdio::piped())
@@ -110,6 +137,10 @@ fn stdio_tool_policy_and_frame_recovery() {
                 .spawn()
                 .unwrap();
             let mut pipe = child.stdin.take().unwrap();
+            if !version.is_empty() {
+                let init = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":version,"capabilities":{},"clientInfo":{"name":"reader","version":"1"}}});
+                writeln!(pipe, "{init}").unwrap();
+            }
             let rpc = |name: &str, args: Value| json!({"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":name,"arguments":args}});
             for msg in [
                 rpc("locate", json!({"query":"界".repeat(2100)})),
@@ -130,6 +161,16 @@ fn stdio_tool_policy_and_frame_recovery() {
             ] {
                 writeln!(pipe, "{msg}").unwrap();
             }
+            writeln!(pipe, "{{").unwrap();
+            for msg in [
+                json!({}),
+                json!({"jsonrpc":"2.0","id":1.5,"method":"tools/list"}),
+                json!({"jsonrpc":"2.0","id":6,"method":"unknown"}),
+                rpc("open", json!([])),
+                json!({"jsonrpc":"2.0","id":7,"method":"ping"}),
+            ] {
+                writeln!(pipe, "{msg}").unwrap();
+            }
             drop(pipe);
             let out = child.wait_with_output().unwrap();
             assert!(out.status.success());
@@ -141,29 +182,100 @@ fn stdio_tool_policy_and_frame_recovery() {
                     serde_json::from_slice(b).unwrap()
                 })
                 .collect();
-            assert_eq!(resp.len(), 9);
+            if !version.is_empty() {
+                let negotiated = if version == "future" {
+                    "2025-06-18"
+                } else {
+                    version
+                };
+                assert_eq!(resp[0]["result"]["protocolVersion"], negotiated);
+                let guidance = resp[0]["result"]["instructions"].as_str().unwrap();
+                assert_eq!(guidance.starts_with("Read-only."), !write);
+                assert_eq!(
+                    guidance.contains("explicit user confirmation before remember"),
+                    write
+                );
+                for hint in [
+                    "collect",
+                    "locate",
+                    "open(witnesses, query)",
+                    "resolve",
+                    "has_visible_authority",
+                    "visible_empty",
+                ] {
+                    assert!(guidance.contains(hint));
+                }
+            }
+            let resp = &resp[usize::from(!version.is_empty())..];
+            assert_eq!(resp.len(), 15);
+            for (frame, (id, code)) in resp[9..14].iter().zip([
+                (Value::Null, -32700),
+                (Value::Null, -32600),
+                (Value::Null, -32600),
+                (json!(6), -32601),
+                (json!(3), -32602),
+            ]) {
+                assert_eq!(frame["id"], id);
+                assert_eq!(frame["error"]["code"], code);
+                assert!(frame.get("result").is_none());
+            }
+            assert_eq!(resp[14], json!({"jsonrpc":"2.0","id":7,"result":{}}));
             assert_eq!(resp[7]["id"], 4);
-            assert_eq!(resp[7]["error"]["code"], -32602);
+            assert_eq!(resp[7]["error"]["code"], -32600);
             assert_eq!(resp[8]["id"], 5);
             assert_eq!(resp[8]["result"]["tools"], resp[1]["result"]["tools"]);
+            // Include the newline, maximum encoded id and optional write schema.
+            let list_bytes = serde_json::to_vec(&resp[1]).unwrap().len() + 1;
+            assert!(list_bytes <= 6000, "tools/list frame is {list_bytes} bytes");
             let tools = resp[1]["result"]["tools"].as_array().unwrap();
-            for (i, name) in ["locate", "resolve", "collect", "open", "remember"]
-                .iter()
-                .enumerate()
-            {
-                let tool = tools.iter().find(|tool| tool["name"] == *name);
-                let read = i < 4;
-                if !read && !write {
-                    assert!(tool.is_none());
-                    continue;
+            let props = |name: &str| {
+                &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"]["properties"]
+            };
+            for name in ["locate", "collect"] {
+                for key in ["subject", "key", "scope", "offset", "witness", "ranges"] {
+                    assert!(props(name).get(key).is_none());
                 }
-                let tool = tool.unwrap();
-                assert!(!tool["description"].as_str().unwrap().trim().is_empty());
-                assert_eq!(
-                    tool["annotations"],
-                    json!({"readOnlyHint": read, "idempotentHint":read,
-                    "destructiveHint":false,"openWorldHint":false})
-                );
+                for key in ["time_from", "time_to"] {
+                    let desc = props(name)[key]["description"].as_str().unwrap();
+                    assert!(desc.contains("UTC Unix microseconds") && desc.contains("strict_time"));
+                }
+                for key in ["strict_time", "fields"] {
+                    assert!(props(name)[key]["description"].is_string());
+                }
+            }
+            for key in [
+                "query",
+                "offset",
+                "candidate_pool",
+                "time_from",
+                "time_to",
+                "strict_time",
+                "start",
+                "fields",
+                "order",
+            ] {
+                assert!(props("resolve").get(key).is_none());
+            }
+            for key in ["subject", "scope", "key", "valid_at"] {
+                assert!(props("resolve")[key]["description"].is_string());
+                if write {
+                    assert!(props("remember")[key]["description"].is_string());
+                }
+            }
+            assert!(props("resolve")["known_at"]["description"].is_string());
+            for key in ["witness", "offset", "length", "ranges"] {
+                assert!(props("open")[key]["description"].is_string());
+            }
+            for name in ["locate", "resolve", "collect", "open", "remember"] {
+                let tool = tools.iter().find(|tool| tool["name"] == name);
+                if name == "remember" && !write {
+                    assert!(tool.is_none());
+                } else {
+                    assert_eq!(
+                        tool.unwrap()["annotations"]["readOnlyHint"],
+                        name != "remember"
+                    );
+                }
             }
             let open = tools.iter().find(|tool| tool["name"] == "open").unwrap();
             for key in ["query", "ranges", "page_token"] {
@@ -212,6 +324,25 @@ fn stdio_tool_policy_and_frame_recovery() {
                 }
             }
             assert_eq!(resp[2]["error"].is_object(), !write);
+            if !write {
+                assert_eq!(resp[2]["error"]["data"]["kind"], "write_disabled");
+                assert!(
+                    resp[2]["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("cannot save memories")
+                );
+            }
+            if write {
+                let result = &resp[2]["result"];
+                assert_eq!(result.get("structuredContent").is_none(), text_only);
+                let text = result["content"][0]["text"].as_str().unwrap();
+                if text_only {
+                    assert!(serde_json::from_str::<Value>(text).unwrap()["action"].is_number());
+                } else {
+                    assert!(text.starts_with("shilu-v7-frame:"));
+                }
+            }
             if text_only {
                 assert!(resp[3]["result"].get("structuredContent").is_none());
                 let body: Value =
@@ -275,7 +406,7 @@ fn stdio_cached_pages_reopen_after_rebuild_and_revoke() {
     let receipt = run(&["clip", "garden second"]);
     let tag = receipt.split_once("logical=").unwrap().1.trim();
     let mut child = cmd()
-        .args(["serve", "--stdio"])
+        .args(["serve", "--stdio", "--mcp-structured"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -310,6 +441,7 @@ fn stdio_cached_pages_reopen_after_rebuild_and_revoke() {
     ]);
     let denied = page(Some(&first["cursor"]));
     assert_eq!(denied["reason"], "blocked_by_policy_or_conflict");
+    assert_eq!(denied["error_code"], "stale_cursor");
     assert_eq!(denied["evidence"], json!([]));
     let current = page(None);
     assert_eq!(current["total"], 1);

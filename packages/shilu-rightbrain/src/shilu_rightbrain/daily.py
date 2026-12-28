@@ -1,5 +1,4 @@
 """Opt-in local briefing. No effect on first packets or the evaluation reader."""
-
 import json
 import re
 from hashlib import sha256

@@ -1,5 +1,4 @@
 """Bounded read algebra over a single, scoped, pinned Shilu snapshot."""
-
 from __future__ import annotations
 import hashlib
 import re
@@ -96,13 +95,13 @@ def _variants(query, probe=()):
         attempts = [stem, " ".join(options), *attempts]
     elif quotes:
         attempts.insert(0, quotes[0].group(quotes[0].lastindex))
-    result, fingerprints = [], {tuple(_tokens(query))}
+    # Keep the first spelling of each distinct query.
+    variants = {}
     for candidate in attempts:
-        terms = tuple(_tokens(candidate))
-        if terms and terms not in fingerprints:
-            result.append(candidate)
-            fingerprints.add(terms)
-    return result[:2]
+        variants.setdefault(tuple(_tokens(candidate)), candidate)
+    variants.pop((), None)
+    variants.pop(tuple(_tokens(query)), None)
+    return list(variants.values())[:2]
 
 def _merge(channels, limit):
     scores, coords = defaultdict(float), {}
@@ -127,12 +126,11 @@ def _context(session, ranked, limit, expanded, calendar, *, probes=None):
         if len(scores) >= limit * 3:
             break
         radius = 2 if expanded and rank < 3 else 1
-        near = neighbors(session, row, probes, radius)
-        for wid in near:
-            if len(scores) < limit * 3:
-                direct = wid in row["context_ws"]
-                weight = (0.90 if direct else 0.80) if expanded and rank < 3 else 0.60
-                scores[wid] = max(scores.get(wid, 0), score * weight)
+        for wid in neighbors(session, row, probes, radius):
+            if len(scores) >= limit * 3:
+                break
+            weight = 0.60 if radius == 1 else (0.90 if wid in row["context_ws"] else 0.80)
+            scores[wid] = max(scores.get(wid, 0), score * weight)
     return scores
 
 def _original(row):
@@ -179,11 +177,10 @@ def _spread(entries, timeline, *, pages=False):
             break
         chosen.append(index)
         topics.update(hits)
+        pending.remove(index)
         if pages:
             covered.update(ids)
             pending = [i for i in pending if not entries[i][2] <= covered]
-        else:
-            pending.remove(index)
     return chosen
 
 def include_originals(cards, session, originals, focus=()):
@@ -243,12 +240,11 @@ def _cards(session, client, query, window=None):
         if overview:
             # Seek rollups beyond newer single-witness decisions even without a lexical probe.
             probes.insert(0, '"episode_id"')
-        known = {item["memo_id"] for item in items}
+        known = {item["memo_id"]: item for item in items}
         for term in probes[:4]:
             for hit in client.view(query=term, limit=32)["items"]:
-                if hit["memo_id"] not in known:
-                    items.append(hit)
-                    known.add(hit["memo_id"])
+                known.setdefault(hit["memo_id"], hit)
+        items = list(known.values())
     for card in select_cards(items, window, overview, focus):
         proof = card["proof"]
         ids = [e["w"] for e in proof]
@@ -266,20 +262,16 @@ _RECALL = re.compile(
 
 def _advice_prior(query, row):
     # Use first-person constraints only. Source role alone cannot establish ownership or authority.
-    if (row.get("actor") in ("owner", "user") and row.get("forward_origin") in (None, "", "unknown")
-            and _ADVICE.search(query) and not _RECALL.search(query)):
-        return 2.0
-    return 1.0
+    direct = row.get("actor") in ("owner", "user") and row.get("forward_origin") in (None, "", "unknown")
+    return 2.0 if direct and _ADVICE.search(query) and not _RECALL.search(query) else 1.0
 
 def execute_query(host, query, *, now=None, max_bytes=16000, limit=40,
                   max_rounds=3, memo_client=None, episode_mode="navigation", binding=None, namespaces=None, known_at=None,
                   bounded_originals=False, dialogue=()):
     """A trusted store, domain and grant binding allows one fresh restart on ordinary append only.
     Bounded mode requires pinned grants and clocks and admits whole originals up to 8192 bytes."""
-    if type(bounded_originals) is not bool:
-        raise TypeError("bounded_originals must be boolean")
-    if isinstance(namespaces, (str, bytes)):
-        raise TypeError("namespace list required")
+    invalid_if(type(bounded_originals) is not bool, "bounded_originals must be boolean", TypeError)
+    invalid_if(isinstance(namespaces, (str, bytes)), "namespace list required", TypeError)
     scope = tuple(namespaces) if namespaces is not None else None
     invalid_if(bounded_originals and binding is not None, "pinned originals cannot restart")
     generation = binding() if binding is not None else None
@@ -308,11 +300,8 @@ def _execute_once(
     invalid_if(episode_mode not in ("off", "navigation", "full"), "invalid episode_mode")
     invalid_if(not (type(max_rounds) is int and 1 <= max_rounds <= 3 and type(limit) is int and 1 <= limit <= 64), "query bounds")
     invalid_if((not isinstance(query, str) or not query.strip() or len(query.encode()) > 4096 or not 1 <= max_bytes <= 65536), "query or byte budget")
-    if bounded_originals:
-        invalid_if(memo_client is not None, "pinned originals only")
-        session = _BoundedSession(host, namespaces, known_at)
-    else:
-        session = _Session(host, namespaces, known_at)
+    invalid_if(bounded_originals and memo_client is not None, "pinned originals only")
+    session = (_BoundedSession if bounded_originals else _Session)(host, namespaces, known_at)
     anchor = _window(query, now)
     channels = [session.locate(query, limit)]
     EvidenceChanged.when(expected is not None and session.stamp != expected, "snapshot changed during recovery")
@@ -323,7 +312,7 @@ def _execute_once(
         variants = _variants(query, probe)
         if anchor:
             channels.append(session.locate(
-                            query, limit, time_from=anchor["from_us"], time_to=anchor["until_us"] - 1, strict_time=True))
+                            query, limit, time_from=anchor["from_us"], time_to=anchor["until_us"], strict_time=True))
             queries.append(query)
             rounds.append({"op": "calendar", "count": len(channels[-1])})
         for variant in variants:

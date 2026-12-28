@@ -1,0 +1,19 @@
+[package]
+publish = false
+name = "shilu-migrate-v6"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Offline v6 migration utility"
+license.workspace = true
+
+[dependencies]
+shilu-core.workspace = true
+shilu-store.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+ring.workspace = true
+rusqlite.workspace = true
+clap.workspace = true
+zeroize.workspace = true

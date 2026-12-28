@@ -1,5 +1,4 @@
 """Render a cited PDF page or a bounded high-resolution region in memory."""
-
 from __future__ import annotations
 import math
 from threading import RLock

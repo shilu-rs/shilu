@@ -1,5 +1,4 @@
 """Read adjacent original turns only through a pinned native window."""
-
 from ._query_session import EvidenceChanged, checked_range
 from .signals import original_metadata, live_original
 
@@ -36,10 +35,12 @@ def verify_turn(probe, row):
                           or not live_original(dict(probe, text=row["text"], length=row["length"]))), "invalid final probe")
     EvidenceChanged.when(_route(probe) != _route(row), "turn boundary changed")
 
-def _window(session, center, radius):
+def _window(session, center, radius, *, pages=None):
     start, size = 0, 2 * radius + 1
     rows = {}
     while True:
+        if pages is not None and next(pages, None) is None:
+            return None  # A partial window is never evidence.
         frame = session.request("open", witness=center, before=radius, after=radius, length=8, limit=size, start=start)
         page = frame["evidence"]
         EvidenceChanged.when(not page or len(page) > size - start, "invalid turn page")
@@ -64,10 +65,8 @@ def adjacent(rows, w, direction):
     for right, row in rows.items():
         left = row.get("layout_after")
         if type(left) is int and left in rows and left < right:
-            if direction == 1 and left == w:
-                return right
-            if direction == -1 and right == w:
-                return left
+            if (left if direction == 1 else right) == w:
+                return right if direction == 1 else left
     return None
 
 def neighbors(session, hit, probes, radius):

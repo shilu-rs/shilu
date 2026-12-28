@@ -15,6 +15,8 @@ pub const SUPPORT: &str = "SELECT b.w FROM subject_witness b JOIN doc d ON d.w=b
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
     pub query: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_injected: Option<bool>,
     pub subject: String,
     pub subject_tag: Option<String>,
     pub alias: Option<String>,
@@ -32,6 +34,9 @@ pub struct Request {
     pub length: Option<usize>,
     pub valid_at: Option<Id>,
     pub known_at: Option<Id>,
+    /// Raw SDK checks bind (sequence, chain root, revocation epoch) to this store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_from: Option<(Id, String, Id)>,
     pub namespaces: Option<BTreeSet<String>>,
     pub budget: Option<usize>,
     pub candidate_pool: Option<usize>,
@@ -46,6 +51,8 @@ pub struct Request {
     pub time_from: Option<Id>,
     pub time_to: Option<Id>,
     pub strict_time: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_only: Option<bool>,
     pub order: Option<String>,
     pub collapse: Option<String>,
     pub max_per_family: Option<usize>,
@@ -174,14 +181,23 @@ impl Host {
 }
 // The full item is already known to overflow. JSON escaping and the decimal
 // length field are monotone on UTF-8 prefixes. The digest has constant width.
-fn fit_prefix(host: &Host, body: &mut Value, text: &str, max: usize) -> Result<bool> {
+fn fit_prefix(
+    host: &Host,
+    body: &mut Value,
+    text: &str,
+    max: usize,
+    spans: &[envelope::Injection],
+) -> Result<bool> {
     let mut lo = 0;
+    let offset = body["evidence"].as_array().unwrap().last().unwrap()["offset"]
+        .as_u64()
+        .unwrap() as usize;
     let mut hi = text.len();
     while lo < hi {
         let mid = text.ceil_char_boundary(lo + (hi - lo).div_ceil(2));
         let item = body["evidence"].as_array_mut().unwrap().last_mut().unwrap();
         item["length"] = json!(mid);
-        item["text"] = json!(&text[..mid]);
+        item["text"] = json!(envelope::display(&text[..mid], offset, spans));
         if host.planned_size(body)? <= max {
             lo = mid;
         } else {
@@ -193,7 +209,7 @@ fn fit_prefix(host: &Host, body: &mut Value, text: &str, max: usize) -> Result<b
     }
     let item = body["evidence"].as_array_mut().unwrap().last_mut().unwrap();
     item["length"] = json!(lo);
-    item["text"] = json!(&text[..lo]);
+    item["text"] = json!(envelope::display(&text[..lo], offset, spans));
     item["range_sha256"] = json!(hex::encode(hash(&text.as_bytes()[..lo])));
     Ok(host.planned_size(body)? <= max)
 }
@@ -208,7 +224,16 @@ pub(super) fn pending(stamp: ProjectionManifest, deps: Vec<Id>, frame: Vec<u8>) 
 }
 impl Pending {
     pub fn emit(self, s: &Store, out: &mut impl Write) -> Result<()> {
-        s.final_disclosure(&self.stamp, &self.deps, &self.frame, out)
+        // A compact conflict can reference more than 64 distinct policy,
+        // basis and value witnesses. Check each bounded group at the same
+        // signed head. Only the last check may release bytes, so any intervening
+        // commit or revocation invalidates the entire response.
+        let mut deps = self.deps.as_slice();
+        while deps.len() > 64 {
+            s.final_disclosure(&self.stamp, &deps[..64], &[], &mut std::io::sink())?;
+            deps = &deps[64..];
+        }
+        s.final_disclosure(&self.stamp, deps, &self.frame, out)
     }
 }
 #[derive(Default, Clone)]
@@ -259,11 +284,17 @@ pub(crate) fn scopes(p: &ReadPlan) -> Result<String> {
     }
     Ok(list)
 }
+pub(super) fn visible_empty(s: &Store, p: &ReadPlan, body: &Value) -> Result<bool> {
+    Ok(body["unknown_after_erasure"] == false
+        && matches!(body["reason"].as_str(), Some(NO | WEAK))
+        && !s.has_visible_units(p)?)
+}
+
 fn visible(s: &Store, w: Id, p: &ReadPlan) -> Result<bool> {
     Ok(s.info(w)?
         .is_some_and(|i| allowed(p, &i.ns, &i.access) && i.seq <= p.known_at))
 }
-fn time_basis(observed_us: Id, occurred_from: Option<Id>) -> &'static str {
+pub(super) fn time_basis(observed_us: Id, occurred_from: Option<Id>) -> &'static str {
     if occurred_from.is_some() {
         "occurred"
     } else if observed_us != 0 {
@@ -279,7 +310,17 @@ fn in_time(meta: &lexical::DocMeta, time: Option<(Option<Id>, Option<Id>)>) -> b
     let Some(value) = effective_time(meta.observed_us, meta.occurred_from) else {
         return false;
     };
-    time.is_none_or(|(from, to)| from.is_none_or(|x| value >= x) && to.is_none_or(|x| value <= x))
+    time.is_none_or(|(from, to)| from.is_none_or(|x| value >= x) && to.is_none_or(|x| value < x))
+}
+pub(super) fn audience_set(items: Option<&[String]>) -> Option<BTreeSet<String>> {
+    items.map(|items| {
+        items
+            .iter()
+            .map(|item| item.trim())
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>()
+    })
 }
 fn in_perspective(meta: &lexical::DocMeta, perspective: Option<&BTreeSet<String>>) -> bool {
     perspective.is_none_or(|wanted| {
@@ -297,6 +338,61 @@ struct Related {
     neighbors: Vec<Id>,
 }
 
+impl lexical::DocMeta {
+    fn describe(&self, item: &mut Value) {
+        if self.head_erased {
+            item["head_erased"] = json!(true);
+        }
+        if let Some(actor) = &self.actor {
+            item["actor"] = json!(actor);
+        }
+        if !self.audience.is_empty() {
+            item["audience"] = json!(self.audience);
+        }
+        if self.forward_origin != "unknown" {
+            item["forward_origin"] = json!(self.forward_origin);
+        }
+    }
+    pub(super) fn index_row(&self, w: Id) -> Value {
+        let mut item = json!({
+            "w": w,"speaker":self.speaker,
+            "revision": self.r,
+            "namespace": self.ns,
+            "source": hex::encode(self.source),
+            "kind": self.kind,
+            "observed_us": self.observed_us,
+            "quote_sha256": hex::encode(self.quote),
+            "total_bytes": self.len
+        });
+        if self.observed_us != 0 || self.occurred_from.is_some() {
+            item["time_basis"] = json!(time_basis(self.observed_us, self.occurred_from));
+        }
+        if let Some(occurred_from) = self.occurred_from {
+            item["occurred_from"] = json!(occurred_from);
+        }
+        if self.family_kind != "opaque" {
+            item["family_kind"] = json!(self.family_kind);
+        }
+        if !self.is_latest || self.family_kind == "revision_chain" {
+            item["is_latest"] = json!(self.is_latest);
+        }
+        item
+    }
+    pub(super) fn link(&self, item: &mut Value, deps: &mut Vec<Id>, r: &Request) {
+        item["speaker"] = json!(self.speaker);
+        if let Some(w) = self.prev
+            && r.perspective_in.is_none()
+            && r.time_from.is_none()
+            && r.time_to.is_none()
+        {
+            item["prev_user_w"] = json!(w);
+            deps.push(w);
+        }
+        if self.echo {
+            item["echo_of_injection"] = json!(true);
+        }
+    }
+}
 impl Index {
     /// Link coordinates only. Never copy a neighbor body into a posting or a quote.
     fn related(
@@ -314,15 +410,15 @@ impl Index {
         // The full reader needs each coordinate, including repeated utterances.
         let preserve = request.fields.as_deref() == Some("index")
             && request.collapse.as_deref() == Some("revision_chain");
-        let mut by_quote = BTreeMap::<(Hash, Id), Vec<Id>>::new();
+        let mut by_quote = BTreeMap::<(Hash, String, Id), Vec<Id>>::new();
         let mut q = self.db.prepare_cached(
-            "SELECT d.w,d.quote FROM json_each(?) j JOIN doc d ON d.w=j.value ORDER BY j.key",
+            "SELECT d.w,d.quote,d.speaker FROM json_each(?) j JOIN doc d ON d.w=j.value ORDER BY j.key",
         )?;
         let mut rows = q.query([&encoded])?;
         while let Some(row) = rows.next()? {
             let w = row.get(0)?;
             let group = by_quote
-                .entry((row.get(1)?, if preserve { w } else { 0 }))
+                .entry((row.get(1)?, row.get(2)?, if preserve { w } else { 0 }))
                 .or_default();
             if !group.is_empty() {
                 out.entry(w).or_default().duplicate = true;
@@ -349,24 +445,15 @@ impl Index {
              AND (abs(a.w-b.w)=1 OR
                  (SELECT count(*) FROM doc n WHERE n.w>min(a.w,b.w) AND n.w<max(a.w,b.w)
                   AND n.r=a.r AND n.kind=3)=abs(a.w-b.w)-1)
-             AND b.ns=a.ns AND b.source=a.source AND b.label=?2 AND b.s<=?3
+             AND b.origin_channel<>'external_memory' AND b.injected_only=0 AND b.ns=a.ns AND b.source=a.source AND b.label=?2 AND b.s<=?3
              AND (?4 IS NULL OR coalesce(b.occurred_from,nullif(b.observed_us,0))>=?4)
-             AND (?5 IS NULL OR coalesce(b.occurred_from,nullif(b.observed_us,0))<=?5)
+             AND (?5 IS NULL OR coalesce(b.occurred_from,nullif(b.observed_us,0))<?5)
              AND (?6 IS NULL OR EXISTS(SELECT 1 FROM doc_audience u WHERE u.w=b.w
                   AND u.audience IN (SELECT value FROM json_each(?6)))) ORDER BY a.w,b.w",
         )?;
         let strict = request.strict_time.unwrap_or(false);
-        let audience = request
-            .perspective_in
-            .as_ref()
-            .map(|v| {
-                serde_json::to_string(
-                    &v.iter()
-                        .map(|s| s.trim())
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>(),
-                )
-            })
+        let audience = audience_set(request.perspective_in.as_deref())
+            .map(|v| serde_json::to_string(&v))
             .transpose()?;
         let mut rows = q.query(params![
             encoded,
@@ -405,18 +492,14 @@ impl Index {
         );
         let time =
             (r.time_from.is_some() || r.time_to.is_some()).then_some((r.time_from, r.time_to));
+        if r.time_from.is_some() && r.time_from == r.time_to {
+            return Ok(Matches::miss(NO));
+        }
         let strict = r.strict_time.unwrap_or(false) && time.is_some();
-        let perspective = r.perspective_in.as_ref().map(|items| {
-            items
-                .iter()
-                .map(|item| item.trim())
-                .filter(|item| !item.is_empty())
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>()
-        });
+        let perspective = audience_set(r.perspective_in.as_deref());
         let rank_time = strict.then_some(time).flatten();
         let scopes = scopes(p)?;
-        let global = lexical::rank(
+        let mut global = lexical::rank(
             &self.db,
             &r.query,
             p,
@@ -425,6 +508,7 @@ impl Index {
                 pool,
                 kind: r.kind,
                 time: rank_time,
+                codes: r.order.as_deref() != Some("recent"),
                 recency: strict || (time.is_none() && lexical::wants_tail(&r.query)),
                 perspective: r.perspective_in.as_deref(),
             },
@@ -437,6 +521,10 @@ impl Index {
                 .as_ref()
                 .map_or_else(Vec::new, |ranked| ranked.ids.clone()),
         ];
+        let scores = global
+            .as_mut()
+            .map(|r| std::mem::take(&mut r.scores))
+            .unwrap_or_default();
         let mut tail = global.map(|ranked| ranked.tail).unwrap_or_default();
         if time.is_some()
             && !strict
@@ -449,6 +537,7 @@ impl Index {
                     pool,
                     kind: r.kind,
                     time,
+                    codes: false,
                     recency: true,
                     perspective: r.perspective_in.as_deref(),
                 },
@@ -474,22 +563,19 @@ impl Index {
             }
         }
         let include_audience = perspective.is_some();
-        let inspect_metadata = collapse != "none"
-            || r.order.as_deref() == Some("recent")
-            || r.max_per_family.is_some()
-            || strict
-            || perspective.is_some()
-            || r.vector.is_some();
-        let mut metadata = if inspect_metadata {
-            lexical::metadata_batch(&self.db, &ids, include_audience)?
-        } else {
-            BTreeMap::new()
-        };
+        let mut metadata = lexical::metadata_batch(&self.db, &ids, include_audience)?;
         // Fuse before chain selection, recency ordering and family limits.
         // Filter ranked dense hits in pages before charging the candidate cap.
         if let Some(q) = &r.vector {
             let view = view.context("vector service unavailable")?;
-            ensure!(view.stamp() == self.stamp, "stale vector view");
+            ensure!(
+                view.stamp()
+                    == ProjectionManifest {
+                        builder_version: VECTOR_VERSION,
+                        ..self.stamp
+                    },
+                "stale vector view"
+            );
             let mut dense = Vec::new();
             let ranked = view.scan(p, q, usize::MAX)?;
             for page in ranked.chunks(256) {
@@ -510,7 +596,8 @@ impl Index {
                 for &(w, score) in page {
                     if score > 0.0
                         && metadata.get(&w).is_some_and(|meta| {
-                            meta.seq <= p.known_at
+                            !meta.excluded
+                                && meta.seq <= p.known_at
                                 && allowed(p, &meta.ns, &meta.label)
                                 && r.kind.is_none_or(|k| meta.kind == k)
                                 && in_perspective(meta, perspective.as_ref())
@@ -545,7 +632,12 @@ impl Index {
                 let Some(chain) = chains.get(&key) else {
                     continue;
                 };
-                if !chain.head_erased && meta.r == chain.latest_r {
+                let latest = if meta.family_kind == "append_container" {
+                    s.member_is_latest(w, p.known_at)?
+                } else {
+                    !chain.head_erased && meta.r == chain.latest_r
+                };
+                if latest {
                     best_latest_hit.entry(key).or_insert(w);
                 }
             }
@@ -587,11 +679,13 @@ impl Index {
                     continue;
                 }
                 let (chosen, from_ids) = if let Some(chain) = chains.get(&key) {
-                    if chain.head_erased {
+                    if let Some(&best) = best_latest_hit.get(&key) {
+                        (Some(best), true)
+                    } else if meta.family_kind == "append_container" {
+                        (Some(w), true)
+                    } else if chain.head_erased {
                         chain_erased = true;
                         (None, false)
-                    } else if let Some(&best) = best_latest_hit.get(&key) {
-                        (Some(best), true)
                     } else if chain.latest_r > meta.r {
                         (chain.latest_primary_w, false)
                     } else {
@@ -605,6 +699,7 @@ impl Index {
                         continue;
                     };
                     if (from_ids || chosen_meta.kind == 1)
+                        && !chosen_meta.excluded
                         && chosen_meta.seq <= p.known_at
                         && allowed(p, &chosen_meta.ns, &chosen_meta.label)
                         && r.kind.is_none_or(|kind| chosen_meta.kind == kind)
@@ -660,6 +755,39 @@ impl Index {
                 }
             });
         }
+        // Keep the best two genuine replies. A tail seat moves only if
+        // there is another competitive witness to occupy it.
+        ids.retain(|w| metadata.contains_key(w));
+        ids.sort_by_key(|w| metadata[w].echo);
+        if r.order.as_deref() != Some("recent") {
+            let k = r.limit.unwrap_or(if r.fields.as_deref() == Some("index") {
+                32
+            } else {
+                3
+            });
+            let top = ids
+                .first()
+                .and_then(|w| scores.get(w))
+                .copied()
+                .unwrap_or(f64::INFINITY);
+            let mut left = (k / 3).max(1);
+            for i in 2..ids.len().min(k) {
+                if metadata[&ids[i]].speaker != "assistant" {
+                    continue;
+                }
+                if left > 0 {
+                    left -= 1;
+                    continue;
+                }
+                if let Some(j) = (i + 1..ids.len()).find(|j| {
+                    let w = &ids[*j];
+                    metadata[w].speaker != "assistant"
+                        && scores.get(w).is_some_and(|score| *score >= top * 0.5)
+                }) {
+                    ids[i..=j].rotate_right(1);
+                }
+            }
+        }
         if ids.is_empty() && (empty || r.vector.is_some()) {
             let mut miss = Matches::miss(WEAK);
             miss.unknown = chain_erased;
@@ -700,6 +828,61 @@ impl Index {
         }
         ensure!(!r.subject.is_empty(), "subject required");
         Ok(Some(s.subject(&r.subject)?))
+    }
+    // Replay only for an authorized, currently unambiguous assertion. Do not
+    // expose a list of intervening writes or any historical witness contents.
+    fn replay(
+        &self,
+        s: &Store,
+        r: &Request,
+        p: &ReadPlan,
+        m: &Matches,
+        issued: Id,
+    ) -> Result<Value> {
+        if m.reason.is_some() || m.hits.len() != 1 {
+            return Ok(Value::Null);
+        }
+        let subject = s.subject(&r.subject)?;
+        let current = m.hits[0].action.context("missing active assertion")?;
+        let mut actions = Vec::new();
+        let head = self.stamp.input_seq;
+        s.slot_actions(&r.scope, subject, &r.key, head, |a| {
+            actions.push(a);
+            Ok(())
+        })?;
+        if !actions
+            .iter()
+            .any(|a| a.id == current && a.known <= issued && a.value == Some(m.hits[0].w))
+        {
+            return Ok(Value::Null);
+        }
+        let mut clock = Vec::new();
+        s.visit_ordered_clock(issued, head, p.valid_at, |seq, t| clock.push((seq, t)))?;
+        let mut denied = BTreeSet::new();
+        let mut hidden = BTreeSet::new();
+        for w in actions
+            .iter()
+            .flat_map(|a| [Some(a.policy), Some(a.basis), a.value])
+            .flatten()
+            .collect::<BTreeSet<_>>()
+        {
+            match s.info(w)? {
+                None => {
+                    denied.insert(w);
+                }
+                Some(i) if !allowed(p, &i.ns, &i.access) || i.seq > p.known_at => {
+                    hidden.insert(w);
+                }
+                _ => {}
+            }
+        }
+        dependency::History {
+            actions,
+            denied,
+            hidden,
+            clock,
+        }
+        .replay(current, issued, head, p.valid_at)
     }
     fn resolve(&self, s: &Store, r: &Request, p: &ReadPlan) -> Result<Matches> {
         let Some(subject) = self.subject(s, r, p)? else {
@@ -817,11 +1000,31 @@ impl Index {
         p: &ReadPlan,
         host: Host,
         view: Option<&vector::View>,
-        fit: fn(&Host, &mut Value, &str, usize) -> Result<bool>,
+        fit: fn(&Host, &mut Value, &str, usize, &[envelope::Injection]) -> Result<bool>,
     ) -> Result<Pending> {
         let spans = op == "open" && (r.ranges.is_some() || !r.query.is_empty());
+        ensure!(
+            spans
+                || !matches!(op, "open" | "resolve")
+                || (r.time_from.is_none() && r.time_to.is_none() && r.strict_time.is_none()),
+            "time filters require locate, collect, or open with query/ranges"
+        );
+        ensure!(
+            op != "open" || spans || !(r.witness > 0 && r.witnesses.is_some()),
+            "choose witness or witnesses"
+        );
+        ensure!(
+            spans
+                || !matches!(op, "open" | "resolve")
+                || r.limit.is_none_or(|v| (1..=32).contains(&v)),
+            "page size"
+        );
         let scan_mode = r.order.as_deref() == Some("scan");
         let outline_mode = r.fields.as_deref() == Some("outline");
+        ensure!(
+            r.event_only != Some(true) || scan_mode || outline_mode,
+            "event_only requires scan or outline"
+        );
         ensure!(
             spans || (r.ranges.is_none() && r.page_token.is_none()),
             "unsupported read options"
@@ -849,15 +1052,45 @@ impl Index {
             );
             ensure!((1..=32).contains(&witnesses.len()), "batch witness bounds");
         }
-        let stamp = s.manifest(VERSION)?;
+        let stamp = s.manifest(LEXICAL_VERSION)?;
         ensure!(
             !self.needs_rebuild
-                && self.stamp.builder_version == VERSION
-                && self.schema_v3
+                && self.stamp.builder_version == LEXICAL_VERSION
+                && self.schema_current
                 && self.stamp == stamp
                 && manifest(&self.db)? == stamp,
             "stale index"
         );
+        if let Some((seq, root, epoch)) = &r.replay_from {
+            ensure!(
+                matches!(host, Host::Raw)
+                    && r.cursor.is_some()
+                    && r.known_at.is_none()
+                    && !scan_mode
+                    && !outline_mode
+                    && (op == "locate"
+                        || op == "resolve"
+                            && !r.key.is_empty()
+                            && r.alias.is_none()
+                            && r.subject_tag.is_none()),
+                "invalid replay"
+            );
+            let prior = ProjectionManifest {
+                input_seq: *seq,
+                input_root: hex::decode(root)?
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("invalid root"))?,
+                revocation_epoch: *epoch,
+                ..stamp
+            };
+            ensure!(
+                *seq >= 0
+                    && *epoch >= 0
+                    && (*seq != stamp.input_seq || *epoch == stamp.revocation_epoch)
+                    && s.check_prefix(&prior, &stamp).is_ok(),
+                "waterline rollback"
+            );
+        }
         if spans {
             return self.prepare_spans(s, r, p, host, stamp);
         }
@@ -877,7 +1110,7 @@ impl Index {
             Matches::miss(BLOCKED)
         } else {
             match op {
-                "locate" if r.vector.is_none() && r.fields.as_deref() == Some("index") => {
+                "locate" if r.vector.is_none() => {
                     let key = PageKey::new(stamp, r, p)?;
                     let mut slot = self.candidates.ranked.borrow_mut();
                     if let Some((k, hits)) = slot.as_ref()
@@ -935,12 +1168,24 @@ impl Index {
         } else {
             p.external_coverage.clone()
         };
-        let mut body = json!({"cursor":cursor,"searchable_s":stamp.input_seq,"revocation_epoch":stamp.revocation_epoch,"external_coverage":external_coverage,"unknown_count":if r.perspective_in.is_some() && matches!(op, "locate" | "collect") {m.unknown_count} else {0},"conflict":m.conflict,"unknown_after_erasure":m.unknown,"reason":m.reason,"evidence":[],"body_bytes_decrypted":0,"metadata_bytes_decrypted":0,"pieces":0});
+        let mut body = json!({"has_visible_authority":s.has_visible_authority(p)?,"cursor":cursor,"searchable_s":stamp.input_seq,"revocation_epoch":stamp.revocation_epoch,"external_coverage":external_coverage,"unknown_count":if r.perspective_in.is_some() && matches!(op, "locate" | "collect") {m.unknown_count} else {0},"conflict":m.conflict,"unknown_after_erasure":m.unknown,"reason":m.reason,"evidence":[],"body_bytes_decrypted":0,"metadata_bytes_decrypted":0,"pieces":0});
+        if r.cursor.as_ref().is_some_and(|c| c != &cursor) {
+            body["error_code"] = json!("stale_cursor");
+        }
+        if let Some((seq, _, _)) = &r.replay_from {
+            body["prefix_verified"] = json!(true);
+            if op == "resolve" {
+                body["replay"] = self.replay(s, r, p, &m, *seq)?;
+            }
+        }
         let mut deps = vec![];
         let paged = matches!(op, "locate" | "collect") || (op == "open" && r.before + r.after > 0);
         let index_fields =
             r.fields.as_deref() == Some("index") && matches!(op, "locate" | "collect");
         if matches!(op, "locate" | "collect") {
+            // A nonempty hit list already proves presence, even if paging or
+            // the frame budget eventually leaves no room for those hits.
+            body["visible_empty"] = json!(m.hits.is_empty() && visible_empty(s, p, &body)?);
             // Scoped SQLite count before candidate cut, collapse and page-local display.
             if r.vector.is_some() {
                 body["lexical_total"] = json!(m.lexical_total);
@@ -956,7 +1201,9 @@ impl Index {
             BTreeMap::new()
         };
         let batch_open = op == "open" && r.witnesses.is_some();
-        let limit = if op == "resolve" && r.key.is_empty() {
+        let limit = if m.atomic {
+            m.hits.len().max(1)
+        } else if op == "resolve" && r.key.is_empty() {
             r.limit.unwrap_or(4).clamp(1, 32)
         } else if index_fields {
             r.limit.unwrap_or(32)
@@ -966,7 +1213,8 @@ impl Index {
             3
         };
         ensure!(
-            ((index_fields && (1..=64).contains(&limit))
+            (m.atomic
+                || (index_fields && (1..=64).contains(&limit))
                 || (!index_fields && (1..=32).contains(&limit)))
                 && (paged || r.start == 0),
             "page size"
@@ -1018,10 +1266,10 @@ impl Index {
         };
         let inspect_ids: Vec<_> = m.hits.iter().take(inspect_count).map(|hit| hit.w).collect();
         let mut metadata = lexical::metadata_batch(&self.db, &inspect_ids, !index_fields)?;
-        let mut seen_quotes = BTreeSet::new();
+
         let mut heads = BTreeMap::new();
         let mut consumed = 0;
-        for hit in m.hits {
+        for hit in &m.hits {
             if lookup.get(&hit.w).is_some_and(|l| l.duplicate) {
                 consumed += 1;
                 continue;
@@ -1043,6 +1291,9 @@ impl Index {
                 info.is_latest = info.r == latest && live;
                 info.head_erased = !live;
             }
+            if let Some(info) = &mut meta {
+                info.check_member(s, hit.w, p.known_at)?;
+            }
             let mut pending = Vec::new();
             let add_links = |item: &mut Value, deps: &mut Vec<Id>| {
                 if let Some(links) = lookup.get(&hit.w) {
@@ -1062,33 +1313,8 @@ impl Index {
                 if meta.head_erased {
                     body["unknown_after_erasure"] = json!(true);
                 }
-                if dedup_locate
-                    && r.collapse.as_deref() != Some("revision_chain")
-                    && !seen_quotes.insert(meta.quote)
-                {
-                    consumed += 1;
-                    continue;
-                }
-                let mut item = json!({
-                    "w": hit.w,
-                    "revision": meta.r,
-                    "namespace": meta.ns,
-                    "source": hex::encode(meta.source),
-                    "kind": meta.kind,
-                    "observed_us": meta.observed_us,
-                    "time_basis": time_basis(meta.observed_us, meta.occurred_from),
-                    "quote_sha256": hex::encode(meta.quote),
-                    "total_bytes": meta.len
-                });
-                if let Some(occurred_from) = meta.occurred_from {
-                    item["occurred_from"] = json!(occurred_from);
-                }
-                if meta.family_kind != "opaque" {
-                    item["family_kind"] = json!(meta.family_kind);
-                }
-                if !meta.is_latest || meta.family_kind == "revision_chain" {
-                    item["is_latest"] = json!(meta.is_latest);
-                }
+                let mut item = meta.index_row(hit.w);
+                meta.link(&mut item, &mut pending, r);
                 if meta.head_erased {
                     item["head_erased"] = json!(true);
                 }
@@ -1146,7 +1372,18 @@ impl Index {
                 (0, s.open_part(hit.w, 0, probe)?, BTreeMap::new())
             };
             if focus {
-                let range = lexical::excerpt(&part.bytes, &r.query, length);
+                let masked = meta
+                    .as_ref()
+                    .filter(|m| !m.spans.is_empty())
+                    .map(|m| envelope::masked(&part.bytes, &m.spans));
+                let range =
+                    lexical::excerpt(masked.as_deref().unwrap_or(&part.bytes), &r.query, length);
+                let range = if masked.is_some() {
+                    let raw = std::str::from_utf8(&part.bytes)?;
+                    raw.floor_char_boundary(range.start)..raw.ceil_char_boundary(range.end)
+                } else {
+                    range
+                };
                 offset = range.start;
                 part.bytes = part.bytes[range].to_vec();
             }
@@ -1157,11 +1394,8 @@ impl Index {
             ] {
                 body[name] = json!(body[name].as_u64().unwrap() + n as u64);
             }
-            if dedup_locate && !seen_quotes.insert(part.quote) {
-                consumed += 1;
-                continue;
-            }
-            let derived = matches!(info.kind, 2 | 4..=8);
+            ensure!(meta.is_some() || info.kind == 3, "missing metadata");
+            let derived = !matches!(info.kind, 1 | 3);
             let mut item = json!({"w":hit.w,"revision":info.r,"namespace":info.ns,"source":hex::encode(info.source),"kind":info.kind,"action":hit.action,"authority":hit.authority,"challenged":hit.challenged,"derived":derived,"instruction_authority":if derived||hit.action.is_none(){"none"}else{"explicit"},"offset":offset,"length":part.bytes.len(),"total_bytes":info.len,"quote_sha256":hex::encode(part.quote),"range_sha256":"0".repeat(64),"observed_us":info.observed_us,"time_basis":time_basis(info.observed_us,info.occurred_from)});
             if let Some(meta) = &meta {
                 if meta.family_kind != "opaque" {
@@ -1179,25 +1413,32 @@ impl Index {
             if let Some(occurred_from) = info.occurred_from {
                 item["occurred_from"] = json!(occurred_from);
             }
-            if let Some(meta) = &meta {
-                if meta.head_erased {
-                    item["head_erased"] = json!(true);
-                }
-                if let Some(actor) = &meta.actor {
-                    item["actor"] = json!(actor);
-                }
-                if !meta.audience.is_empty() {
-                    item["audience"] = json!(meta.audience);
-                }
-                if meta.forward_origin != "unknown" {
-                    item["forward_origin"] = json!(meta.forward_origin);
-                }
+            if let Some(m) = &meta {
+                m.describe(&mut item);
             }
             if let Some(prev) = layout.get(&hit.w) {
                 item["layout_after"] = json!(prev);
             }
+            if let Some(m) = &meta {
+                m.link(&mut item, &mut pending, r);
+            }
+            // Layout anchors have no chain metadata, but may still overlap an envelope.
+            let layout_spans: Vec<envelope::Injection>;
+            let spans = if r.include_injected == Some(true) {
+                &[][..]
+            } else if let Some(m) = &meta {
+                &m.spans[..]
+            } else {
+                let encoded: String = self
+                    .db
+                    .prepare_cached("SELECT coalesce(spans,'[]') FROM doc WHERE w=? AND kind=3")?
+                    .query_row([hit.w], |row| row.get(0))?;
+                layout_spans = serde_json::from_str(&encoded)?;
+                &layout_spans
+            };
             match std::str::from_utf8(&part.bytes) {
-                Ok(t) => item["text"] = json!(t),
+                Ok(t) => item["text"] = json!(envelope::display(t, offset, spans)),
+                Err(_) if !spans.is_empty() => bail!("invalid envelope text"),
                 Err(_) => item["bytes_hex"] = json!(hex::encode(&part.bytes)),
             }
             add_links(&mut item, &mut pending);
@@ -1206,7 +1447,14 @@ impl Index {
                 break;
             }
             body["evidence"].as_array_mut().unwrap().push(item);
-            if host.planned_size(&body)? > max {
+            // Atomic conflicts have no continuation. Use the actual envelope
+            // so a shorter RPC id can leave space for the last member.
+            let size = if m.conflict {
+                host.frame(&body)?.len()
+            } else {
+                host.planned_size(&body)?
+            };
+            if size > max {
                 let mut fitted = false;
                 if op == "open"
                     && let Ok(text) = std::str::from_utf8(&part.bytes)
@@ -1217,7 +1465,7 @@ impl Index {
                     let item = items.pop().unwrap();
                     let room = host.planned_size(&body)? + 192 <= max;
                     body["evidence"].as_array_mut().unwrap().push(item);
-                    fitted = room && fit(&host, &mut body, text, max)?;
+                    fitted = room && fit(&host, &mut body, text, max, spans)?;
                 }
                 if !fitted {
                     let a = body["evidence"].as_array_mut().unwrap();
@@ -1239,7 +1487,7 @@ impl Index {
             }
             deps.extend(pending);
             deps.push(hit.w);
-            deps.extend(hit.deps);
+            deps.extend(&hit.deps);
             if dedup_locate
                 && body["evidence"].as_array().unwrap().len() == limit
                 && has_more(consumed)
@@ -1247,6 +1495,33 @@ impl Index {
                 body["reason"] = json!(SHORT);
                 break;
             }
+        }
+        // Keyed state is indivisible. resolve() checked every policy, basis
+        // and value before any coordinate was materialized.
+        if m.conflict && body["evidence"].as_array().unwrap().len() != total {
+            deps.clear();
+            body["evidence"] = json!([]);
+            body["reason"] = json!(m.reason);
+            for hit in &m.hits {
+                let quote = self
+                    .db
+                    .prepare_cached("SELECT quote FROM doc WHERE w=?")?
+                    .query_row([hit.w], |row| row.get::<_, Hash>(0))?;
+                body["evidence"].as_array_mut().unwrap().push(json!({
+                    "action":hit.action,"w":hit.w,"quote_sha256":hex::encode(quote),
+                    "authority":hit.authority,"challenged":hit.challenged,"text":""
+                }));
+                deps.push(hit.w);
+                deps.extend(&hit.deps);
+                if host.frame(&body)?.len() > max {
+                    body["evidence"] = json!([]);
+                    body["reason"] = json!(SHORT);
+                    deps.clear();
+                    break;
+                }
+            }
+            deps.sort_unstable();
+            deps.dedup();
         }
         let mut next = r.start
             + if dedup_locate {
@@ -1274,62 +1549,6 @@ impl Index {
     }
 }
 
-#[test]
-fn binary_prefix_matches_linear_frames() -> Result<()> {
-    fn linear(host: &Host, body: &mut Value, text: &str, max: usize) -> Result<bool> {
-        let mut keep = text.len();
-        while keep > 0 && host.planned_size(body)? > max {
-            keep = text.floor_char_boundary(keep - 1);
-            let item = body["evidence"].as_array_mut().unwrap().last_mut().unwrap();
-            item["text"] = json!(&text[..keep]);
-            item["length"] = json!(keep);
-            item["range_sha256"] = json!(hex::encode(hash(&text.as_bytes()[..keep])));
-        }
-        Ok(keep > 0)
-    }
-    let dir = std::env::temp_dir().join(format!("shilu-differential-{}", std::process::id()));
-    fs::create_dir(&dir)?;
-    {
-        let mut s = Store::init(&dir.join("canonical.db"), &dir.join("trust"), [0; 32])?;
-        let mut i = Index::open(&dir.join("index"))?;
-        let mixed = "a你😀\n\"\\\u{1}".repeat(300);
-        for n in 0..6 {
-            let key = format!("doc-{n}");
-            let text = if n == 0 {
-                mixed.clone()
-            } else {
-                "a".repeat(4096)
-            };
-            s.commit_revision(
-                &SourceRevision::text("ok", key.as_bytes(), "1", &text),
-                hash(key),
-            )?;
-        }
-        i.sync(&s)?;
-        for (ids, budget) in [
-            (vec![1], 1850),
-            (vec![2, 3], 6000),
-            (vec![2, 3, 4, 5, 6, 1], 6000),
-        ] {
-            let r = Request {
-                witnesses: Some(ids),
-                budget: Some(budget),
-                length: Some(4096),
-                ..Default::default()
-            };
-            let p = r.plan(&s, &["ok".into()].into())?;
-            for host in [
-                || Host::Raw,
-                || Host::Mcp(json!(42)),
-                || Host::McpTextOnly(json!("id")),
-            ] {
-                let fast = i.prepare(&s, "open", &r, &p, host(), None)?;
-                let reference = i.prepare_with(&s, "open", &r, &p, host(), None, linear)?;
-                assert_eq!(fast.frame, reference.frame);
-                assert_eq!(fast.deps, reference.deps);
-            }
-        }
-    }
-    fs::remove_dir_all(dir)?;
-    Ok(())
-}
+#[cfg(test)]
+#[path = "../tests/unit/query.rs"]
+mod tests;

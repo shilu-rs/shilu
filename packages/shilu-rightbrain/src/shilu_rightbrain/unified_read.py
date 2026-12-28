@@ -14,7 +14,7 @@ from ._snapshot import DeepSession, Inventory, _host_supports, _pages
 from ._turn_window import _window
 from ._validation import require
 from ._working_set import _proof
-from .packetizer import _render
+from .packetizer import _render, fitting_prefix
 from .p0_exit_gate import ExitReceipt, ExitRejected, Status, audit_pages, exit_gate
 from .decision_receipt import PositiveRead
 from .privacy import evidence_ranges, sanitize_evidence
@@ -31,21 +31,8 @@ DECISION = """你是给业务决策人写答复的证据分析员。只根据本
 三、冲突和边界。主动核查反证及版本演变，明确双边事实和待确认版本。根据实际相关性说明历史截面与实时状态、公式缓存与原件、口头提议与 QA 验收或书面批准、交叉来源与水位缺口，不能把单源转述冒充独立确认。缺证时写明具体缺口、可安全交付的范围、应由哪个角色回查何处。若全部原件均无支持，直接说明证据不足。避免无关免责声明、内部思考或原件大段复制。
 遵循最小必要披露。除非问题明确要求且原件足以授权，省略人员姓名、联系方式和无关私密细节，使用角色。逐项区别已批准或已生效、已冻结及解封条件、已被替代的旧态、尚待书面确认。对影响结论的每一环都保留精确时间、来源坐标、原单位和动作顺序，明确请求、承诺、发送、接收和验收的区别。最后简列边界核查，仅写相关项：历史截面不代表实时态，公式缓存或估算不能替代原始权威表，缺 QA 或书面签核时不可视为放行，双源匹配、采集水位和人工回查缺口不可省略。不要虚构缺口或批准。"""
 
-
 def _inventory(session, generation):
-    provider = getattr(session.host, "deep_inventory", None)
-    if not callable(provider) or isinstance(session.host, _View):
-        return None
-    info = provider()
-    if not isinstance(info, Inventory) or info.complete is not True:
-        return None
-    EvidenceChanged.when(info.snapshot != session.stamp or info.generation != generation
-                         or info.namespaces != tuple(session.bounds["namespaces"])
-                         or info.known_at != session.bounds.get("known_at")
-                         or type(info.total_store_bytes) is not int or info.total_store_bytes < 0,
-                         "invalid scope inventory")
-    return info
-
+    return None if isinstance(session.host, _View) else session.inventory(generation, strict=True)
 
 def _scan(session, budget, info):
     """Stop as soon as the size lower bound proves that a bounded route is necessary."""
@@ -68,7 +55,6 @@ def _scan(session, budget, info):
             return [w for w in ids if w not in empty], size
     raise EvidenceChanged("incomplete scan")
 
-
 def _branches(question):
     words = re.findall(r"[a-zA-Z0-9][a-zA-Z0-9'-]+|[一-鿿]{2,6}", question)
     stop = set("what when how who which why was were did the she her him they for about from and with have had that this are his does would could please you your their user all any can has into".split())
@@ -77,7 +63,6 @@ def _branches(question):
     return dict.fromkeys(t for t in [question[:650], " ".join(terms[:6]), " ".join(terms[-5:]),
                          *focus, " ".join(terms[:2]) + " latest changed updated",
                          " ".join(terms[-2:]) + " before after date"] if t.strip() and len(t.encode()) <= 4096)
-
 
 def _neighborhood(session, question, seeds):
     scores, spans = Counter(), {}
@@ -119,7 +104,6 @@ def _neighborhood(session, question, seeds):
             room -= cost
     return list(picked), list({span["w"]: span for w, span in spans.items() if w in picked}.values())
 
-
 def _frame(row, decision, cap=None, *, minimal=False):
     """Only original byte intervals enter the frame, including a clipped mandatory seed."""
     meta = ""
@@ -136,13 +120,7 @@ def _frame(row, decision, cap=None, *, minimal=False):
             return len(render(body[:1]).encode())
         frame = render(body)
         if cap is not None and len(frame.encode()) > cap:
-            lo, hi = 0, len(body)
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if len(render(body[:mid]).encode()) <= cap:
-                    lo = mid
-                else:
-                    hi = mid - 1
+            lo = fitting_prefix(body, cap, render)
             if not lo:
                 break
             body, frame = body[:lo], render(body[:lo])
@@ -152,7 +130,6 @@ def _frame(row, decision, cap=None, *, minimal=False):
         ranges.append(dict(offset=len(text[:start].encode()), length=len(body.encode()),
                            range_sha256=sha(body.encode())))
     return "\n".join(lines), ranges
-
 
 def _lines(session, ids, decision, caps):
     rows = session.open(ids)
@@ -166,7 +143,6 @@ def _lines(session, ids, decision, caps):
             lines[f"w{w}"] = line
             proof[f"w{w}"] = dict(_proof(r), visible_ranges=ranges)
     return lines, proof
-
 
 def _seed_caps(lines, base, decision, opened, *, budget=None):
     """Reserve a complete header and at least one original code point in priority order."""
@@ -185,7 +161,6 @@ def _seed_caps(lines, base, decision, opened, *, budget=None):
         caps[w] += grant
         room -= grant
     return caps
-
 
 def _visual_lines(session, lines, proof, base, pages, decision):
     """Use the original physical-page header, never witness IDs or printed labels."""
@@ -212,7 +187,6 @@ def _visual_lines(session, lines, proof, base, pages, decision):
         caps[w] = min(len(lines[f"w{w}"].encode()), room - 1)
         room -= caps[w] + 1
     return _lines(session, list(caps), decision, caps)
-
 
 def _deep_packet(session, question, ids, size, base, tools, decision, policy, sieve, pdf, pages,
                  whole_max_bytes, full_scan_max_bytes, gated):
@@ -272,7 +246,6 @@ def _deep_packet(session, question, ids, size, base, tools, decision, policy, si
         require(len(packet.encode()) <= max(36_000, whole_max_bytes), "final evidence packet exceeds budget")
     return session, route, policy, packet, proof, base, omitted, counts, images, sizes, spans
 
-
 def _visible(binding):
     for item in binding.get("proof", binding.get("first_pass", {})).values():
         for span in item["visible_ranges"]:
@@ -280,7 +253,6 @@ def _visible(binding):
     for view in binding.get("tool_views", {}).values():
         if view["raw_offset"] is not None:
             yield view["parent"], view["raw_offset"], view["raw_length"], view["raw_sha256"]
-
 
 def _verified_delivery(session, binding, ranges):
     """Check supplied quotes against actual byte windows, never the export packet."""
@@ -304,7 +276,6 @@ def _verified_delivery(session, binding, ranges):
         else:
             return False
     return True
-
 
 def _publish(result, session, question, exit_bindings, sizes=None, strict_visual_citations=False):
     answer, receipt = result["answer"], result["binding"]
@@ -336,7 +307,6 @@ def _publish(result, session, question, exit_bindings, sizes=None, strict_visual
     session.check(question[:650])
     session.guard()
     return dict(result, answer=checked.answer)
-
 
 def unified_read(host, question: str, *, seed: dict, now: datetime, namespaces: Sequence[str],
                  binding: Callable[[], object], reader: Transport, sieve: Transport | None = None,

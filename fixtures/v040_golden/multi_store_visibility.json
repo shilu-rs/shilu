@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "contract": "Paths are synthetic and relative to a common root. For each store report sorted enabled hosts whose db AND trust match and whose grants include the effective namespace. No implicit cross-store grants.",
+  "sources": {"markdown": "file", "obsidian": "obsidian", "codex": "session", "claude-code": "session"},
+  "hosts": [
+    {"name": "reader", "db": "a/db", "trust": "a/trust", "allow": ["file", "session"], "enabled": true},
+    {"name": "notes", "db": "a/db", "trust": "a/trust", "allow": ["obsidian", "file"], "enabled": true},
+    {"name": "off", "db": "a/db", "trust": "a/trust", "allow": ["file", "session", "obsidian"], "enabled": false},
+    {"name": "other", "db": "b/db", "trust": "b/trust", "allow": ["file", "session"], "enabled": true},
+    {"name": "wrong-trust", "db": "a/db", "trust": "b/trust", "allow": ["file"], "enabled": true},
+    {"name": "wrong-db", "db": "b/db", "trust": "a/trust", "allow": ["session"], "enabled": true},
+    {"name": "empty", "db": "a/db", "trust": "a/trust", "allow": [], "enabled": true},
+    {"name": "literal", "db": "a/db", "trust": "a/trust", "allow": ["markdown"], "enabled": true}
+  ],
+  "cases": [
+    {"db": "a/db", "trust": "a/trust", "visible_to_hosts": {"file": ["notes", "reader"], "obsidian": ["notes"], "session": ["reader"]}},
+    {"db": "b/db", "trust": "b/trust", "visible_to_hosts": {"file": ["other"], "obsidian": [], "session": ["other"]}},
+    {"db": "c/db", "trust": "c/trust", "visible_to_hosts": {"file": [], "obsidian": [], "session": []}}
+  ]
+}

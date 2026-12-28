@@ -1,8 +1,10 @@
 # Shilu for Node.js
 
-Install a released package with `npm install shilu`. Use ESM and Node 22.18+
-or newer. The SDK invokes the native executable directly without
-third-party runtime libraries.
+ESM with Node 22.18+. Use a verified distribution for your platform or build from this checkout.
+Install the matching native executable separately.
+For 0.4.0 record both package and native SHA-256, tag, commit and platform.
+Check `shilu --version` and `verify --dependencies` protocol 1 with a minimal PATH.
+The native release workflow does not distribute SDKs or optional platform packages.
 
 ```ts
 import { Memory } from "shilu";
@@ -12,15 +14,32 @@ const a = await m.read("When does Orchid launch?");
 if (!m.verify(a)) throw new Error("Unverified evidence");
 ```
 
-The constructor initializes `canonical.db` and `trust/` together. Set
+The constructor initializes `canonical.db` and `trust/` for runtime use. Set
 `{ allow: ["file", "clip"] }` to customize those default namespace grants.
-It looks for `options.binary`, then an optional
-`@shilu-rs/<platform>-<arch>` package exporting `bin/shilu` or `shilu`
-(add `.exe` on Windows), then `SHILU_BINARY` and finally PATH. From source,
-run `npm run build` with the development dependencies installed before
-importing the package. Native calls are synchronous and block the event loop.
+Resolution checks `options.binary`, `SHILU_BINARY`, PATH and the user’s
+`.local/bin/shilu` (with `.exe` on Windows). Run `npm run build` from source.
+The original synchronous methods block the event loop. For repeated reads
+use a read-only asynchronous session and close it in a finally block.
+
+```ts
+const session = m.openSession();
+try {
+  const page = await session.collect("Orchid");
+  console.log(page.evidence.length);
+} finally {
+  await session.close();
+}
+```
+
+Preserve the latest trust state, host floors and projection authentication files
+independently of database restores. Quarantine restores of unknown freshness.
+Rolling everything back together can expose old data.
 
 ## Originals and readers
+
+The SDK exposes `collect`, `locate`, `open` and
+`resolve` directly. Its `read` helper uses one search page and does not certify
+coverage. Use native frames and continuation fields for exhaustive review.
 
 `read` returns a Promise. It looks up one page of text witnesses, reopens
 the originals at that cursor, checks their range and full SHA-256 hashes
@@ -53,6 +72,9 @@ Native `remember --json` uses process arguments. For sensitive content use
 
 ## Erasure
 
+Zero body bytes refers only to reopens of the listed witnesses. Check interrupted
+rebuilds, host caches, exports and backups separately.
+
 ```ts
 const plan = m.forgetPreview(r.logical);
 // Review target_count and approve this exact plan before continuing.
@@ -60,11 +82,10 @@ const receipt = m.forgetConfirm(r.logical, plan.plan);
 if (receipt.bytes_decryptable !== 0 || m.verify(a)) throw new Error("Check erasure");
 ```
 
-Confirmation is irreversible. The SDK compares scoped index pages before
-and after revocation, checks the native unit and quote count changes and
-reopens each removed witness to check for zero decrypted bytes. Cost scales
-with visible index size. Use a quiet store. Concurrent writes, incomplete
-scans or unavailable witnesses can prevent proof. An error saying erasure
+Confirmation is irreversible. The SDK checks the JSON erasure receipt against
+the store heads and counts, then opens only the erased witnesses to verify
+zero decrypted bytes. Native store audits can still scale with store size.
+Concurrent writes or inaccessible witnesses can prevent proof. An error saying erasure
 committed means the write succeeded and proof is incomplete. Copies already
 exported to readers or in-memory answers remain with their recipients.
 
@@ -75,3 +96,28 @@ exported to readers or in-memory answers remain with their recipients.
 `shilu/adapters` for JSON definitions of locate, open and resolve. Bind
 execution to your scoped instance. With Vercel AI SDK, wrap each raw
 `inputSchema` in the framework's `jsonSchema()` helper.
+
+## Receipt checks
+
+Use `checkReceipt` for a single decision and `validateChain` with the complete, authenticated
+envelope set and host-maintained floor for a dependency chain. Both verify
+the original prefix and use the matching native executable for sparse replay.
+Only intervening batches touching the premise count toward the 512-batch bound.
+A withdrawn conflict still invalidates the decision. Missing proof blocks reuse.
+Registered envelopes require the current `dependency_versions` map in the
+protected floor. Rebuild from the trusted complete set to upgrade a legacy
+floor. A parent reissue at the same head invalidates children pinned to its old
+version. Keep reasons private. They may include replacement text or summarized causes.
+A native head alone cannot distinguish a complete older set reissued at the same head.
+The SDK calls stateless `verify --dependencies` and does not advance the floor.
+A single receipt check cannot establish the current envelope set.
+
+The exported `checkExit` accepts a check or chain. It returns 0 for reusable
+`VALID` results, 1 for `INVALIDATED` or `MUST_REREAD`, and 3 for
+`UNVERIFIABLE` or inconsistent status flags. Keep the floor separate from
+backups. Recheck the exact approved envelope immediately before use.
+
+An empty list also maps to 0. Before every action authenticate the current
+version, target and entire expected ancestor closure. Require an explicit
+`VALID`, reusable row for that exact target. Stop on missing or incomplete
+responses and exceptions. Authorization remains a separate host decision.

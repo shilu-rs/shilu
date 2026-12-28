@@ -60,7 +60,7 @@ def experiment(name, tag, expected, packed=None):
     result = run(folder, "forget", "--logical", tag.hex(), "--expected", digest)
     conn = db(folder)
     destroyed = select(conn, "SELECT count(*) FROM unit JOIN unit_key USING(u) "
-                       "WHERE logical_record=? AND status=1 AND key_bytes IS NULL AND destroyed_s=2", (tag,))
+                       "WHERE logical_record=? AND status=1 AND key_bytes IS NULL AND destroyed_s=(SELECT max(s) FROM batch)", (tag,))
     pieces = select(conn, "SELECT count(*) FROM unit JOIN piece USING(u) WHERE logical_record=?", (tag,))
     require(destroyed == expected and not pieces, "material survived")
     live = select(conn, "SELECT count(*) FROM unit_key WHERE status=0")
@@ -72,7 +72,7 @@ def experiment(name, tag, expected, packed=None):
         neighbors = select(conn, "SELECT count(DISTINCT u) FROM unit JOIN unit_key USING(u) "
                            "JOIN witness USING(u,r) WHERE unit.r=? AND unit.kind=1 "
                            "AND witness.kind=1 AND status=0 AND key_bytes IS NOT NULL", (packed,))
-        require(neighbors == 2208, "lost neighbor")
+        require(neighbors == count - 1, "lost neighbor")
     conn.close()
     with target.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         hits = sum(image.find(x) >= 0 for x in samples)
@@ -97,14 +97,19 @@ source = db(root)
 require(select(source, "SELECT count(*) FROM revocation") == 0, "not a new shadow")
 packed, count = source.execute("SELECT r,count(*) FROM unit WHERE kind=1 GROUP BY r "
                                "ORDER BY count(*) DESC,r LIMIT 1").fetchone()
-require(count == 2209, "expected 2209-way pack")
-tag = select(source, "SELECT logical_record FROM unit WHERE r=? AND kind=1 ORDER BY u LIMIT 1", (packed,))
-repeat = select(source, "SELECT logical_record FROM unit WHERE kind=1 GROUP BY logical_record "
-                         "HAVING count(*)=19 ORDER BY min(u) LIMIT 1")
+require(count > 1, "need a packed revision")
+tag = select(source, "SELECT logical_record FROM unit WHERE r=? AND kind=1 AND logical_record IN "
+             "(SELECT logical_record FROM unit WHERE kind=1 GROUP BY logical_record HAVING count(*)=1) "
+             "ORDER BY u LIMIT 1", (packed,))
+repeat, copies = source.execute(
+    "SELECT logical_record,count(*) FROM unit WHERE kind=1 GROUP BY logical_record "
+    "HAVING count(*)>1 AND count(*)=count(DISTINCT r) ORDER BY count(*) DESC,min(u) LIMIT 1"
+).fetchone()
 require(repeat != tag, "use independent test records")
 source.close()
 report = {"baseline": run(root, "verify"),
-          "experiments": [experiment("pack-2209", tag, 1, packed), experiment("repeat-19", repeat, 19)]}
+          "experiments": [dict(experiment("pack", tag, 1, packed), pack_size=count),
+                          experiment("repeat", repeat, copies)]}
 require(run(root, "verify") == report["baseline"], "source changed")
 data = json.dumps(report, indent=2)
 (root / "ERASURE_PROOF.json").write_text(data + "\n")

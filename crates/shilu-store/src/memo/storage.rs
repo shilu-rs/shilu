@@ -14,17 +14,7 @@ fn check_file(path: &Path, stat: &fs::Metadata) -> Result<()> {
         ensure!(stat.nlink() == 1, "unsafe cache path");
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-        };
-        let f = File::open(path)?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: the file owns the handle and info is writable for the entire call.
-        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
-        ensure!(ok != 0 && info.nNumberOfLinks == 1, "unsafe cache path");
-    }
+    ensure!(crate::single_link(path)?, "unsafe cache path");
     Ok(())
 }
 

@@ -1,5 +1,4 @@
 """Snapshot-bound candidate selection. No database or file access."""
-
 from dataclasses import dataclass
 from datetime import UTC
 from ._query_session import PROOF_FIELDS, EvidenceChanged, _Pinned, _same
@@ -113,15 +112,21 @@ class DeepSession(_Pinned):
                                        occurred_from=r.get("occurred_from"), offset=r.get("offset") or 0)
         return {w: self.records[w] for w in ids if w in self.records and w in self.opened}
 
-    def small(self, generation, seed_ids, max_bytes=250_000):
+    def inventory(self, generation, *, strict=False):
         provider = getattr(self.host, "deep_inventory", None)
-        if not callable(provider):
+        receipt = provider() if callable(provider) else None
+        if not isinstance(receipt, Inventory) or receipt.complete is not True:
             return None
-        receipt = provider()
-        if not (isinstance(receipt, Inventory) and receipt.complete is True and receipt.snapshot == self.stamp
-                and receipt.generation == generation and receipt.namespaces == tuple(self.bounds["namespaces"])
-                and receipt.known_at == self.bounds.get("known_at") and type(receipt.total_store_bytes) is int
-                and 0 <= receipt.total_store_bytes <= max_bytes):
+        if (receipt.snapshot == self.stamp and receipt.generation == generation
+                and receipt.namespaces == tuple(self.bounds["namespaces"])
+                and receipt.known_at == self.bounds.get("known_at")
+                and type(receipt.total_store_bytes) is int and receipt.total_store_bytes >= 0):
+            return receipt
+        EvidenceChanged.when(strict, "invalid scope inventory")
+
+    def small(self, generation, seed_ids, max_bytes=250_000):
+        receipt = self.inventory(generation)
+        if not receipt or receipt.total_store_bytes > max_bytes:
             return None
         ids = receipt.witnesses
         EvidenceChanged.when((not isinstance(ids, tuple) or len(ids) > receipt.total_store_bytes

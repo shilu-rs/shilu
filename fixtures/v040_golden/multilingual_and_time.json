@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "contract": "Index all rows together. For each literal query, expected_top is the row id. Preserve exact original UTF-8 on open. Date and range cases use integer Unix microseconds and [start, end). tz_offset_min is minutes east of UTC.",
+  "rows": [
+    {"id": "en", "text": "The lighthouse is open.", "queries": ["lighthouse"], "expected_top": "en"},
+    {"id": "fr", "text": "Mon résumé est au café.", "queries": ["café", "résumé"], "expected_top": "fr"},
+    {"id": "de", "text": "München, straße am Park", "queries": ["München", "straße"], "expected_top": "de"},
+    {"id": "es", "text": "Mañana viajo en avión.", "queries": ["Mañana", "avión"], "expected_top": "es"},
+    {"id": "ko", "text": "어제 서울 도착", "queries": ["서울", "어제"], "expected_top": "ko"},
+    {"id": "ja", "text": "東京でカメラを買いました。", "queries": ["東京", "カメラ"], "expected_top": "ja"},
+    {"id": "zh-Hans", "text": "图书馆今天开放。", "queries": ["图书馆"], "expected_top": "zh-Hans"},
+    {"id": "zh-Hant", "text": "圖書館今天開放。", "queries": ["圖書館"], "expected_top": "zh-Hant"},
+    {"id": "ru", "text": "Завтра поезд в Москву.", "queries": ["поезд"], "expected_top": "ru"},
+    {"id": "el", "text": "Αθήνα και θάλασσα", "queries": ["Αθήνα"], "expected_top": "el"},
+    {"id": "ar", "text": "موعد القطار غداً", "queries": ["القطار"], "direction": "rtl", "expected_top": "ar"},
+    {"id": "th", "text": "รถไฟไปเชียงใหม่", "queries": ["เชียงใหม่"], "expected_top": "th"}
+  ],
+  "ranges": [
+    {"time_from": 100, "time_to": 200, "strict_time": true, "observed_us": [99, 100, 199, 200, 201], "expect": [100, 199]},
+    {"time_from": 200, "time_to": 200, "strict_time": true, "observed_us": [199, 200, 201], "expect": []},
+    {"time_from": 200, "time_to": 300, "strict_time": true, "observed_us": [199, 200, 299, 300], "expect": [200, 299]}
+  ],
+  "civil_dates": [
+    {"date": "2024-01-01", "tz_offset_min": 480, "expect": {"time_from": 1704038400000000, "time_to": 1704124800000000}},
+    {"date": "2024-01-01", "tz_offset_min": -300, "expect": {"time_from": 1704085200000000, "time_to": 1704171600000000}},
+    {"date": "2024-02-29", "tz_offset_min": 345, "expect": {"time_from": 1709144100000000, "time_to": 1709230500000000}}
+  ]
+}

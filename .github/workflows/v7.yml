@@ -1,5 +1,5 @@
 name: CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_call]
 permissions:
   contents: read
 
@@ -31,7 +31,6 @@ jobs:
         shell: bash
         run: sh -n scripts/install.sh
       - run: python3 scripts/test_install.py
-      - run: python3 scripts/test_homebrew_formula.py
       - name: Offline CLI, host connectors and litmus
         shell: bash
         env:
@@ -40,5 +39,39 @@ jobs:
           cargo build --locked -p shilu
           exe=target/debug/shilu
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          python3 scripts/test_homebrew_formula.py
+          for test in scripts/test_{connect,sync_sources,session_adapters}.py; do
+            if [[ -f "$test" ]]; then python3 "$test"; fi
+          done
+          python3 scripts/bare_mcp_acceptance.py --binary "$exe"
           python3 scripts/smoke.py "$exe"
           python3 scripts/litmus_benchmark.py "$exe"
+          python3 scripts/litmus_10q.py --binary "$exe"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.18"
+      - name: Build and test SDK dist against the checked binary
+        working-directory: packages/shilu-sdk-ts
+        shell: bash
+        run: |
+          exe="$GITHUB_WORKSPACE/target/debug/shilu"
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          export SHILU_TEST_BINARY="$exe"
+          npm install --ignore-scripts --omit=optional --no-audit --no-fund
+          npm run build
+          npm test
+      - name: Verify package contents and Python SDK
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m pip install 'setuptools>=77' pytest
+          packages=(packages/shilu-{rightbrain,parsers,sync,sdk-py})
+          if [[ -f scripts/package_cli.py ]]; then
+            packages+=(packages/shilu-cli)
+            mkdir -p target/packages
+            python3 scripts/package_cli.py target/packages/shilu-cli.pyz
+          fi
+          python3 -m pip wheel --no-build-isolation --no-deps -w target/packages "${packages[@]}"
+          (cd packages/shilu-sdk-ts && npm pack --pack-destination ../../target/packages)
+          python3 scripts/check_packages.py target/packages target/debug/shilu
+          python3 -m pip install --no-deps target/packages/*.whl
+          SHILU_TEST_BINARY="$PWD/target/debug/shilu" python3 -m pytest packages/shilu-sdk-py/tests

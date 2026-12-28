@@ -1,5 +1,4 @@
 """Calendar grouping and summary formatting for already supplied evidence only."""
-
 from __future__ import annotations
 import hashlib
 import json

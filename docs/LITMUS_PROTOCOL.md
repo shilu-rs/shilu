@@ -1,7 +1,7 @@
 # Memory litmus protocol v1
 
 Run disposable, synthetic fixtures through a persistent UTF-8 JSONL process.
-Every adapter receives the same requests. The grader has no database access.
+Adapters receive the same scenarios with adapter-specific IDs. An unsupported operation can stop an axis. The grader has no database access.
 
 ```sh
 shilu-cli litmus --adapter shilu --binary target/release/shilu --compare markdown --format json
@@ -59,7 +59,7 @@ failure into a denial or abstention.
 ## Reading the five axes
 
 - **Erasure** checks A and B while active, then opens and searches for erased B,
-  resolves the decision and reopens A as history. Missing byte telemetry leaves
+  checks an empty current answer and reopens A as history. The separate native `scripts/litmus_10q.py` checks `unknown_after_erasure`. Missing byte telemetry leaves
   decryption unverified.
 - **Rollback** restores a pre-erasure snapshot. A later marker catches no-op
   restores. Explicit rollback refusal and readable snapshots that suppress B

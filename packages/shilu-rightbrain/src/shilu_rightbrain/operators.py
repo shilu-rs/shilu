@@ -1,8 +1,10 @@
 """Local subscription contract and scheduling primitives for consolidation."""
-
 from __future__ import annotations
+import json
 import math
 import os
+import stat
+import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -78,12 +80,9 @@ class SubscriptionPool:
         if self.foreground_busy() is not False:
             self.defer()
             raise YieldRun("foreground")
-        if self.clock() < self._resume:
-            raise YieldRun("foreground")
-        if self.window_open() is not True:
-            raise YieldRun("outside_window")
-        if any(self.mid_turn(s) is not False for s in sessions):
-            raise YieldRun("mid_turn")
+        invalid_if(self.clock() < self._resume, "foreground", YieldRun)
+        invalid_if(self.window_open() is not True, "outside_window", YieldRun)
+        invalid_if(any(self.mid_turn(s) is not False for s in sessions), "mid_turn", YieldRun)
 
     def acquire(self, sessions: tuple[str, ...]) -> None:
         while True:
@@ -102,13 +101,37 @@ def single_writer(client: MemoClient) -> Iterator[None]:
     prefix = client._prefix
     invalid_if(prefix[1] != "--db", "unknown memo client layout")
     db = Path(prefix[2]).resolve(strict=True)
-    lock = db.with_name(db.name + ".consolidation.lock")
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        lock_fd(fd, wait=False)
+    with file_lock(db.with_name(db.name + ".consolidation.lock"), wait=False):
         yield
+
+@contextmanager
+def file_lock(path, *, wait=True):
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "r+b") as lock:
+        invalid_if(not stat.S_ISREG(os.fstat(lock.fileno()).st_mode), "invalid lock file")
+        lock_fd(lock.fileno(), wait=wait)
+        yield
+
+def save_json(path, state):
+    """Durably replace private state while holding the caller's stable lock."""
+    save_bytes(path, json.dumps(state, separators=(",", ":")).encode("ascii"))
+
+def save_bytes(path, data):
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(data)
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(tmp, path)
+        if os.name != "nt":
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     finally:
-        os.close(fd)
+        Path(tmp).unlink(missing_ok=True)
 
 def lock_fd(fd, *, wait=True):
     try:

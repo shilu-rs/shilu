@@ -144,3 +144,17 @@ def test_visual_publication_without_host(monkeypatch, answer, status, strict):
         binding = result["binding"]
         assert result["answer"] == answer and binding["visual_page_audit"] == status.value
         assert binding.pop("binding") == sha256(encode(binding)).hexdigest()
+
+
+@pytest.mark.parametrize("mention, allowed", [
+    ("另见第十八页", False), ("页码：９９", False), ("详见P.12", False),
+    ("第1至3页", False), ("pages 3 to 1", False), ("见第9\u200b9页", False),
+    ("第1至999999999999页", False), ("第 18 页签", True),
+    ("共 18 页", True), ("详见 P3", True), ("见第一页", True),
+])
+def test_visual_residual_references(mention, allowed):
+    answer = "[Page 1] " + mention
+    support = Support("doc", "owner", "pdf", "value", (1, 3))
+    receipt = exit_gate(answer, pages=[1, 3], claims=[Claim("doc", "value", answer)],
+                        packet=[support], subject="owner", domain="pdf")
+    assert receipt.answer == (answer if allowed else None)

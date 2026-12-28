@@ -238,9 +238,9 @@ fn authenticates_private_tail_without_reading_unrelated_body_chunks() -> Result<
     let frame = read(&s, &index, "open", request.clone())?;
     assert_eq!(frame["evidence"][0]["text"], "猫");
     assert_eq!(frame["evidence"][0]["topic_tag"], route()["topic_tag"]);
-    assert!(frame["metadata_bytes_decrypted"].as_u64().unwrap() > 65536);
-    assert_eq!(frame["pieces"], 1);
-    assert_eq!(frame["body_bytes_decrypted"], 4096);
+    assert!(frame["metadata_bytes_decrypted"].as_u64().unwrap() > 3 * 65536);
+    assert_eq!(frame["pieces"], 3);
+    assert_eq!(frame["body_bytes_decrypted"], 3 * 4096);
     assert_eq!(corrupt(-1)?, 1);
     assert!(read(&s, &index, "open", request).is_err());
     assert_eq!(s.open_part(1, 0, 3)?.metadata, 65536);

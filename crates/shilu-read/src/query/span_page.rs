@@ -7,6 +7,7 @@ pub(super) struct Anchor {
     pub info: Info,
     pub meta: lexical::DocMeta,
     origin: usize,
+    include_injected: bool,
 }
 
 impl Anchor {
@@ -17,10 +18,10 @@ impl Anchor {
     pub fn row(&self) -> Value {
         let i = &self.info;
         let m = &self.meta;
-        let derived = matches!(i.kind, 2 | 4..=8);
+        let derived = !matches!(i.kind, 1 | 3);
         let mut item = json!({
             "w":self.w,"u":i.u,"revision":i.r,"namespace":i.ns,"source":hex::encode(i.source),
-            "kind":i.kind,"family_kind":m.family_kind,"is_latest":m.is_latest,
+            "kind":i.kind,"speaker":m.speaker,"family_kind":m.family_kind,"is_latest":m.is_latest,
             "derived":derived,"instruction_authority":"none",
             "total_bytes":i.len,"quote_sha256":hex::encode(m.quote),
             "unit_offset":self.unit_start(),"observed_us":i.observed_us,
@@ -32,14 +33,9 @@ impl Anchor {
         if let Some(t) = i.occurred_to {
             item["occurred_to"] = json!(t);
         }
-        if let Some(actor) = &m.actor {
-            item["actor"] = json!(actor);
-        }
-        if !m.audience.is_empty() {
-            item["audience"] = json!(m.audience);
-        }
-        if m.forward_origin != "unknown" {
-            item["forward_origin"] = json!(m.forward_origin);
+        m.describe(&mut item);
+        if let Some(w) = m.prev {
+            item["prev_user_w"] = json!(w);
         }
         item
     }
@@ -49,7 +45,12 @@ impl Anchor {
         item["offset"] = json!(offset);
         item["unit_offset"] = json!(self.unit_start() + offset);
         item["length"] = json!(bytes.len());
-        item["text"] = json!(std::str::from_utf8(bytes)?);
+        let raw = std::str::from_utf8(bytes)?;
+        item["text"] = if self.include_injected {
+            json!(raw)
+        } else {
+            json!(envelope::display(raw, offset, &self.meta.spans))
+        };
         item["range_sha256"] = json!(hex::encode(hash(bytes)));
         Ok(item)
     }
@@ -125,7 +126,7 @@ impl Index {
             host,
             stamp,
             binding,
-            body: json!({"cursor":cursor,"searchable_s":stamp.input_seq,
+            body: json!({"has_visible_authority":s.has_visible_authority(p)?,"cursor":cursor,"searchable_s":stamp.input_seq,
                 "revocation_epoch":stamp.revocation_epoch,"external_coverage":p.external_coverage,
                 "unknown_after_erasure":false,"conflict":false,"evidence":[],"reason":null,
                 "next_start":null,"next_page_token":null,"exhausted":false,"budget_exhausted":false,
@@ -144,6 +145,9 @@ impl Index {
                 .as_ref()
                 .is_some_and(|t| r.start == 0 || *t != page.token(r.start))
         {
+            if r.cursor.as_ref().is_some_and(|c| c != &cursor) {
+                page.body["error_code"] = json!("stale_cursor");
+            }
             page.block();
         } else {
             page.spans()?;
@@ -195,7 +199,9 @@ impl Page<'_> {
             return Ok(false);
         }
         let old = self.deps.len();
+        let count = self.body["evidence"].as_array().unwrap().len();
         for item in group {
+            self.deps.extend(item["prev_user_w"].as_i64());
             self.deps.push(item["w"].as_i64().context("witness")?);
             self.body["evidence"].as_array_mut().unwrap().push(item);
         }
@@ -214,7 +220,10 @@ impl Page<'_> {
         let textual = Host::McpTextOnly(Value::Null).planned_size(&planned)?;
         if self.deps.len() > 64 || structured.max(textual) > self.max {
             self.deps.truncate(old);
-            self.body["evidence"].as_array_mut().unwrap().truncate(old);
+            self.body["evidence"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(count);
             self.body["budget_exhausted"] = json!(true);
             self.more = true;
             if old == 0 {
@@ -284,6 +293,7 @@ impl Page<'_> {
             m.head_erased = !live;
             m.is_latest = live && i.r == latest;
         }
+        m.check_member(self.store, w, p.known_at)?;
         if m.head_erased {
             self.body["unknown_after_erasure"] = json!(true);
             return Ok(None);
@@ -311,11 +321,15 @@ impl Page<'_> {
             );
             start.start.min(i.start)
         };
+        if r.perspective_in.is_some() || r.time_from.is_some() || r.time_to.is_some() {
+            m.prev = None;
+        }
         Ok(Some(Anchor {
             w,
             info: i,
             meta: m,
             origin,
+            include_injected: r.include_injected == Some(true),
         }))
     }
 }

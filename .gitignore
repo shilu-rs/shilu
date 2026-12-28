@@ -3,6 +3,10 @@
 __pycache__/
 *.db
 *.db-*
+*.db.lock
+*.floor
+*.floor.lock
+*.auth
 trust/
 MIGRATION_PROOF.json
 ERASURE_PROOF.json
@@ -10,3 +14,20 @@ ERASURE_PROOF.json
 # Rebuildable, sensitive projections
 *.read/
 *.vec
+
+# Local state, transport and host exports
+*.sqlite
+*.sqlite-*
+*.sync/
+device.key
+tls.key
+*.watch.state.json
+*.packet
+.env*
+*envelope*.json*
+*receipts*.json*
+*.egg-info/
+node_modules/
+dist/
+build/
+.pytest_cache/

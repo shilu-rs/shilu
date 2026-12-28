@@ -702,3 +702,50 @@ fn window_matches_full_scan_across_layouts_and_partial_erasure() -> Result<()> {
     files.edit("UPDATE revision SET manifest_u=8 WHERE r=2; UPDATE witness SET u=8,legacy_known_s=1 WHERE w=5")?;
     check()
 }
+
+#[test]
+fn concurrent_bulk_erasure_commits_once_and_preserves_independent_member() -> Result<()> {
+    use std::{
+        sync::{Arc, Barrier},
+        thread,
+    };
+    let (f, mut store) = Fixture::init()?;
+    const N: usize = 2304;
+    let mut rev = doc("pack");
+    rev.raw = vec![b'x'; N + 1];
+    rev.units = (0..N)
+        .map(|offset| Unit::text(b"group", offset, "x"))
+        .collect();
+    rev.units.push(Unit::text(b"control", N, "x"));
+    store.commit_revision(&rev, hash("pack"))?;
+    let selector = store.logical_record(1)?;
+    let barrier = Arc::new(Barrier::new(2));
+    let mut writers = Vec::new();
+    for _ in 0..2 {
+        let mut writer = Store::open(&f.db, &f.trust, true)?;
+        let plan = writer.prepare(selector)?;
+        assert_eq!(plan.plan().targets.len(), N);
+        let digest = plan.plan().digest();
+        let ready = barrier.clone();
+        writers.push(thread::spawn(move || {
+            ready.wait();
+            writer.revoke(plan, digest)
+        }));
+    }
+    let results: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(
+        results
+            .into_iter()
+            .find_map(Result::err)
+            .unwrap()
+            .to_string()
+            .contains("stale plan")
+    );
+    let v = store.verify()?;
+    assert_eq!((v.erased, v.live, v.quotes), (N, 1, 1));
+    assert!(store.prepare(selector).is_err());
+    assert!(store.info(N as Id)?.is_none());
+    assert!(store.info(N as Id + 1)?.is_some());
+    Ok(())
+}

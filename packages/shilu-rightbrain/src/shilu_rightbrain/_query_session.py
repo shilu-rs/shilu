@@ -1,5 +1,4 @@
 """Authenticated, bounded native reads shared by lexical and episode retrieval."""
-
 import hashlib
 import re
 from datetime import UTC, datetime
@@ -98,8 +97,13 @@ class _Session:
                 EvidenceChanged.when(w in self.opened or w in self._parts or row.get("offset", 0), "changed length")
                 self.excluded[w] = "length"
             if row.get("kind") == 3:
-                EvidenceChanged.when(op != "open" or type(row["kind"]) is not int or row.get("derived") is not False
-                                     or row.get("instruction_authority") != "none" or not _live_meta(row), "unbound capture")
+                # A legacy memo may point directly to a derived layout witness.
+                # Never serve it as a source, or as a companion in a capture.
+                if op == "open" and row.get("derived") is True:
+                    self.excluded[w] = "derived"
+                else:
+                    EvidenceChanged.when(op != "open" or type(row["kind"]) is not int or row.get("derived") is not False
+                                         or row.get("instruction_authority") != "none" or not _live_meta(row), "unbound capture")
             EvidenceChanged.when(("namespaces" in self.bounds and row.get("namespace") not in self.bounds["namespaces"]), "out of scope")
         return frame
 
@@ -168,6 +172,7 @@ class _Session:
         ids = range(first, first + count)
         self._load(ids)
         reasons = [self.excluded[w] for w in ids if w in self.excluded]
+        EvidenceChanged.when("derived" in reasons, "unbound capture")
         EvidenceChanged.when(any(r not in ("length", "non_text") for r in reasons), "incomplete capture")
         parts = [self.opened.get(w) or self._parts[w] for w in ids if w not in self.excluded]
         for part in parts:
@@ -185,8 +190,7 @@ class _Session:
         while pending:
             batch = batch_prefix(pending, self.sizes, length) if pending[0] in self.sizes else pending[:6]
             rows = self.request("open", witnesses=batch, length=length)["evidence"]
-            if not rows or [r["w"] for r in rows] != batch[:len(rows)]:
-                raise EvidenceChanged(error)
+            EvidenceChanged.when(not rows or [r["w"] for r in rows] != batch[:len(rows)], error)
             yield from rows
             del pending[:len(rows)]
 
@@ -216,14 +220,13 @@ class _Session:
         result.pop("bytes_hex", None)
         # Do not use the import timestamp as a calendar anchor.
         stamp = row.get("occurred_from")
-        if type(stamp) is not int or abs(stamp) < 10**14:
-            stamp = None
-        else:
-            try:
+        try:
+            if type(stamp) is int and abs(stamp) >= 10**14:
                 datetime.fromtimestamp(stamp / 1e6, UTC)
-            except (OSError, ValueError, OverflowError):
-                stamp = None
-        result["occurred_from"] = stamp
+                return result
+        except (OSError, ValueError, OverflowError):
+            pass
+        result["occurred_from"] = None
         return result
 
 def _live_meta(row):

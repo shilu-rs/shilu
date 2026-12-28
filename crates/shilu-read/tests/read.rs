@@ -800,7 +800,7 @@ fn version_two_projection_is_preserved_until_shadow_version_three_sync() -> Resu
     drop(preserved);
     assert!(read(&s, &i, "open", json!({"witness": 1})).is_err());
     i.sync(&s)?;
-    assert_eq!(i.manifest().builder_version, VERSION);
+    assert_eq!(i.manifest().builder_version, LEXICAL_VERSION);
     assert_eq!(i.counts()?[0], 1);
     Ok(())
 }
@@ -1398,7 +1398,7 @@ fn recency_tail_uses_occurrence_not_import_time() -> Result<()> {
         &s,
         &i,
         "locate",
-        json!({"query":"alpha","candidate_pool":1,"time_from":6,"time_to":7,"strict_time":true}),
+        json!({"query":"alpha","candidate_pool":1,"time_from":6,"time_to":8,"strict_time":true}),
     )?;
     assert_eq!(strict["total"], 2);
     assert!(
@@ -1422,7 +1422,9 @@ fn coordinates_are_scoped_revocable_and_do_not_copy_neighbor_text() -> Result<()
     pair.units[0].witnesses[0].observed = 10;
     pair.units[1].witnesses[0].observed = 20;
     s.commit_revision(&pair, hash("conv"))?;
-    insert(&mut s, "ok", "same", "header")?;
+    let mut same = SourceRevision::text("ok", b"same", "1", "header");
+    same.units[0].private = br#"{"speaker":"user"}"#.to_vec();
+    s.commit_revision(&same, hash("same"))?;
     insert(&mut s, "other", "secret", "header")?;
     i.sync(&s)?;
     for fields in ["index", "excerpt"] {
@@ -1819,3 +1821,884 @@ fn dense_candidates_share_time_chain_and_family_filters() -> Result<()> {
     assert_eq!(ids.iter().filter(|&&w| w == 1 || w == 3).count(), 1);
     Ok(())
 }
+
+#[test]
+fn revised_append_member_does_not_hide_its_sibling_on_erasure() -> Result<()> {
+    let (_files, mut s, mut index) = Files::create()?;
+    let mut original = chunked_revision("1", b"session", None, "survivor");
+    for unit in &mut original.units {
+        unit.private = br#"{"family_kind":"append_container"}"#.to_vec();
+        unit.family = b"shared".to_vec();
+    }
+    let mut edit = SourceRevision::text("ok", b"session", "2", "revised");
+    edit.parent = Some(1);
+    edit.units[0].logical = original.units[0].logical.clone();
+    edit.units[0].family = b"shared".to_vec();
+    edit.units[0].private = br#"{"family_kind":"revision_chain"}"#.to_vec();
+    s.commit_revision(&original, hash("original"))?;
+    s.commit_revision(&edit, hash("edit"))?;
+    index.sync(&s)?;
+    let open = |s: &Store, i: &Index, w: Id| read(s, i, "open", json!({"witness":w}));
+    assert_eq!(open(&s, &index, 1)?["evidence"][0]["is_latest"], false);
+    assert_eq!(open(&s, &index, 3)?["evidence"][0]["is_latest"], true);
+    for rebuild in [false, true] {
+        if rebuild {
+            index.rebuild(&s)?;
+        }
+        let found = read(
+            &s,
+            &index,
+            "locate",
+            json!({"query":"survivor","collapse":"source"}),
+        )?;
+        assert_eq!(found["evidence"][0]["w"], 2, "{found}");
+        let header = read(
+            &s,
+            &index,
+            "locate",
+            json!({"query":"header","fields":"outline"}),
+        )?;
+        assert_eq!(header["evidence"][0]["is_latest"], false);
+        assert_eq!(header["evidence"][0]["latest_revision"], 2);
+        let old = read(
+            &s,
+            &index,
+            "locate",
+            json!({"query":"header","fields":"outline","known_at":1}),
+        )?;
+        assert_ne!(old["evidence"][0]["is_latest"], false);
+        assert_eq!(old["evidence"][0]["latest_revision"], 1);
+    }
+    let plan = s.prepare(s.logical_record(3)?)?;
+    assert_ne!(open(&s, &index, 2)?["evidence"][0]["is_latest"], false);
+    assert_eq!(plan.plan().targets.len(), 2);
+    let digest = plan.plan().digest();
+    s.revoke_with(plan, digest, &mut Managed::new(&mut index, None)?)?;
+    index.sync(&s)?;
+    for rebuild in [false, true] {
+        if rebuild {
+            index.rebuild(&s)?;
+        }
+        let v = s.verify()?;
+        assert_eq!((v.live, v.erased, v.quotes), (1, 2, 1));
+        index.verify_coverage(&s, &v)?;
+        for w in [1, 3] {
+            let gone = open(&s, &index, w)?;
+            assert_eq!(gone["evidence"], json!([]));
+            assert_eq!(gone["body_bytes_decrypted"], 0);
+        }
+        let sibling = open(&s, &index, 2)?;
+        assert_eq!(sibling["evidence"][0]["text"], "survivor");
+        for request in [
+            json!({"order":"scan","fields":"index","collapse":"none","limit":50}),
+            json!({"order":"scan","fields":"index","collapse":"revision_chain"}),
+            json!({"fields":"outline"}),
+            json!({"query":"survivor","collapse":"source"}),
+            json!({"query":"survivor","collapse":"revision_chain"}),
+            json!({"query":"survivor"}),
+        ] {
+            for cut in [None, Some(1), Some(2)] {
+                let mut args = request.clone();
+                args["known_at"] = json!(cut);
+                let found = read(&s, &index, "locate", args.clone())?;
+                assert_eq!(found["evidence"][0]["w"], 2, "{args} {found}");
+                assert_ne!(found["evidence"][0]["is_latest"], false, "{args}");
+                if args["fields"] == "outline" {
+                    assert_eq!(found["evidence"][0]["latest_revision"], cut.unwrap_or(2));
+                }
+                assert_eq!(found["unknown_after_erasure"], false, "{args}");
+            }
+        }
+        assert_ne!(sibling["evidence"][0]["is_latest"], false);
+        assert_eq!(sibling["unknown_after_erasure"], false);
+        for query in ["revised", "header"] {
+            let gone = read(&s, &index, "locate", json!({"query":query}))?;
+            assert_eq!(gone["body_bytes_decrypted"], 0);
+            assert_eq!(gone["evidence"], json!([]));
+        }
+    }
+    let mut next = SourceRevision::text("ok", b"session", "3", "new entry");
+    next.parent = Some(2);
+    next.units[0].private = original.units[0].private.clone();
+    next.units[0].logical = b"independent".to_vec();
+    s.commit_revision(&next, hash("append"))?;
+    index.sync(&s)?;
+    for rebuild in [false, true] {
+        if rebuild {
+            index.rebuild(&s)?;
+        }
+        let found = read(
+            &s,
+            &index,
+            "locate",
+            json!({"query":"survivor","collapse":"source"}),
+        )?;
+        assert_eq!(found["evidence"][0]["w"], 2, "{found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn verify_rejects_a_missing_live_posting_at_a_current_stamp() -> Result<()> {
+    let (_files, mut s, mut index) = Files::create()?;
+    insert(&mut s, "ok", "file", "needle")?;
+    index.sync(&s)?;
+    let v = s.verify()?;
+    index.verify_coverage(&s, &v)?;
+    let db = Connection::open(index.path().join("read.db"))?;
+    db.execute("UPDATE doc SET s=s+1", [])?;
+    assert!(index.verify_coverage(&s, &v).is_err());
+    db.execute("UPDATE doc SET s=s-1", [])?;
+    db.execute("DELETE FROM surface WHERE rowid=1", [])?;
+    assert!(index.verify_coverage(&s, &v).is_err());
+    db.execute("INSERT INTO surface(rowid,tokens) VALUES(1,'needle')", [])?;
+    index.verify_coverage(&s, &v)?;
+    db.execute("DELETE FROM terms WHERE rowid=1", [])?;
+    assert!(index.verify_coverage(&s, &v).is_err());
+    drop(db);
+    index.rebuild(&s)?;
+    index.verify_coverage(&s, &v)
+}
+
+#[test]
+fn structured_codes_survive_the_bm25_cutoff_without_widening_visibility() -> Result<()> {
+    for (code, wrong) in [("v0.3.59", "v0.3.58"), ("D-00000000-01", "D-00000000-02")] {
+        let (_f, mut s, mut i) = Files::create()?;
+        let mut docs = Vec::new();
+        for n in 0..100 {
+            let name = format!("near{n}");
+            docs.push((
+                hash(&name),
+                SourceRevision::text("ok", name.as_bytes(), "1", &format!("{wrong} 发布回滚")),
+            ));
+        }
+        let text = format!("{} {code}", "文档".repeat(2000));
+        let mut doc = SourceRevision::text("ok", b"exact", "1", &text);
+        // Model an imported long primary, without automatic 4 KiB splitting.
+        doc.units[0].witnesses = vec![Witness::new(0..text.len(), 1)];
+        doc.units[0].witnesses[0].observed = 42;
+        docs.push((hash("exact"), doc));
+        for n in 0..200 {
+            let name = format!("noise{n}");
+            docs.push((
+                hash(&name),
+                SourceRevision::text("ok", name.as_bytes(), "1", "随机背景"),
+            ));
+        }
+        s.commit_keyed_revisions(&docs)?;
+        insert(&mut s, "private", "private", code)?;
+        i.sync(&s)?;
+        let mut req = json!({"fields":"index","limit":3});
+        for query in [code.to_owned(), format!("查{code}发布回滚")] {
+            req["query"] = json!(query);
+            let found = read(&s, &i, "locate", req.clone())?;
+            assert_eq!(found["total"], 1);
+            assert_eq!(found["body_bytes_decrypted"], 0);
+            assert_eq!(found["evidence"][0]["w"], 101, "{found}");
+            assert!(
+                found["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["w"].as_i64().unwrap() <= 101)
+            );
+        }
+        let page = read(
+            &s,
+            &i,
+            "open",
+            json!({"witness":101,"offset":12000,"length":64}),
+        )?;
+        assert_eq!(page["evidence"][0]["text"], format!(" {code}"));
+        req["candidate_pool"] = json!(1);
+        assert_eq!(
+            read(&s, &i, "locate", req.clone())?["evidence"][0]["w"],
+            101
+        );
+        for filter in [
+            json!({"known_at":100}),
+            json!({"strict_time":true,"time_from":43}),
+            json!({"perspective_in":["hidden"]}),
+            json!({"namespaces":["private"]}),
+        ] {
+            let mut r = req.clone();
+            r.as_object_mut()
+                .unwrap()
+                .extend(filter.as_object().unwrap().clone());
+            assert_ne!(read(&s, &i, "locate", r)?["evidence"][0]["w"], 101);
+        }
+        let plan = s.prepare(s.logical_record(101)?)?;
+        let digest = plan.plan().digest();
+        s.revoke_with(plan, digest, &mut Managed::new(&mut i, None)?)?;
+        i.sync(&s)?;
+        req["known_at"] = json!(101);
+        let after = read(&s, &i, "locate", req)?;
+        assert_eq!(after["total"], 0);
+        assert_ne!(after["evidence"][0]["w"], 101);
+    }
+    Ok(())
+}
+
+#[test]
+fn concurrent_cold_readers_publish_one_complete_projection() -> Result<()> {
+    let (files, store, index) = Files::create()?;
+    let dir = location(&files.0.join("canonical.db"));
+    drop(index);
+    fs::remove_file(dir.join("read.db"))?;
+    let barrier = std::sync::Barrier::new(4);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                barrier.wait();
+                let index = Index::open(&dir).unwrap();
+                assert_eq!(index.counts().unwrap(), [0; 4]);
+            });
+        }
+    });
+    let mut index = Index::open(&dir)?;
+    index.sync(&store)?;
+    let result = read(&store, &index, "locate", json!({"query":"absent"}))?;
+    assert_eq!(result["total"], 0);
+    Ok(())
+}
+
+#[test]
+fn replay_observes_timed_slot_intervals_including_the_current_batch() -> Result<()> {
+    for (from, to, op, expected) in [
+        (
+            0,
+            Some(4_000_000_000_000_000),
+            Op::Challenge,
+            "premise_changed",
+        ),
+        (
+            3_000_000_000_000_000,
+            Some(4_000_000_000_000_000),
+            Op::Assert,
+            "premise_changed",
+        ),
+        (6_000_000_000_000_000, None, Op::Assert, "unchanged"),
+        (0, Some(1), Op::Challenge, "unchanged"),
+    ] {
+        let (_f, mut s, mut i) = Files::create()?;
+        insert(&mut s, "ok", "a", "anchor")?;
+        insert(&mut s, "ok", "b", "risk")?;
+        let (seq, root) = s.current()?;
+        let a = AuthorityAction {
+            id: s.next_action()?,
+            known: seq + 1,
+            scope: "owner".into(),
+            subject: s.subject("self")?,
+            key: "rule".into(),
+            op: Op::Assert,
+            actor: s.tag("actor", "", b"owner")?,
+            authority: 1,
+            policy: 1,
+            basis: 1,
+            value: Some(1),
+            target: None,
+            from: 0,
+            to: None,
+        };
+        s.append_authority_batch(
+            std::slice::from_ref(&a),
+            root,
+            AuthorityExpectation::default(),
+        )?;
+        let (issued, root) = s.current()?;
+        let delta = AuthorityAction {
+            id: s.next_action()?,
+            known: issued + 1,
+            op,
+            from,
+            to,
+            policy: 2,
+            basis: 2,
+            value: (op == Op::Assert).then_some(2),
+            target: (op == Op::Challenge).then_some(a.id),
+            ..a
+        };
+        s.append_authority_batch(&[delta], root, AuthorityExpectation::default())?;
+        for tail in [false, true] {
+            if tail {
+                insert(&mut s, "ok", "noise", "unrelated")?;
+            }
+            i.sync(&s)?;
+            let cursor = hex::encode(s.current()?.1);
+            let mut req = json!({"scope":"owner","subject":"self","key":"rule","cursor":cursor,
+                "valid_at":5_000_000_000_000_000_i64,"replay_from":[issued,hex::encode(root),0]});
+            let frame = read(&s, &i, "resolve", req.clone())?;
+            assert_eq!(frame["replay"]["kind"], expected, "{frame}");
+            if to.is_none() {
+                req["valid_at"] = json!(1);
+                assert_eq!(
+                    read(&s, &i, "resolve", req)?["replay"]["kind"],
+                    "replay_window_exceeded"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+enum Tail {
+    NoiseThenRestore,
+    ChallengeThenRestore,
+    NoiseOnly,
+}
+
+#[test]
+fn replay_checks_unrelated_batch_clocks_before_reusing_a_receipt() -> Result<()> {
+    for (noise, restore) in [(107, 108), (108, 108), (107, 110)] {
+        replay_clock(
+            Tail::NoiseThenRestore,
+            [100, 105, noise, restore],
+            "unchanged",
+            None,
+        )?;
+    }
+    replay_clock(
+        Tail::NoiseThenRestore,
+        [100, 105, 115, 108],
+        "replay_window_exceeded",
+        None,
+    )
+}
+
+#[test]
+fn replay_finds_definite_change_after_ambiguous_issuance() -> Result<()> {
+    replay_clock(
+        Tail::ChallengeThenRestore,
+        [95, 100, 122, 123],
+        "premise_changed",
+        Some(4),
+    )
+}
+
+#[test]
+fn replay_observes_unrelated_batch_before_same_microsecond_reinstatement() -> Result<()> {
+    replay_clock(
+        Tail::NoiseThenRestore,
+        [100, 105, 110, 110],
+        "premise_changed",
+        Some(4),
+    )
+}
+
+#[test]
+fn replay_observes_scheduled_challenge_at_unrelated_head() -> Result<()> {
+    replay_clock(
+        Tail::NoiseOnly,
+        [95, 100, 105, 115],
+        "premise_changed",
+        Some(5),
+    )?;
+    replay_clock(
+        Tail::NoiseOnly,
+        [95, 100, 105, 125],
+        "premise_changed",
+        Some(4),
+    )?;
+    replay_clock(
+        Tail::NoiseOnly,
+        [95, 100, 122, 123],
+        "replay_window_exceeded",
+        None,
+    )
+}
+
+fn replay_clock(tail: Tail, clocks: [i64; 4], expected: &str, changed: Option<i64>) -> Result<()> {
+    let (files, mut store, mut index) = Files::create()?;
+    insert(&mut store, "ok", "anchor", "original")?;
+    let template = AuthorityAction {
+        id: 1,
+        known: 2,
+        scope: "owner".into(),
+        subject: store.subject("self")?,
+        key: "rule".into(),
+        op: Op::Assert,
+        actor: store.tag("actor", "", b"owner")?,
+        authority: 1,
+        policy: 1,
+        basis: 1,
+        value: Some(1),
+        target: None,
+        from: 0,
+        to: None,
+    };
+    let append = |s: &mut Store, op, from, to| -> Result<()> {
+        let (seq, root) = s.current()?;
+        let action = AuthorityAction {
+            id: s.next_action()?,
+            known: seq + 1,
+            op,
+            from,
+            to,
+            value: (op == Op::Assert).then_some(1),
+            target: (op != Op::Assert).then_some(1),
+            ..template.clone()
+        };
+        s.append_authority_batch_at(&[action], root, AuthorityExpectation::default(), Some(from))?;
+        Ok(())
+    };
+    append(&mut store, Op::Assert, 0, None)?;
+    let mut issue = store.current()?;
+    append(&mut store, Op::Challenge, 110, Some(120))?;
+    let scheduled = !matches!(tail, Tail::NoiseThenRestore);
+    if scheduled {
+        issue = store.current()?;
+    }
+    if matches!(tail, Tail::ChallengeThenRestore) {
+        append(&mut store, Op::Challenge, 0, None)?;
+    } else {
+        insert(&mut store, "ok", "noise", "unrelated")?;
+    }
+    if matches!(tail, Tail::NoiseOnly) {
+        insert(&mut store, "ok", "other", "second")?;
+    } else {
+        append(&mut store, Op::Reinstate, 0, None)?;
+    }
+    index.sync(&store)?;
+    // Inject deterministic timestamps into the disposable reader fixture
+    // after indexing. Keep the issuer and head pins fixed for replay.
+    let db = Connection::open(files.0.join("canonical.db"))?;
+    for (seq, t) in (2..).zip(clocks) {
+        db.execute("UPDATE batch SET recorded_us=? WHERE s=?", [t, seq])?;
+    }
+    for t in [118, 125] {
+        if scheduled && t < 125 {
+            continue;
+        }
+        let result = read(
+            &store,
+            &index,
+            "resolve",
+            json!({
+                "scope":"owner","subject":"self","key":"rule","valid_at":t,
+                "cursor":hex::encode(store.current()?.1),"replay_from":[issue.0,hex::encode(issue.1),0]
+            }),
+        )?;
+        let replay = &result["replay"];
+        assert_eq!(replay["kind"], expected, "at {t}: {result}");
+        if let Some(seq) = changed {
+            assert_eq!(replay["seq"], seq);
+        }
+    }
+    Ok(())
+}
+
+// Include both isolated characters and accidental FTS phrases such as 在的,
+// 的火, 论的, 的推, 案和 and 和记. None of these notes covers the topic.
+fn cjk_background() -> Result<(Files, Store, Index)> {
+    let (f, mut s, mut i) = Files::create()?;
+    for (n, text) in [
+        "正在的士上回酒店。",
+        "厨房的火锅已经煮好。",
+        "上次讨论的是周末去哪儿。",
+        "法务把档案和合同归档了。",
+        "门票和纪念品分开结算。",
+        "窗边的推车需要修理。",
+        "请把发票和记录一起寄回。",
+        "周末的天气不错。",
+        "维修师傅在楼下等。",
+        "周五不存现金。",
+        "报名表里的地址不存在。",
+        "今天的星空很亮。",
+        "本周完成接口测试。",
+        "展台绝对不能挡住出口。",
+        "对不合格的商品办理退货。",
+        "安保人员轮班值守。",
+        "前台登记了访客的车牌号。",
+        "排队等候时请保持安静。",
+        "年度报表在共享盘里。",
+        "东门和西门同时开放。",
+        "咖啡豆的库存不足。",
+        "昨晚看了场球赛。",
+        "读书会改在下周三。",
+        "附近的商场有新店开业。",
+        "大家在群里分享了照片。",
+        "词典放在书架上。",
+    ]
+    .iter()
+    .enumerate()
+    {
+        insert(&mut s, "ok", &format!("note-{n}"), text)?;
+    }
+    i.sync(&s)?;
+    Ok((f, s, i))
+}
+
+fn assert_cjk_miss(s: &Store, i: &Index, query: &str) -> Result<()> {
+    let frame = read(s, i, "locate", json!({"query":query}))?;
+    assert_eq!(frame["total"], 0, "{query}");
+    assert_eq!(frame["reason"], "no_evidence", "{query}");
+    assert_eq!(frame["evidence"], json!([]), "{query}");
+    Ok(())
+}
+
+#[test]
+fn cjk_fabricated_query_has_no_evidence() -> Result<()> {
+    let (_f, s, i) = cjk_background()?;
+    // XYZ999 cannot veto a real overlap with 测试 or 存在.
+    let mixed = read(
+        &s,
+        &i,
+        "locate",
+        json!({"query":"绝对不存在的火星测试词XYZ999","fields":"index"}),
+    )?;
+    assert!(
+        mixed["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["w"] == 13)
+    );
+    assert_cjk_miss(&s, &i, "火星移民XYZ999")?;
+    assert_cjk_miss(&s, &i, "火星移民飞船协议")?;
+    assert_cjk_miss(&s, &i, "不XYZ999在")?;
+    assert_cjk_miss(&s, &i, "的火星和移民")?;
+    let literal = read(&s, &i, "locate", json!({"query":"不存在"}))?;
+    assert_eq!(literal["total"], 2);
+    assert_eq!(literal["evidence"][0]["w"], 11);
+    Ok(())
+}
+
+#[test]
+fn cjk_conversation_requires_topic_overlap_before_count_and_cutoff() -> Result<()> {
+    let (_f, mut s, mut i) = cjk_background()?;
+    let query = "上次讨论的推进方案和记忆安排";
+    assert_cjk_miss(&s, &i, query)?;
+    insert(&mut s, "ok", "main", "推进方案已确定，记忆安排待确认。")?;
+    insert(&mut s, "ok", "plan", "新版方案已获批准。")?;
+    insert(&mut s, "ok", "memory", "长期记忆需要定期整理。")?;
+    i.sync(&s)?;
+    for pool in [1, 96] {
+        let frame = read(
+            &s,
+            &i,
+            "locate",
+            json!({"query":query,"candidate_pool":pool}),
+        )?;
+        assert_eq!(frame["total"], 3);
+        assert_eq!(frame["evidence"][0]["w"], 27);
+        let mut ids: Vec<_> = frame["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["w"].as_i64().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, &[27, 28, 29][..pool.min(3)]);
+    }
+    Ok(())
+}
+
+#[test]
+fn cjk_short_literal_mixed_and_english_recall() -> Result<()> {
+    let (_f, mut s, mut i) = Files::create()?;
+    for (n, text) in [
+        "项目架构的预算已批，范围M2识别完成。",
+        "瓜子和猫",
+        "M2 的方案已经敲定。",
+        "M3 的方案还有待评审。",
+        "v0.3.2 compatibility",
+        "v0.3.3 harbor picnic",
+        "harbor harbor harbor",
+        "我的火锅",
+        "和平广场",
+        "平原",
+    ]
+    .iter()
+    .enumerate()
+    {
+        insert(&mut s, "ok", &format!("item-{n}"), text)?;
+    }
+    i.sync(&s)?;
+    for (query, first) in [
+        ("项目", 1),
+        ("架构", 1),
+        ("预算", 1),
+        ("项目架构的预算", 1),
+        ("瓜子", 2),
+        ("猫", 2),
+        ("范围M2识别", 1),
+        ("关于M2的方案", 3),
+        ("v0.3.3", 6),
+        ("harbor picnic", 6),
+        ("我的火锅", 8),
+    ] {
+        let frame = read(&s, &i, "locate", json!({"query":query}))?;
+        assert_eq!(frame["evidence"][0]["w"], first, "{query}");
+    }
+    assert_eq!(
+        read(&s, &i, "locate", json!({"query":"关于M9的方案"}))?["total"],
+        2
+    );
+    for (query, total) in [
+        ("的", 0),
+        ("M2", 2),
+        ("方案", 2),
+        ("关于M2的方案", 3),
+        ("和平", 1),
+        ("关于猫", 1),
+    ] {
+        let frame = read(&s, &i, "locate", json!({"query":query}))?;
+        assert_eq!(frame["total"], total, "{query}");
+    }
+    Ok(())
+}
+
+#[test]
+fn structured_topics_gate_search_scan_and_spans() -> Result<()> {
+    let (_f, mut s, mut i) = Files::create()?;
+    for (n, text) in [
+        "上次讨论的那个方案。 API plan M8 D-20261228-04 2026-11-28 500MB 100ms",
+        "D-20261228-03 on 2026-12-28. 500ms and 100 MB",
+        "500 ms and 100MB",
+        "成都就业 把手 给付",
+        "M7",
+    ]
+    .iter()
+    .enumerate()
+    {
+        insert(&mut s, "ok", &format!("s{n}"), text)?;
+    }
+    i.sync(&s)?;
+    for (query, total) in [
+        ("D-20261228-03", 1),
+        ("2026-12-28", 1),
+        ("500ms", 2),
+        ("500 ms", 2),
+        ("100MB", 2),
+        ("100 MB", 2),
+        ("What is the plan for XYZ999?", 1),
+        ("关于M9 API的方案", 1),
+        ("M7 vs M8", 2),
+        ("那个火星项目", 0),
+        ("把手", 1),
+        ("给付", 1),
+        ("成都", 1),
+        ("就业", 1),
+    ] {
+        for order in ["scan", "recent", "relevance"] {
+            let frame = read(
+                &s,
+                &i,
+                "locate",
+                json!({"query":query,"fields":"index","order":order}),
+            )?;
+            assert_eq!(frame["total"], total, "{query} {order} {frame}");
+        }
+    }
+    for query in [
+        "上次讨论的火星项目",
+        "关于M9火星",
+        "D-20261228-03",
+        "2026-12-28",
+    ] {
+        assert_eq!(
+            read(&s, &i, "open", json!({"query":query,"witness":1}))?["reason"],
+            "no_evidence",
+            "{query}"
+        );
+    }
+    assert_eq!(
+        read(&s, &i, "open", json!({"query":"500ms","witness":3}))?["evidence"][0]["text"],
+        "500 ms and 100MB"
+    );
+    Ok(())
+}
+
+#[test]
+fn strict_synthetic_times_and_plain_open_filters() -> Result<()> {
+    let (_f, mut s, mut i) = Files::create()?;
+    for (n, (observed, occurred)) in [(7, None), (0, Some(6)), (7, Some(11)), (0, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut rev = SourceRevision::text("ok", &[n as u8], "1", "searchable");
+        rev.units[0].witnesses[0].observed = observed;
+        rev.units[0].witnesses[0].occurred.0 = occurred;
+        s.commit_revision(&rev, hash([n as u8]))?;
+    }
+    i.sync(&s)?;
+    for order in ["scan", "relevance"] {
+        let frame = read(
+            &s,
+            &i,
+            "locate",
+            json!({"query":"searchable","order":order,"fields":"index","time_from":6,"time_to":10,"strict_time":true}),
+        )?;
+        assert_eq!(frame["total"], 2);
+    }
+    assert!(
+        read(&s, &i, "open", json!({"witness":1,"time_to":10}))
+            .unwrap_err()
+            .to_string()
+            .contains("time filters")
+    );
+    Ok(())
+}
+
+#[test]
+fn four_way_conflict_always_discloses_all_or_none() -> Result<()> {
+    let (_f, mut s, mut i) = Files::create()?;
+    let subject = s.subject("self")?;
+    let actor = s.tag("actor", "", b"owner")?;
+    for n in 1..=4 {
+        insert(
+            &mut s,
+            "ok",
+            &format!("claim{n}"),
+            &format!("claim {n} {}", "x".repeat(1600)),
+        )?;
+        let (seq, root) = s.current()?;
+        s.append_authority(
+            &AuthorityAction {
+                id: n,
+                known: seq + 1,
+                scope: "owner".into(),
+                subject,
+                key: "test".into(),
+                op: Op::Assert,
+                actor,
+                authority: 1,
+                policy: n,
+                basis: n,
+                value: Some(n),
+                target: None,
+                from: 0,
+                to: None,
+            },
+            root,
+        )?;
+    }
+    i.sync(&s)?;
+    let mut req =
+        json!({"subject":"self","scope":"owner","key":"test","limit":32,"valid_at":10,"length":16});
+    for (len, budget, expected) in [(16, 6000, 4), (1600, 6000, 4), (1600, 800, 0)] {
+        req["length"] = json!(len);
+        req["budget"] = json!(budget);
+        let frame = read(&s, &i, "resolve", req.clone())?;
+        assert_eq!(frame["conflict"], true);
+        assert_eq!(frame["has_visible_authority"], true);
+        let rows = frame["evidence"].as_array().unwrap();
+        assert_eq!(rows.len(), expected);
+        if expected == 0 {
+            assert_eq!(frame["reason"], "budget_truncated");
+        }
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["action"], i + 1);
+            assert_eq!(row["w"], i + 1);
+            assert_eq!(
+                row["quote_sha256"],
+                hex::encode(hash(format!("claim {} {}", i + 1, "x".repeat(1600))))
+            );
+            assert_eq!(row["text"].as_str().unwrap().is_empty(), len == 1600);
+        }
+    }
+    assert_eq!(
+        read(&s, &i, "locate", json!({"known_at":1,"query":"claim"}))?["has_visible_authority"],
+        false
+    );
+    Ok(())
+}
+
+#[test]
+fn compact_conflicts_recheck_all_dependencies_before_disclosure() -> Result<()> {
+    let (_f, mut s, mut i) = Files::create()?;
+    let docs = (1..=66)
+        .map(|n| {
+            let name = format!("doc{n}");
+            (
+                hash(&name),
+                SourceRevision::text("ok", name.as_bytes(), "1", &name),
+            )
+        })
+        .collect::<Vec<_>>();
+    s.commit_keyed_revisions(&docs)?;
+    let subject = s.subject("self")?;
+    let actor = s.tag("actor", "", b"owner")?;
+    let (seq, root) = s.current()?;
+    let claims = (1..=22)
+        .map(|n| AuthorityAction {
+            id: n,
+            known: seq + 1,
+            scope: "owner".into(),
+            subject,
+            key: "choice".into(),
+            op: Op::Assert,
+            actor,
+            authority: 1,
+            policy: 3 * n - 2,
+            basis: 3 * n - 1,
+            value: Some(3 * n),
+            target: None,
+            from: 0,
+            to: None,
+        })
+        .collect::<Vec<_>>();
+    s.append_authority_batch(&claims, root, AuthorityExpectation::default())?;
+    i.sync(&s)?;
+    let request = json!({"subject":"self","scope":"owner","key":"choice"});
+    let frame = read(&s, &i, "resolve", request.clone())?;
+    assert_eq!(frame["evidence"].as_array().unwrap().len(), 22);
+    let r: Request = serde_json::from_value(request)?;
+    let p = r.plan(&s, &["ok".into()].into())?;
+    let pending = i.prepare(&s, "resolve", &r, &p, Host::Raw, None)?;
+    let plan = s.prepare(s.logical_record(1)?)?;
+    let digest = plan.plan().digest();
+    s.revoke_with(plan, digest, &mut Managed::new(&mut i, None)?)?;
+    let mut out = vec![];
+    assert!(pending.emit(&s, &mut out).is_err());
+    assert!(out.is_empty());
+    Ok(())
+}
+
+#[test]
+fn registered_vector_v4_recovers_after_interrupted_denial() -> Result<()> {
+    struct Interrupt<'a>(Managed<'a>);
+    impl ErasureSink for Interrupt<'_> {
+        fn preflight(&mut self, p: &ErasurePlan, store: Hash) -> Result<()> {
+            self.0.preflight(p, store)
+        }
+        fn deny(&mut self, p: &ErasurePlan) -> Result<()> {
+            self.0.deny(p)?;
+            anyhow::bail!("interrupt")
+        }
+        fn purge(&mut self, p: &ErasurePlan) -> Result<Hash> {
+            self.0.purge(p)
+        }
+    }
+    let (f, mut s, mut i) = Files::create()?;
+    insert(&mut s, "ok", "one", "private")?;
+    i.sync(&s)?;
+    let plan = Request::default().plan(&s, &["ok".into()].into())?;
+    vector::append(&i, &s, &plan, None, vec![(1, vec![1., 2.])])?;
+    let v = vector::Vector::open(i.path())?;
+    assert_eq!(v.manifest().builder_version, 4);
+    let p = s.prepare(s.logical_record(1)?)?;
+    let digest = p.plan().digest();
+    assert!(
+        s.revoke_with(p, digest, &mut Interrupt(Managed::new(&mut i, None)?))
+            .is_err()
+    );
+    drop(s);
+    let db = f.0.join("canonical.db");
+    let trust = f.0.join("trust");
+    assert!(trust.join("intent").exists());
+    assert!(Store::recover(
+        &db,
+        &trust,
+        &mut Managed::new(&mut i, None)?
+    )?);
+    assert!(!trust.join("intent").exists());
+    let s = Store::open(&db, &trust, false)?;
+    i.sync(&s)?;
+    assert_eq!(s.verify()?.erased, 1);
+    assert_eq!(vector::Vector::open(i.path())?.rows(), 0);
+    Ok(())
+}
+
+#[path = "unit/wave12.rs"]
+mod wave12;

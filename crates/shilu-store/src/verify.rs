@@ -13,14 +13,27 @@ pub(crate) fn matches_schema(db: &Connection, sql: &str) -> Result<bool> {
     Ok(shape(db)? == shape(&reference)?)
 }
 
-pub(crate) fn schema(db: &Connection) -> Result<()> {
+fn canonical_shape(db: &Connection) -> Result<Vec<String>> {
+    Ok(db
+        .prepare("SELECT json_array(type,name,tbl_name,sql) FROM sqlite_schema ORDER BY type,name")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+pub(crate) fn schema(db: &Connection) -> Result<bool> {
+    let reference = Connection::open_in_memory()?;
+    reference.execute_batch(SCHEMA)?;
+    let actual = canonical_shape(db)?;
+    let enhanced = actual != canonical_shape(&reference)?;
+    if enhanced {
+        reference.execute_batch(PERF_INDEXES_V1)?;
+    }
     ensure!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 7
             && db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == 1397247031
-            && matches_schema(db, SCHEMA)?,
+            && actual == canonical_shape(&reference)?,
         "v7 schema mismatch"
     );
-    Ok(())
+    Ok(enhanced)
 }
 #[derive(Debug, Default)]
 pub struct Verified {
@@ -35,7 +48,155 @@ pub struct Verified {
     pub content_root: Hash,
     pub bindings: usize,
 }
+/// The read builder reserves only these names inside the registered projection
+/// directory. Include sidecars even when the database itself is already gone.
+pub fn rebuild_artifacts(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        meta => ensure!(meta?.is_dir(), "invalid projection directory"),
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(rest) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(".read.db.rebuild-"))
+        else {
+            continue;
+        };
+        let mut parts = rest.split('-');
+        if let (Some(pid), Some(time), None | Some("wal" | "shm" | "journal"), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+            && pid
+                .parse::<u32>()
+                .is_ok_and(|n| n > 0 && n.to_string() == pid)
+            && time.parse::<u128>().is_ok_and(|n| n.to_string() == time)
+        {
+            ensure!(
+                entry.file_type()?.is_file(),
+                "unsafe read rebuild artifact: {name:?}"
+            );
+            files.push(entry.path());
+        }
+    }
+    Ok(files)
+}
+
 impl Store {
+    /// Check a receipt against the independent waterline. Only visit the
+    /// boundary revocation and subsequent denials, never ordinary batches.
+    /// Without an authenticated floor the denial history starts at genesis.
+    pub fn verify_dependency_prefix(
+        &self,
+        prior: Option<&ProjectionManifest>,
+        top: &ProjectionManifest,
+    ) -> Result<()> {
+        use std::{
+            fs::File,
+            io::{Read, Seek, SeekFrom},
+        };
+        let mut h = identity(&self.db, &self.trust)?;
+        if let Some(p) = prior {
+            ensure!(
+                p.input_seq >= 0 && p.revocation_epoch >= 0,
+                "waterline_rollback"
+            );
+            self.check_prefix(p, top).context("waterline_rollback")?;
+            h.s = p.input_seq;
+            h.root = p.input_root;
+            h.epoch = p.revocation_epoch;
+        }
+        let mut pins = File::open(self.trust.dir.join("waterline"))?;
+        let mut check_pin = |head: &Head| -> Result<()> {
+            let offset = u64::try_from(head.s)?
+                .checked_mul(32)
+                .context("waterline size")?;
+            pins.seek(SeekFrom::Start(offset))?;
+            let mut pin = [0; 32];
+            pins.read_exact(&mut pin)?;
+            ensure!(pin == hash(head.encode()), "waterline_rollback");
+            Ok(())
+        };
+        // Include the floor's denial even on a zero-delta poll. Its hash
+        // participates in the historical head, but the plan is in SQLite.
+        let last = if h.epoch == 0 {
+            0
+        } else {
+            let (s, j) = self.db.query_row(
+                "SELECT s,journal_hash FROM revocation WHERE v=?",
+                [h.epoch],
+                |r| Ok((r.get::<_, Id>(0)?, r.get(1)?)),
+            )?;
+            ensure!(s > 0 && s <= h.s, "waterline_rollback");
+            h.journal = j;
+            s - 1
+        };
+        check_pin(&h)?;
+        let plans = self.erasures(last, top.input_seq)?;
+        let floor_seq = h.s;
+        let floor_epoch = h.epoch;
+        h.epoch = (floor_epoch - 1).max(0);
+        ensure!(
+            plans.len() as Id == top.revocation_epoch - h.epoch,
+            "waterline_rollback"
+        );
+        if plans.is_empty() {
+            return Ok(());
+        }
+        let mut journal = File::open(self.trust.dir.join("journal"))?;
+        let mut entry = [0; ENTRY];
+        h.journal = [0; 32];
+        if h.epoch > 0 {
+            journal.seek(SeekFrom::Start((h.epoch as u64 - 1) * ENTRY as u64))?;
+            journal.read_exact(&mut entry)?;
+            h.journal = hash(entry);
+        }
+        let mut proof = self.db.prepare(
+            "SELECT recorded_us,chain_root FROM revocation JOIN batch USING(s)
+             WHERE v=? AND s=? AND journal_hash=? AND op=3 AND idem=plan_hash
+             AND request_hash=plan_hash AND row_count=? AND delta_root=?",
+        )?;
+        let mut destroyed = self.db.prepare(
+            "SELECT status=1 AND destroyed_s=? AND key_bytes IS NULL
+             AND NOT EXISTS(SELECT 1 FROM piece WHERE u=unit_key.u) FROM unit_key WHERE u=?",
+        )?;
+        for plan in plans {
+            let s = plan.base.checked_add(1).context("revocation sequence")?;
+            ensure!(plan.epoch == h.epoch, "waterline_rollback");
+            if plan.epoch >= floor_epoch {
+                ensure!(s > floor_seq, "waterline_rollback");
+            }
+            journal.read_exact(&mut entry)?;
+            let digest = plan.digest();
+            ensure!(
+                self.trust.check(&entry)? == journal_message(&h, digest),
+                "revocation proof"
+            );
+
+            // The signature commits the plan. The independently pinned batch
+            // also binds the signer and all six effect rows for each target.
+            let tree = delta(&self.db, s)?;
+            h.s = s;
+            h.epoch += 1;
+            h.journal = hash(entry);
+            let (stamp, root): (Id, Hash) = proof.query_row(
+                params![h.epoch, s, h.journal, tree.count, tree.root()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            h.root = chain(plan.root, s, stamp, 3, digest, digest, &tree);
+            ensure!(h.root == root, "revocation chain");
+            check_pin(&h)?;
+            for u in plan.targets {
+                ensure!(
+                    destroyed.query_row([s, u], |r| r.get::<_, bool>(0))?,
+                    "revived unit"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Read-only full inspection under one consistent snapshot.
     pub fn verify(&self) -> Result<Verified> {
         let gate = std::fs::File::open(self.trust.dir.join("journal"))?;
@@ -63,13 +224,12 @@ impl Store {
             "foreign key"
         );
         let mut h = identity(&tx, &self.trust)?;
-        let journal = self.trust.entries()?;
-        let pins = std::fs::read(self.trust.dir.join("waterline"))?;
-        let mut pins = Decoder(&pins);
-        ensure!(
-            pins.take(32) == Some(hash(h.encode()).as_slice()),
-            "genesis waterline"
-        );
+        use std::io::{BufReader, Read};
+        let mut journal = BufReader::new(std::fs::File::open(self.trust.dir.join("journal"))?);
+        let mut pins = BufReader::new(std::fs::File::open(self.trust.dir.join("waterline"))?);
+        let mut pin = [0; 32];
+        pins.read_exact(&mut pin)?;
+        ensure!(pin == hash(h.encode()), "genesis waterline");
         let mut erased = BTreeMap::new();
         let mut st = tx.prepare("SELECT * FROM batch ORDER BY s")?;
         let mut rows = st.query([])?;
@@ -92,9 +252,9 @@ impl Store {
                         && root == h.root
                         && signer == hash(self.trust.public)
                 );
-                let entry = journal
-                    .get(h.epoch as usize * ENTRY..v as usize * ENTRY)
-                    .context("missing revocation")?;
+                let mut bytes = [0; ENTRY];
+                journal.read_exact(&mut bytes)?;
+                let entry = &bytes;
                 ensure!(
                     self.trust.check(entry)? == journal_message(&h, digest) && hash(entry) == j,
                     "revocation proof"
@@ -122,10 +282,8 @@ impl Store {
             h.root = chain(h.root, s, row.get(1)?, op, row.get(3)?, row.get(4)?, &t);
             ensure!(h.root == row.get::<_, Hash>(7)?, "chain_root {s}");
             h.s = s;
-            ensure!(
-                pins.take(32) == Some(hash(h.encode()).as_slice()),
-                "waterline {s}"
-            );
+            pins.read_exact(&mut pin)?;
+            ensure!(pin == hash(h.encode()), "waterline {s}");
         }
         self.trust.check_head(&h)?;
         let mut report = Verified {
@@ -209,6 +367,13 @@ impl Store {
         ensure!(next.is_none() && erased.is_empty());
         report.content_root = content.root();
         if caches {
+            let path = database_path(Path::new(self.db.path().context("database path")?))?;
+            if let Some(file) = rebuild_artifacts(&path.with_added_extension("read"))?.first() {
+                bail!(
+                    "orphaned read rebuild artifact: {}. Run index --rebuild",
+                    file.display()
+                );
+            }
             memo::verify_caches(self, &h)?;
         }
         Ok(report)

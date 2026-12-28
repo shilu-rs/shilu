@@ -157,9 +157,18 @@ impl Store {
     }
 
     fn material(&self, cap: &CapabilityToken, ws: &[Id]) -> Result<Option<Material>> {
+        self.material_for(cap, ws, MAX_INPUTS)
+    }
+
+    fn material_for(
+        &self,
+        cap: &CapabilityToken,
+        ws: &[Id],
+        limit: usize,
+    ) -> Result<Option<Material>> {
         ensure!(
-            (1..=MAX_INPUTS).contains(&ws.len()),
-            "expected 1..32 witnesses"
+            (1..=limit).contains(&ws.len()),
+            "expected 1..{limit} witnesses"
         );
         let mut proof = Vec::new();
         let mut units = BTreeMap::new();
@@ -199,6 +208,49 @@ impl Store {
         proof.sort_by_key(|p| (p.u, p.w));
         let root = proof_root(&proof);
         Ok(Some(Material { proof, units, root }))
+    }
+
+    /// Detached, host-owned projection payloads never enter memo.db, view or
+    /// search. Kind zero is disjoint from every persisted memo kind. Bind the
+    /// ciphertext to the exact dependency version and ALL supporting units.
+    pub fn detached_memo(
+        &self,
+        cap: &CapabilityToken,
+        theta: Hash,
+        ws: &[Id],
+        data: Vec<u8>,
+        open: bool,
+        consume: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let _gate = self.memo_gate(cap)?;
+        let mut data = Zeroizing::new(data);
+        let m = self
+            .material_for(cap, ws, 65536)?
+            .context("memo dependency unavailable")?;
+        let (cipher, aad) = m.cipher(cap, theta, 0)?;
+        if open {
+            ensure!(data.len() >= 28, "short detached memo");
+            let (nonce, payload) = data.split_at_mut(12);
+            let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| anyhow!("nonce"))?;
+            let text = cipher
+                .open_in_place(nonce, Aad::from(aad.0), payload)
+                .map_err(|_| anyhow!("invalid detached memo"))?;
+            consume(text)
+        } else {
+            let mut nonce = [0; 12];
+            SystemRandom::new()
+                .fill(&mut nonce)
+                .map_err(|_| anyhow!("entropy unavailable"))?;
+            cipher
+                .seal_in_place_append_tag(
+                    Nonce::assume_unique_for_key(nonce),
+                    Aad::from(aad.0),
+                    &mut *data,
+                )
+                .map_err(|_| anyhow!("memo encryption"))?;
+            data.splice(..0, nonce);
+            consume(&data)
+        }
     }
 
     pub fn seal(

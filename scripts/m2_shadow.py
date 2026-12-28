@@ -61,7 +61,8 @@ def scale():
 def erase():
     gate("vectors", "run")
     gate("register", "run")
-    for case in ["pack-2209", "repeat-19"]:
+    clone(shadow / "ERASURE_PROOF.json", e / "ERASURE_PROOF.json")
+    for case in ["pack", "repeat"]:
         clone(e / "run", e / case)
         gate("gate02", case, case)
 

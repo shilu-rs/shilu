@@ -152,3 +152,42 @@ def test_sparse_pdf_table_keeps_zero_and_extra_columns():
     page = SimpleNamespace(find_tables=lambda: [table])
     block, = _tables(page, 1, "digest", (), [])
     assert "Key: A | Column 2: 0 | Column 3: extra" in block.text
+
+
+def test_pptx_quote_hashes_match_legacy_serialization():
+    from shilu_parsers.pptx_parser import to_revision_records
+
+    records = to_revision_records(parse_pptx(_pptx_bytes()))
+    assert [r["quote_sha256"] for r in records] == [
+        "c6fb0a14e8d172cd192a5a2b8e14369013752ee1758e143f3c3050864f522e62",
+        "e1f37eb87fb1229dc34610dec208fae1027bacc8215b193c10a879b87163194e",
+        "2793d105cf34d34bda3f1e8d4bcb09beb3f8852bcd1f5fef490c05ef5401e084",
+        "9ad56c9da3d3eee8a6305deedac9e24a078453887d720d3be01c6ecdabf92585",
+        "5f4b200af16eb81f64f0817eb6115e50e53004e830e08f45f17556ba49206d06",
+        "bfd2edbf230aae90350f2a9b45a376da379b008e3eca254396800aea0e3db511",
+        "a1400f9d3dba2bf41731b3b02d3645a0e610aeecdd1444887eb05a6b85ff9e49",
+    ]
+
+
+def test_pdf_broken_table_keeps_original_quote_and_reads_layout_once(monkeypatch):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from shilu_parsers import pdf_parser
+
+    class FailedTable:
+        bbox = (0, 0, 10, 10)
+
+        def extract(self):
+            raise IndexError("incomplete cells")
+
+    page = SimpleNamespace(find_tables=lambda: [FailedTable()])
+    calls = []
+    def layout(p):
+        calls.append(p)
+        return {"blocks": [{"bbox": (1, 1, 5, 5), "lines": [{"spans": [{"text": "Original"}]}]}]}
+
+    monkeypatch.setattr(pdf_parser, "_pdf_document", lambda raw: ([page], "pymupdf"))
+    monkeypatch.setattr(pdf_parser, "_text_layout", layout)
+    row, = to_revision_records(parse_pdf(b"fixture"))
+    assert calls == [page]
+    assert row["quote_sha256"] == sha256(b"[Page 1] Original").hexdigest()

@@ -10,15 +10,14 @@ _HOST = re.compile(
     r"\[(?:session[ _-](?:wake(?:up)?|resume|start)|会话唤醒)\b)", re.I,
 )
 _WRAPPER = re.compile(
-    r"\s*(?:<t3_code_instructions>.*?</t3_code_instructions>\s*)?"
-    r"<user_request>(.*?)</user_request>\s*"
+    r"\s*(?:<(?P<hdr>t3_code_instructions|environment_context|system)>.*?</(?P=hdr)>\s*)*"
+    r"<user_request>(?P<body>.*?)</user_request>\s*"
     r"(?:<runtime_info>.*?</runtime_info>\s*)?", re.I | re.S,
 )
 _TOOL_TAG = re.compile(
     r"<(/?)(tool_output|tool_result|function_call_output|tool_call|tool_use|function_call)\b[^>]*>",
     re.I,
 )
-
 
 def _without_outputs(text):
     """Drop nested output blocks. An unclosed block consumes the remainder."""
@@ -36,17 +35,12 @@ def _without_outputs(text):
         kept.append(text[cursor:])
     return "".join(kept)
 
-
 _ATTACHMENT = re.compile(r"@(?:file|url):", re.I)
-_CALLS = {"tool_call", "tool_use", "function_call"}
+_CALLS = ("tool_call", "tool_use", "function_call")
 _OUTPUTS = {"tool", "tool_output", "tool_result", "function_call_output", "function"}
 
-
 def _short(value, limit):
-    if not isinstance(value, str):
-        return ""
-    return value.strip().split("\n", 1)[0][:limit]
-
+    return value.strip().split("\n", 1)[0][:limit] if isinstance(value, str) else ""
 
 def _call(block):
     call = block.get("function", block)
@@ -61,7 +55,6 @@ def _call(block):
         target = args.get("target") or args.get("path") or args.get("query")
     return {"name": name, "target": _short(target, 100)}
 
-
 def _project_text(text, role, result):
     if not isinstance(text, str):
         return
@@ -69,7 +62,7 @@ def _project_text(text, role, result):
     if role == "user":
         wrapped = _WRAPPER.fullmatch(text)
         if wrapped and text.casefold().count("<user_request>") == 1 and text.casefold().count("</user_request>") == 1:
-            text = wrapped[1]
+            text = wrapped["body"]
         if _HOST.match(text) or re.search(r"</?(?:user_request|system_message)\b", text, re.I):
             return
     # With no explicit end delimiter the rest of this block is untrusted.
@@ -83,7 +76,6 @@ def _project_text(text, role, result):
         text = text[:marker.start()]
     if text.strip():
         result["content"].append(text.strip())
-
 
 def filter_for_rightbrain(turn):
     """Return None for dropped turns. Only content can be attributed to role."""
@@ -125,10 +117,7 @@ def filter_for_rightbrain(turn):
             result["tool_calls"].append(projected)
     result.pop("attachment_open", None)
     result["content"] = "\n".join(result["content"])
-    if result["content"] or result["external_reference"] or result["tool_calls"]:
-        return result
-    return None
-
+    return result if result["content"] or result["external_reference"] or result["tool_calls"] else None
 
 def _identity(item):
     path = item.get("normalized_path") or item.get("path")
@@ -146,26 +135,21 @@ def _identity(item):
     if isinstance(domain, str) and domain.strip():
         return path, digest.lower(), domain, scope
 
-
 def dedupe_seen_instructions(items, loaded_files):
     """File-backed items carry a full-file hash or full content and scope.
 
     Missing provenance cannot prove duplication. Preserve such increments
     and unrelated channels in their original order.
     """
-    seen = set()
-    for source in loaded_files:
-        key = _identity(source)
-        if key and posixpath.basename(key[0]) in ("AGENTS.md", "CURRENT.md"):
-            seen.add(key)
+    seen = {key for source in loaded_files if (key := _identity(source))
+            and posixpath.basename(key[0]) in ("AGENTS.md", "CURRENT.md")}
     kept = []
     for item in items:
-        if item.get("kind", item.get("type")) in ("handoff", "profile"):
-            key = _identity(item)
-            if key:
-                if key in seen:
-                    continue
-                seen.add(key)
+        tracked = item.get("kind", item.get("type")) in ("handoff", "profile")
+        if tracked and (key := _identity(item)):
+            if key in seen:
+                continue
+            seen.add(key)
         kept.append(item)
     return kept
 

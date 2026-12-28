@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "operation": "resolve",
+  "request": {
+    "scope": "team",
+    "subject": "travel",
+    "key": "route",
+    "budget": 1200,
+    "valid_at": 1
+  },
+  "frame": {
+    "body_bytes_decrypted": 1204,
+    "conflict": true,
+    "cursor": "f1f3c8f5f31849e8f4dfdd28e26687c61bfc0952467b494222f077c1d1293ef8",
+    "evidence": [
+      {
+        "action": 1,
+        "authority": 1,
+        "challenged": false,
+        "quote_sha256": "469c88cf127c8d885751c9687647e1cf414e3ab44f887eec7e190bd019458c89",
+        "text": "",
+        "w": 1
+      },
+      {
+        "action": 2,
+        "authority": 1,
+        "challenged": false,
+        "quote_sha256": "1a63fca98dbd61fceff76dcdc1743c7b755f1e7c9d4c5786a35e34af4f8077f8",
+        "text": "",
+        "w": 2
+      }
+    ],
+    "external_coverage": "unknown",
+    "has_visible_authority": true,
+    "metadata_bytes_decrypted": 80,
+    "pieces": 1,
+    "reason": "blocked_by_policy_or_conflict",
+    "revocation_epoch": 0,
+    "searchable_s": 4,
+    "unknown_after_erasure": false,
+    "unknown_count": 0
+  },
+  "expect": {
+    "accept": true,
+    "conflict": true,
+    "quotable": false,
+    "open_witnesses": [
+      1,
+      2
+    ]
+  },
+  "reject_mutations": [
+    {
+      "pointer": "/conflict",
+      "replace": false
+    },
+    {
+      "pointer": "/evidence/0/w",
+      "replace": 0
+    },
+    {
+      "pointer": "/evidence/1/action",
+      "replace": null
+    },
+    {
+      "pointer": "/evidence/1/quote_sha256",
+      "replace": "short"
+    },
+    {
+      "pointer": "/evidence/0/challenged",
+      "replace": 1
+    },
+    {
+      "pointer": "/evidence/0/text",
+      "replace": "invented"
+    },
+    {
+      "pointer": "/evidence/0/authority",
+      "remove": true
+    }
+  ]
+}

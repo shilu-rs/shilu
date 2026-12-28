@@ -13,6 +13,9 @@ pub struct EvidenceCoordinates {
     pub family_kind: String,
     pub source_order: Option<i64>,
     pub native_key: Option<String>,
+    pub speaker: &'static str,
+    pub origin_channel: String,
+    pub tz_offset_min: Option<Id>,
     pub actor: Option<String>,
     pub audience: Vec<String>,
     pub forward_origin: Option<String>,
@@ -22,6 +25,7 @@ fn coordinates(private: &[u8]) -> EvidenceCoordinates {
     let Ok(Value::Object(value)) = serde_json::from_slice(private) else {
         return EvidenceCoordinates {
             family_kind: "opaque".into(),
+            speaker: "import",
             ..Default::default()
         };
     };
@@ -56,6 +60,27 @@ fn coordinates(private: &[u8]) -> EvidenceCoordinates {
         }
     }
     EvidenceCoordinates {
+        speaker: match value
+            .get("speaker")
+            .and_then(Value::as_str)
+            .or(actor.as_deref())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "user" | "owner" => "user",
+            "assistant" => "assistant",
+            "agent" | "agent_write" => "agent_write",
+            _ => "import",
+        },
+        origin_channel: value
+            .get("origin_channel")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase(),
+        tz_offset_min: value.get("tz_offset_min").and_then(Value::as_i64),
         family_kind,
         source_order: value.get("source_order").and_then(Value::as_i64),
         native_key: value
@@ -90,10 +115,14 @@ pub struct Document<'a> {
     pub family_kind: String,
     pub source_order: Option<i64>,
     pub native_key: Option<String>,
+    pub speaker: &'static str,
+    pub origin_channel: String,
+    pub tz_offset_min: Option<Id>,
     pub actor: Option<String>,
     pub audience: Vec<String>,
     pub forward_origin: Option<String>,
     pub bytes: &'a [u8],
+    pub spans: Vec<envelope::Injection>,
 }
 pub struct Bound {
     pub id: Id,
@@ -104,6 +133,15 @@ pub struct Bound {
     pub from: Option<Id>,
     pub to: Option<Id>,
 }
+#[derive(Default)]
+pub struct Waterline {
+    pub namespaces: Vec<String>,
+    pub visible_units: usize,
+    pub latest_observed_us: Option<Id>,
+    pub latest_occurred_us: Option<Id>,
+    pub observed_date: Option<String>,
+}
+
 pub struct Info {
     pub u: Id,
     pub r: Id,
@@ -145,6 +183,74 @@ pub struct Part {
     pub metadata: usize,
 }
 impl Store {
+    fn visible_names(&self, p: &ReadPlan) -> Result<String> {
+        let mut scopes = vec![];
+        if self.domain()? == p.physical_domain && p.capability == "local" {
+            for ns in &p.namespaces {
+                if p.allowed_ownership_set.contains(&hash(ns)) {
+                    scopes.push(ns);
+                }
+            }
+        }
+        Ok(serde_json::to_string(&scopes)?)
+    }
+
+    /// History exists, not necessarily a currently effective or unchallenged decision.
+    /// Require every dependency of a visible assertion, even at historical cuts.
+    pub fn has_visible_authority(&self, p: &ReadPlan) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(
+            SELECT 1 FROM authority_action a WHERE a.op=1 AND a.authority>0 AND a.s<=?1 AND
+            (SELECT count(*) FROM witness w JOIN revision r USING(r) JOIN unit_key k USING(u)
+             WHERE w.w IN (a.policy_w,a.basis_w,a.value_w) AND k.status=0 AND w.s<=?1
+             AND r.access_label='local' AND r.namespace IN (SELECT value FROM json_each(?2)))
+            = 1 + (a.basis_w<>a.policy_w) + (a.value_w NOT IN (a.policy_w,a.basis_w)))",
+            )?
+            .query_row(params![p.known_at, self.visible_names(p)?], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// Same live scope as waterline, without aggregating or opening any payload.
+    pub fn has_visible_units(&self, p: &ReadPlan) -> Result<bool> {
+        Ok(self.db.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM witness w JOIN unit_key k USING(u) JOIN revision r USING(r)
+             WHERE w.s<=?1 AND k.status=0 AND r.access_label='local'
+             AND r.namespace IN (SELECT value FROM json_each(?2)))")?
+            .query_row(params![p.known_at, self.visible_names(p)?], |row| row.get(0))?)
+    }
+
+    pub fn visible_counts(&self, p: &ReadPlan, ns: &str) -> Result<(Id, Id)> {
+        ensure!(
+            p.namespaces.contains(ns)
+                && p.allowed_ownership_set.contains(&hash(ns))
+                && p.capability == "local"
+        );
+        Ok(self.db.prepare_cached("SELECT count(*),count(DISTINCT u) FROM revision r JOIN witness w USING(r) JOIN unit_key k USING(u) WHERE r.namespace=? AND r.access_label=? AND w.s<=? AND k.status=0")?.query_row(params![ns,p.capability,p.known_at],|r|Ok((r.get(0)?,r.get(1)?)))?)
+    }
+    pub fn waterline(&self, p: &ReadPlan) -> Result<Waterline> {
+        let mut totals = Waterline::default();
+        let mut stmt=self.db.prepare("SELECT r.namespace,count(DISTINCT w.u),max(nullif(w.observed_us,0)),max(w.occurred_from)
+            FROM witness w JOIN unit_key k USING(u) JOIN revision r USING(r)
+            WHERE w.s<=?1 AND k.status=0 AND r.access_label='local'
+            AND r.namespace IN (SELECT value FROM json_each(?2)) GROUP BY r.namespace ORDER BY r.namespace")?;
+        let mut rows = stmt.query(params![p.known_at, self.visible_names(p)?])?;
+        while let Some(row) = rows.next()? {
+            totals.namespaces.push(row.get(0)?);
+            totals.visible_units += row.get::<_, usize>(1)?;
+            totals.latest_observed_us = totals.latest_observed_us.max(row.get(2)?);
+            totals.latest_occurred_us = totals.latest_occurred_us.max(row.get(3)?);
+        }
+        totals.observed_date = self.db.query_row(
+            "SELECT date(?1 / 1000000 - (?1 % 1000000 < 0),'unixepoch')",
+            [totals.latest_observed_us],
+            |r| r.get(0),
+        )?;
+        Ok(totals)
+    }
+
     pub fn domain(&self) -> Result<Hash> {
         Ok(self
             .db
@@ -237,6 +343,21 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(Into::into)
+    }
+
+    /// Append containers group independent records. A subsequent revision
+    /// supersedes a member only when it writes that same logical record.
+    pub fn member_is_latest(&self, w: Id, cut: Id) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT NOT EXISTS (
+                SELECT 1 FROM unit n JOIN revision v ON v.r=n.r
+                WHERE n.logical_record=u.logical_record AND n.r>w.r AND n.s<=?2
+                  AND v.namespace=r.namespace AND v.source=r.source
+             ) FROM witness w JOIN unit u USING(u) JOIN revision r ON r.r=w.r WHERE w.w=?1",
+            )?
+            .query_row([w, cut], |row| row.get(0))?)
     }
 
     /// Same cut and liveness as revision_at, restricted to candidate namespaces.
@@ -385,12 +506,15 @@ impl Store {
                 continue;
             }
             let u = row.get(1)?;
-            if cached.as_ref().is_none_or(|(prev, _, _)| *prev != u) {
+            if cached.as_ref().is_none_or(|(prev, _, _, _)| *prev != u) {
                 let opened = payload::decrypt(&self.db, &id, u, &mut dec)?;
                 let coords = coordinates(&opened.private);
-                cached = Some((u, opened, coords));
+                let spans = std::str::from_utf8(&opened.bytes)
+                    .map(envelope::detect_injection_spans)
+                    .unwrap_or_default();
+                cached = Some((u, opened, coords, spans));
             }
-            let (_, x, coords) = cached.as_ref().unwrap();
+            let (_, x, coords, spans) = cached.as_ref().unwrap();
             let a: usize = row.get(13)?;
             let b: usize = row.get(14)?;
             let mut off = 0;
@@ -418,6 +542,10 @@ impl Store {
                 family_kind: coords.family_kind.clone(),
                 source_order: coords.source_order,
                 native_key: coords.native_key.clone(),
+                speaker: coords.speaker,
+                origin_channel: coords.origin_channel.clone(),
+                tz_offset_min: coords.tz_offset_min,
+                spans: envelope::relative(spans, off, b - a).collect(),
                 actor: coords.actor.clone(),
                 audience: coords.audience.clone(),
                 forward_origin: coords.forward_origin.clone(),
@@ -451,12 +579,73 @@ impl Store {
         &self,
         last: Id,
         top: Id,
-        mut f: impl FnMut(AuthorityAction) -> Result<()>,
+        f: impl FnMut(AuthorityAction) -> Result<()>,
     ) -> Result<()> {
         let mut st = self
             .db
             .prepare("SELECT * FROM authority_action INDEXED BY actions_s WHERE s>? AND s<=?")?;
-        let mut rows = st.query([last, top])?;
+        Self::each_action(st.query([last, top])?, f)
+    }
+
+    /// Check all adjacent commit times without charging unrelated batches
+    /// against a receipt's slot replay budget.
+    pub fn ordered_clock(&self, issued: Id, head: Id, now: Id) -> Result<bool> {
+        self.visit_ordered_clock(issued, head, now, |_, _| {})
+    }
+
+    /// Visit batches in sequence order. Discard all observations on a failed check.
+    pub fn visit_ordered_clock(
+        &self,
+        issued: Id,
+        head: Id,
+        now: Id,
+        mut visit: impl FnMut(Id, Id),
+    ) -> Result<bool> {
+        let mut st = self.db.prepare_cached(
+            "SELECT s, recorded_us FROM batch WHERE s BETWEEN ? AND ? ORDER BY s",
+        )?;
+        let mut rows = st.query([issued, head])?;
+        let mut previous = 0;
+        for seq in issued..=head {
+            let Some(row) = rows.next()? else {
+                return Ok(false);
+            };
+            let stamp: Id = row.get(1)?;
+            if row.get::<_, Id>(0)? != seq || stamp <= 0 || stamp < previous || stamp > now {
+                return Ok(false);
+            }
+            visit(seq, stamp);
+            previous = stamp;
+        }
+        Ok(true)
+    }
+
+    pub fn recorded_us(&self, seq: Id) -> Result<Option<Id>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT recorded_us FROM batch WHERE s=?")?
+            .query_row([seq], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// Restrict receipt replay before materializing actions in the reader.
+    pub fn slot_actions(
+        &self,
+        scope: &str,
+        subject: Hash,
+        key: &str,
+        top: Id,
+        f: impl FnMut(AuthorityAction) -> Result<()>,
+    ) -> Result<()> {
+        let mut st = self.db.prepare_cached(
+            "SELECT * FROM authority_action WHERE scope=? AND subject=? AND key=? AND s<=? ORDER BY s,a")?;
+        Self::each_action(st.query(params![scope, subject, key, top])?, f)
+    }
+
+    fn each_action(
+        mut rows: rusqlite::Rows<'_>,
+        mut f: impl FnMut(AuthorityAction) -> Result<()>,
+    ) -> Result<()> {
         while let Some(r) = rows.next()? {
             let op = match r.get::<_, Id>(5)? {
                 1 => Op::Assert,
@@ -644,9 +833,9 @@ impl Store {
             identity(&self.db, &self.trust)?.id,
             &info,
             w,
-            offset,
-            len.min(info.len - offset),
+            (offset, len.min(info.len - offset)),
             route,
+            &mut self.decoder.borrow_mut(),
         )
     }
     /// Lock the stable journal inode, not a replaceable checkpoint. Never open
@@ -675,5 +864,18 @@ impl Store {
         out.write_all(frame)?;
         out.flush()?;
         Ok(())
+    }
+}
+
+impl Store {
+    /// Non-content revocation proof. Unknown identifiers are never tombstones.
+    pub fn witness_erased(&self, w: Id) -> Result<bool> {
+        let (status, seq): (Id, Option<Id>) = self.db.query_row(
+            "SELECT status,destroyed_s FROM witness JOIN unit_key USING(u) WHERE w=?",
+            [w],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(matches!((status, seq), (0, None) | (1, Some(1..))));
+        Ok(status == 1)
     }
 }

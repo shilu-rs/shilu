@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "shilu-rightbrain"
-version = "0.3.3"
-description = "Deterministic, privacy-preserving Shilu OSS right-brain projection"
+version = "0.4.0"
+description = "Scoped evidence reading, projection and receipt checks for Shilu"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

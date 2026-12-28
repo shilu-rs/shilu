@@ -1,5 +1,4 @@
 """Byte-aware selection over already-visible, fully framed originals."""
-
 from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256

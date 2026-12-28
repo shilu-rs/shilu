@@ -1,5 +1,4 @@
 """Attested, two-hop read-first SDK. A caller supplies only the model transport."""
-
 import base64
 import json
 from ._query_session import _CALLS, EvidenceChanged, _Pinned, _Scoped

@@ -1,5 +1,4 @@
 """Exact owner controls. A prefixed payload is never itself a session control."""
-
 import re
 
 _ON = {"开启无痕模式", "进入无痕模式", "开启无痕", "无痕模式", "本次无痕", "接下来无痕", "别读旧偏好也别记", "incognito on", "enable incognito"}
@@ -16,9 +15,8 @@ def strip_incognito_prefix(msg: str) -> tuple[bool, str]:
 
 def is_incognito_active(state, *, now_ns=None) -> bool:
     """The session policy persists. Only the shared-service lease may expire."""
-    if not isinstance(state,dict) or state.get("incognito") is not True:
-        return False
-    return now_ns is None or _leased(state,now_ns,86400)
+    return (isinstance(state, dict) and state.get("incognito") is True
+            and (now_ns is None or _leased(state, now_ns, 86400)))
 
 def _leased(state, now_ns, seconds):
     stamp=state.get("saved_at_ns")

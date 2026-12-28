@@ -1,29 +1,10 @@
 """Directory-local availability of ordinary neighbors, without opening full turns."""
-
 import codecs
 import re
 from ._query_session import EvidenceChanged
 from ._turn_window import CENTERS, RADIUS, _group, _prefix, _route, _window, adjacent, verify_turn
 from .privacy import sanitize_evidence as sanitize_capture_text
 from .signals import live_original
-
-class _Limit(Exception):
-    """A partial window is never evidence."""
-
-class _Budget:
-    def __init__(self, session):
-        self.session = session
-        self.remaining = 2 * CENTERS
-
-    @property
-    def unknown_after_erasure(self):
-        return self.session.unknown_after_erasure
-
-    def request(self, op, **kwargs):
-        if not self.remaining:
-            raise _Limit
-        self.remaining -= 1
-        return self.session.request(op, **kwargs)
 
 def _usable(session, row):
     w = row["w"]
@@ -116,19 +97,18 @@ def _merge_window_proof(existing, incoming):
 
 def eligible(session, ids: list[int], delivered: set[int], *, proofs=None) -> dict[int, list[int]]:
     """Probe at most three centers and six pages. Keep windows independent and propagate proof failures."""
-    budget = _Budget(session)
+    pages = iter(range(2 * CENTERS))
     result, probes = {}, 0
     for w in dict.fromkeys(ids[:12]):
-        if probes >= CENTERS or not budget.remaining:
+        if probes >= CENTERS:
             break
         if type(w) is not int or w not in session.opened or w in session.excluded:
             continue
         if not _possible(session, w, delivered):
             continue
         probes += 1
-        try:
-            rows = _window(budget, w, RADIUS)
-        except _Limit:
+        rows = _window(session, w, RADIUS, pages=pages)
+        if rows is None:
             break
         if (unseen := _unread(session, rows, w, delivered)):
             if proofs is not None:

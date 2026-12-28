@@ -1,5 +1,4 @@
 """Short-lived activity in a host-provided exclusive, atomic private store. Never persist message contents."""
-
 import re
 from hashlib import sha256
 from time import time_ns
@@ -86,9 +85,8 @@ class TurnPulse:
             else:
                 line = f"【Shilu】同仓另一活跃会话 {age} 秒前有新讨论，请先核验最新进展。"
             result = emit(line)
-            if result is False:
-                return result
-            state["entries"] = [e for e in entries if (e["area"], e["sid"], e["kind"]) != (area, sid, "read")]
-            state["entries"].append(dict(area=area, sid=sid, at=now, seq=latest["seq"], kind="read", value=None))
-            self.save(state)
+            if result is not False:
+                state["entries"] = [e for e in entries if (e["area"], e["sid"], e["kind"]) != (area, sid, "read")]
+                state["entries"].append(dict(area=area, sid=sid, at=now, seq=latest["seq"], kind="read", value=None))
+                self.save(state)
             return result

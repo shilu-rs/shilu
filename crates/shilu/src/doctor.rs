@@ -58,7 +58,7 @@ fn open(db: &Path, trust: &Path) -> Result<(Store, ProjectionManifest)> {
         ensure!(trust.join(name).symlink_metadata()?.is_file());
     }
     let store = Store::open(db, trust, false)?;
-    let head = store.manifest(VERSION)?;
+    let head = store.manifest(LEXICAL_VERSION)?;
     Ok((store, head))
 }
 
@@ -246,7 +246,7 @@ fn inspect(db: &Path, trust: &Path, grants: Names, opts: Options) -> Outcome<()>
         memo(&sealed, &store, &plan, &opts),
     )?;
     let report = json!({
-        "ok":true, "binding":"ok", "integrity":"ok", "domain":domain,
+        "ok":true,"encryption_posture":{"key_location":"same_file","backup_encryption_recommended":true},"extensions":shilu_host::profile::extensions(), "binding":"ok", "integrity":"ok", "domain":domain,
         "waterline":verified.seq, "bindings":verified.bindings, "live":verified.live,
         "erasure":{"epoch":head.revocation_epoch, "erased":erased},
         "projection":projection, "memo":memo,
@@ -269,9 +269,75 @@ const CHANGED: Failure = Failure {
 
 pub(crate) fn run(db: &Path, trust: &Path, grants: Names, opts: Options) -> Result<ExitCode> {
     if let Err(f) = inspect(db, trust, grants, opts) {
-        let report = json!({"ok":false,"check":f.check,"action":f.action});
+        let report = json!({"ok":false,"encryption_posture":{"key_location":"same_file","backup_encryption_recommended":true},"extensions":shilu_host::profile::extensions(),"check":f.check,"action":f.action});
         writeln!(io::stdout().lock(), "{report}")?;
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Format {
+    Line,
+    Json,
+}
+
+pub(crate) fn waterline(db: &Path, trust: &Path, grants: Names, format: Format) -> Result<()> {
+    ensure!(
+        metadata(&trust.join("append"))?.is_none() && metadata(&trust.join("intent"))?.is_none()
+    );
+    let (store, head) = open(db, trust)?;
+    domain(
+        &store,
+        trust,
+        &head,
+        &Options {
+            memo_id: None,
+            expected_domain: None,
+        },
+    )?;
+    let (sealed, local) = shilu_store::memo::paths(db);
+    database(&sealed)?;
+    database(&local)?;
+    let plan = Request::default().plan(&store, &grants)?;
+    let dir = location(db);
+    if let Some(stat) = metadata(&dir)? {
+        ensure!(stat.is_dir());
+    }
+    if database(&dir.join("read.db"))? {
+        let index = Index::open_reader(&dir)?;
+        ensure!(index.current_reader(&store)?);
+        index.check_visible_counts(&store, &plan)?;
+    } else {
+        ensure!(head.input_seq == 0);
+    }
+    let w = store.waterline(&plan)?;
+    let authority = store.has_visible_authority(&plan)?;
+    let line = match format {
+        Format::Json => json!({
+            "visible_units": w.visible_units,
+            "latest_observed_us": w.latest_observed_us,
+            "latest_occurred_us": w.latest_occurred_us,
+            "namespaces": w.namespaces,
+            "has_visible_authority": authority,
+            "searchable_s": head.input_seq,
+            "committed_s":head.input_seq,"verified":false,
+        })
+        .to_string(),
+        Format::Line => format!(
+            "Shilu · {} visible units · latest observed {} · {} namespaces · authority {} · committed_s={} searchable_s={} verified=false",
+            w.visible_units,
+            w.observed_date.as_deref().unwrap_or("unknown"),
+            w.namespaces.len(),
+            if authority { "present" } else { "none" },
+            head.input_seq,
+            head.input_seq
+        ),
+    };
+    store.final_disclosure(
+        &head,
+        &[],
+        format!("{line}\n").as_bytes(),
+        &mut io::stdout().lock(),
+    )
 }

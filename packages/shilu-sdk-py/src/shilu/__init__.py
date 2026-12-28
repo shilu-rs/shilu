@@ -8,11 +8,14 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
-__all__ = ["Answer", "Evidence", "Memory", "ShiluError", "resolve_binary"]
+__all__ = ["Answer", "Evidence", "Memory", "ShiluError", "resolve_binary", "check_exit"]
 
 
 class ShiluError(RuntimeError):
@@ -62,6 +65,91 @@ class Answer:
 Reader = Callable[[str, list[Evidence]], str | dict]
 
 
+def check_exit(result: dict | list[dict]) -> int:
+    """Map a receipt or chain to the CLI exit contract, failing closed."""
+    rows = result if isinstance(result, list) else [result]
+    if any(not isinstance(row, dict) or row.get("status") not in ("VALID", "INVALIDATED", "MUST_REREAD")
+           or row.get("reusable") is not (row["status"] == "VALID") for row in rows):
+        return 3
+    return int(any(not row["reusable"] for row in rows))
+
+
+def _prefix(mark):
+    _check(all(type(mark[k]) is int and 0 <= mark[k] < 2**53 for k in ("head_seq", "revocation_epoch"))
+           and re.fullmatch("[0-9a-f]{64}", mark["head_root"]))
+    return [mark["head_seq"], mark["head_root"], mark["revocation_epoch"]]
+
+
+def _number(n):
+    return type(n) is int and 0 <= n < 2**53
+
+
+def _wire(raw):
+    # Native frames and floors carry only integer numeric tokens.
+    def integer(token):
+        _check(re.fullmatch(r"-?[0-9]{1,16}", token))
+        value = int(token)
+        _check(abs(value) < 2**53)
+        return value
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            _check(key not in result)
+            result[key] = value
+        return result
+
+    return json.loads(raw, object_pairs_hook=unique, parse_int=integer, parse_float=integer, parse_constant=integer)
+
+
+def _frame_proof(frame, index_only):
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value)
+
+    _check(isinstance(frame, dict) and digest(frame.get("cursor"))
+           and all(_number(frame.get(k)) for k in ("searchable_s", "revocation_epoch",
+                   "body_bytes_decrypted", "metadata_bytes_decrypted", "pieces"))
+           and all(type(frame.get(k)) is bool for k in ("unknown_after_erasure", "conflict"))
+           and "reason" in frame and frame["reason"] in (None, "weak_relevance", "no_evidence",
+                                                       "blocked_by_policy_or_conflict", "budget_truncated")
+           and isinstance(frame.get("evidence"), list)
+           and all(k not in frame or type(frame[k]) is bool for k in ("exhausted", "prefix_verified"))
+           and all(k not in frame or _number(frame[k]) for k in ("total", "unknown_count"))
+           and (frame.get("next_start") is None or _number(frame["next_start"])))
+    for row in frame["evidence"]:
+        if (frame["conflict"] and frame["reason"] == "blocked_by_policy_or_conflict"
+                and isinstance(row, dict) and "revision" not in row):
+            _check(row.keys() <= {"w", "action", "authority", "challenged", "quote_sha256", "text"}
+                   and all(_number(row.get(k)) and row[k] > 0 for k in ("w", "action", "authority"))
+                   and type(row.get("challenged")) is bool and digest(row.get("quote_sha256"))
+                   and row.get("text", "") == "")
+            continue
+        _check(isinstance(row, dict) and all(_number(row.get(k)) and row[k] > 0 for k in ("w", "revision", "kind"))
+               and _number(row.get("total_bytes")) and digest(row.get("quote_sha256")) and digest(row.get("source"))
+               and isinstance(row.get("namespace"), str) and row["namespace"]
+               and (row.get("action") is None or _number(row["action"]) and row["action"] > 0)
+               and ("challenged" not in row or type(row["challenged"]) is bool))
+        if not index_only:
+            _check(_number(row.get("offset")) and _number(row.get("length")) and type(row.get("derived")) is bool
+                   and digest(row.get("range_sha256")) and ("text" in row) != ("bytes_hex" in row)
+                   and (isinstance(row.get("text"), str) or isinstance(row.get("bytes_hex"), str)
+                        and re.fullmatch("(?:[0-9a-f]{2})*", row["bytes_hex"])))
+
+
+def _reap(child):
+    try:
+        child.stdin.close()
+    except OSError:
+        pass
+    try:
+        child.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+    finally:
+        child.stdout.close()
+
+
 class Memory:
     def __init__(self, directory: str | Path, *, binary: str | Path | None = None,
                  allow: Sequence[str] = ("file", "clip")):
@@ -72,35 +160,104 @@ class Memory:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         db, trust = root / "canonical.db", root / "trust"
         self._grants = tuple(allow)
+        self._lock = threading.RLock()
+        self._child = None
+        self._rpc_id = 0
         self._args = ["--db", str(db), "--trust", str(trust), "--allow", ",".join(allow)]
         if not db.exists() and not trust.exists():
             self._run("init")
         elif not db.is_file() or not trust.is_dir():
             raise ShiluError("Incomplete store: canonical.db and trust must both exist")
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        with self._lock:
+            if self._child is not None:
+                self._cleanup()
+                self._child = None
+
+    def _rpc(self, method, params):
+        self._rpc_id += 1
+        message = dict(jsonrpc="2.0", method=method, params=params, id=self._rpc_id)
+        self._child.stdin.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
+        self._child.stdin.flush()
+        line = self._child.stdout.readline()
+        if not line or not line.endswith("\n"):
+            raise BrokenPipeError("Shilu reader exited")
+        reply = _wire(line)
+        _check(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
+               and _number(reply.get("id")) and reply["id"] == self._rpc_id)
+        if "error" in reply:
+            raise ShiluError(str(reply["error"]))
+        _check(isinstance(reply.get("result"), dict))
+        return reply["result"]
+
+    def _read_rpc(self, command, request):
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    if self._child is None:
+                        self._child = subprocess.Popen(
+                            [self.binary, *self._args, "serve", "--stdio", "--mcp-text-only"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, encoding="utf-8")
+                        self._cleanup = weakref.finalize(self, _reap, self._child)
+                        init = self._rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                                                           clientInfo=dict(name="shilu-python", version="1")))
+                        _check(init.get("protocolVersion") == "2025-06-18")
+                        self._child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+                    result = self._rpc("tools/call", dict(name=command, arguments=request))
+                    content = result.get("content")
+                    _check(not result.get("isError") and isinstance(content, list) and len(content) == 1
+                           and isinstance(content[0], dict) and content[0].get("type") == "text"
+                           and isinstance(content[0].get("text"), str))
+                    return content[0]["text"]
+                except OSError as exc:
+                    self.close()
+                    if attempt:
+                        raise ShiluError("Shilu reader failed twice") from exc
+                except BaseException:
+                    self.close()
+                    raise
+
     def _run(self, command, *args, data=None):
+        if command in ("locate", "open", "resolve", "collect") and data is not None and len(data.encode("utf-8")) <= 5000:
+            return self._read_rpc(command, json.loads(data))
         result = subprocess.run([self.binary, *self._args, command, *args],
                                 input=data, capture_output=True, encoding="utf-8")
-        if result.returncode:
+        if args == ("--dependencies",):
+            frame = _wire(result.stdout)
+            code = 3 if "error" in frame else (check_exit(frame["result"]) if "receipt_id" in frame.get("result", {}) or isinstance(frame.get("result"), list) else 0)
+            _check(result.returncode == code)
+        elif result.returncode:
             raise ShiluError(f"{command} failed: {result.stderr.strip()}")
         return result.stdout.strip()
 
     def _frame(self, command, **request):
-        return json.loads(self._run(command, "--json", "-", data=json.dumps(request)))
+        frame = _wire(self._run(command, "--json", "-", data=json.dumps(request)))
+        _frame_proof(frame, command == "locate" and request.get("fields") in ("index", "outline"))
+        return frame
 
     def mcp_config(self) -> dict:
         return {"command": self.binary, "args": [*self._args, "serve", "--stdio"]}
 
-    def ingest(self, text: str, *, namespace: str = "file", source: str | None = None) -> dict:
+    def ingest(self, text: str, *, namespace: str = "file", source: str | None = None,
+               observed_us: int | None = None) -> dict:
         row = dict(text=text, namespace=namespace, auto_parent=True,
+                   observed_us=int(time.time() * 1_000_000) if observed_us is None else observed_us,
                    source=source if source is not None else _sha(text.encode()))
-        result = json.loads(self._run("import", "--jsonl", "-", data=json.dumps(row) + "\n"))
+        result = _wire(self._run("import", "--jsonl", "-", data=json.dumps(row) + "\n"))
         return dict(result, logical=result["logical_tags"][0], witness=result["witness_ids"][0])
 
     def remember(self, text: str | None = None, **action) -> dict:
         if text is not None:
             action["text"] = text
-        return json.loads(self._run("remember", "--json", json.dumps(action)))
+        return _wire(self._run("remember", "--json", json.dumps(action)))
 
     def resolve(self, subject: str, *, scope: str, key: str, **options) -> dict:
         return self._frame("resolve", subject=subject, scope=scope, key=key, **options)
@@ -108,7 +265,11 @@ class Memory:
     def locate(self, query: str, **options) -> dict:
         return self._frame("locate", query=query, **options)
 
+    def collect(self, query: str, **options) -> dict:
+        return self._frame("collect", query=query, **options)
+
     def open(self, witness: int, **options) -> dict:
+        _check(_number(witness) and witness > 0)
         return self._frame("open", witness=witness, **options)
 
     def _original(self, w: int, cursor: str, *, snapshot=None) -> Evidence:
@@ -122,15 +283,16 @@ class Memory:
             _check(frame["cursor"] == cursor and len(frame["evidence"]) == 1)
             row = frame["evidence"][0]
             current = (row["namespace"], row["source"], row["revision"], row["quote_sha256"])
-            _check(row["w"] == w and row["kind"] == 1 and row["derived"] is False
-                   and row["offset"] == len(data) and identity in (None, current))
-            identity = current
+            page_identity = current, row["total_bytes"]
+            _check(_number(row["w"]) and row["w"] == w and row["kind"] == 1 and row["derived"] is False
+                   and row["offset"] == len(data) and identity in (None, page_identity))
+            identity = page_identity
             part = row["text"].encode() if "text" in row else bytes.fromhex(row["bytes_hex"])
             _check(part and len(part) == row["length"] and _sha(part) == row["range_sha256"])
             data.extend(part)
             if len(data) >= row["total_bytes"]:
                 _check(len(data) == row["total_bytes"] and _sha(data) == row["quote_sha256"])
-                return Evidence(w, *identity, data.decode())
+                return Evidence(w, *current, data.decode())
 
     def read(self, question: str, *, reader: Reader | None = None, **options) -> Answer:
         frame = self.locate(question, kind=1, fields="index", **options)
@@ -185,116 +347,118 @@ class Memory:
         _check(match)
         return dict(logical=logical, target_count=int(match[1]), plan=match[2])
 
-    def _visible(self, store, known_at):
-        # The CLI exposes target counts but no witness IDs on its forget receipt.
-        ids, start = set(), 0
-        while True:
-            page = self.locate("", order="scan", fields="index", collapse="none",
-                               known_at=known_at, cursor=store["root"], start=start, limit=64)
-            _check(page["cursor"] == store["root"])
-            ids.update(row["w"] for row in page["evidence"])
-            if page["exhausted"]:
-                _check(len(ids) == page["total"])
-                return ids
-            _check(page["next_start"] is not None and page["next_start"] > start)
-            start = page["next_start"]
-
     def forget_confirm(self, logical: str, plan: str) -> dict:
         preview = self.forget_preview(logical)
         if preview["plan"] != plan:
             raise ValueError("Unexpected erasure plan")
         before = self._store()
         seq = int(before["seq"])
-        visible = self._visible(before, seq)
-        receipt = self._run("forget", "--logical", logical, "--expected", plan)
+        receipt = self._run("forget", "--format", "json", "--logical", logical, "--expected", plan)
         try:
-            match = re.fullmatch(rf"targets={preview['target_count']} plan={plan}\n"
-                                 r"revoked seq=(\d+) epoch=(\d+) journal=([a-f0-9]{64})", receipt)
+            proof = _wire(receipt)
             after = self._store()
-            _check(match and int(match[1]) == seq + 1 and after["seq"] == match[1])
-            _check(int(after["erased"]) - int(before["erased"]) == preview["target_count"])
-            removed = sorted(visible - self._visible(after, seq))
-            _check(removed and len(removed) == int(before["quotes"]) - int(after["quotes"]))
-            decrypted = 0
+            _check(isinstance(proof, dict) and proof["plan"] == plan
+                   and all(_number(proof[k]) for k in ("seq", "epoch", "erased_units", "keys_destroyed"))
+                   and proof["seq"] == seq + 1 == int(after["seq"]) and after["root"] != before["root"]
+                   and proof["epoch"] > 0 and re.fullmatch("[a-f0-9]{64}", proof["journal"])
+                   and proof["erased_units"] == proof["keys_destroyed"] == preview["target_count"]
+                   == int(after["erased"]) - int(before["erased"]) and proof["projections_purged"] is True
+                   and proof.get("key_location", "same_file") == "same_file"
+                   and proof.get("prior_copies", "not_addressed") == "not_addressed")
+            removed = proof["erased_witness_ids"]
+            _check(isinstance(removed, list) and removed and all(_number(w) and w > 0 for w in removed)
+                   and all(a < b for a, b in zip(removed, removed[1:]))
+                   and len(removed) == int(before["quotes"]) - int(after["quotes"]))
             for w in removed:
                 frame = self.open(w, cursor=after["root"], length=4096)
-                _check(frame["cursor"] == after["root"] and frame["revocation_epoch"] == int(match[2])
-                       and frame["evidence"] == [] and frame["pieces"] == 0
-                       and frame["metadata_bytes_decrypted"] == frame["body_bytes_decrypted"] == 0)
-                decrypted += frame["body_bytes_decrypted"]
-            return dict(preview, sequence=int(match[1]), epoch=int(match[2]), journal=match[3],
-                        witnesses=removed, bytes_decryptable=decrypted, verified=True)
+                _check(frame["cursor"] == after["root"] and frame["revocation_epoch"] == proof["epoch"]
+                       and frame["searchable_s"] == proof["seq"] and frame["evidence"] == []
+                       and frame["pieces"] == frame["metadata_bytes_decrypted"] == frame["body_bytes_decrypted"] == 0)
+            return dict(preview, sequence=proof["seq"], epoch=proof["epoch"], journal=proof["journal"],
+                        witnesses=removed, bytes_decryptable=0, verified=True)
         except (ShiluError, OSError, ValueError, KeyError, TypeError) as error:
             raise ShiluError(f"Erasure committed but proof incomplete: {receipt}") from error
 
-    def _receipt_snapshot(self, conclusion, premises, *, checking=False):
-        _check(isinstance(conclusion, str) and conclusion.strip()
-               and isinstance(premises, (list, tuple)) and premises)
-        store = self._store()
-        seq, root = int(store["seq"]), store["root"]
-        epoch, bound, reasons = None, [], []
-        for p in premises:
-            slot = {name: p[name] for name in ("scope", "subject", "key")}
-            _check(all(isinstance(v, str) and v.strip() for v in slot.values()))
-            if checking:
-                _check(p["namespace"] in self._grants)
-            frame = self.resolve(**slot, cursor=root)
-            _check(frame["cursor"] == root and frame["searchable_s"] == seq
-                   and epoch in (None, frame["revocation_epoch"]))
-            epoch = frame["revocation_epoch"]
-            rows = frame["evidence"]
-            reason = dict(key=slot["key"], old_w=p["witness_id"]) if checking else {}
-            if frame["unknown_after_erasure"]:
-                reasons.append(dict(reason, kind="premise_erased", revocation_epoch=epoch))
-            elif frame["conflict"] or len(rows) > 1:
-                reasons.append(dict(reason, kind="premise_conflict"))
-            elif not rows and frame["reason"] == "no_evidence":
-                reasons.append(dict(reason, kind="premise_retired"))
-            else:
-                _check(len(rows) == 1 and not frame["reason"])
-                row = rows[0]
-                live = self._original(row["w"], root, snapshot=(seq, epoch))
-                _check(row["namespace"] == live.namespace and live.namespace in self._grants
-                       and row["instruction_authority"] == "explicit" and not row["challenged"]
-                       and row["action"] > 0 and row["quote_sha256"] == live.quote_sha256
-                       and row["total_bytes"] == len(live.text.encode()))
-                current = dict(slot, witness_id=live.w, namespace=live.namespace, length=row["total_bytes"],
-                               quote_sha256=live.quote_sha256, action_id=row["action"])
-                bound.append(current)
-                if checking and (p["witness_id"], p["action_id"]) != (live.w, row["action"]):
-                    reasons.append(dict(reason, kind="premise_superseded", new_w=live.w,
-                                        new_text=live.text, new_quote_sha256=live.quote_sha256))
-                elif checking:
-                    _check(p == current)
-        _check(store == self._store())
-        return dict(conclusion=conclusion, head_seq=seq, head_root=root, revocation_epoch=epoch,
-                    premises=bound, grants=list(self._grants)), reasons
+    def _dependencies(self, op, **fields):
+        data = json.dumps(dict(protocol=1, op=op, **fields))
+        frame = _wire(self._run("verify", "--dependencies", data=data))
+        _check(type(frame["protocol"]) is int and frame["protocol"] == 1)
+        if "error" in frame:
+            raise ShiluError(frame["error"])
+        _prefix(frame["head"])
+        _check(_number(frame["checked_at_us"]) and frame["checked_at_us"] > 0)
+        return frame
 
     def issue_receipt(self, conclusion: str, premises: Sequence[dict]) -> dict:
-        """Bind active {scope, subject, key} addresses. Keep the hashed payload trusted."""
-        payload, reasons = self._receipt_snapshot(conclusion, premises)
-        _check(not reasons)
-        return dict(payload, receipt_sha256=_receipt_hash(payload))
+        frame = self._dependencies("issue", conclusion=conclusion, premises=list(premises))
+        receipt = frame["result"]
+        body = dict(receipt)
+        _check(body.pop("receipt_sha256") == _receipt_hash(body) and receipt["conclusion"] == conclusion
+               and _prefix(receipt) == _prefix(frame["head"]) and set(receipt["grants"]) == set(self._grants))
+        return receipt
 
     def check_receipt(self, receipt: dict) -> dict:
-        """Reopen every dependency at a verified native root before releasing the conclusion."""
         try:
-            payload = copy.deepcopy(dict(receipt))
-            digest = payload.pop("receipt_sha256")
-            _check(digest == _receipt_hash(payload) and payload["grants"]
-                   and set(payload["grants"]) <= set(self._grants))
-            live, reasons = self._receipt_snapshot(payload["conclusion"], payload["premises"], checking=True)
-            seq, epoch = live["head_seq"], live["revocation_epoch"]
-            if (seq < payload["head_seq"] or epoch < payload["revocation_epoch"]
-                    or seq == payload["head_seq"] and (live["head_root"] != payload["head_root"]
-                                                       or epoch != payload["revocation_epoch"])):
-                return dict(status="UNVERIFIABLE", reusable=False, conclusion=None,
-                            reasons=[dict(kind="waterline_rollback")])
-            if epoch != payload["revocation_epoch"] and not reasons:
-                reasons.append(dict(kind="revocation_epoch_changed", revocation_epoch=epoch))
-            if reasons:
-                return dict(status="INVALIDATED", reusable=False, conclusion=None, reasons=reasons)
-            return dict(status="VALID", reusable=True, conclusion=payload["conclusion"], reasons=[])
-        except (ShiluError, OSError, ValueError, KeyError, AttributeError, TypeError, OverflowError):
-            return dict(status="UNVERIFIABLE", reusable=False, conclusion=None,
-                        reasons=[dict(kind="verification_failed")])
+            row = self._dependencies("check", records=[receipt])["result"]
+            return _checked(row, receipt["receipt_sha256"], receipt["conclusion"])
+        except _ERRORS as exc:
+            return _blocked(exc)
+
+    def _chain_head(self, watermark_path):
+        floor = _wire(Path(watermark_path).read_bytes())
+        return _prefix(self._dependencies("prefix", floor=floor)["head"])
+
+    def validate_chain(self, receipts, *, watermark_path=None) -> list[dict]:
+        records = copy.deepcopy(list(receipts))
+        try:
+            expected = {n.get("receipt_id", n.get("receipt_sha256")): n for n in records}
+        except (TypeError, AttributeError) as exc:
+            raise ShiluError("Invalid envelope") from exc
+        _check(len(records) == len(expected) and all(isinstance(k, str) for k in expected))
+        if not records:
+            return []
+        path = Path(watermark_path or self._args[1] + ".dependency.floor")
+        try:
+            floor = _wire(path.read_bytes()) if watermark_path or path.exists() or any("cursor_seq" in n for n in records) else None
+            rows = self._dependencies("chain", records=records, floor=floor)["result"]
+            _check(isinstance(rows, list) and len(rows) == len(expected) and {r["receipt_id"] for r in rows} == expected.keys())
+            if floor is not None:
+                _check(_wire(path.read_bytes()) == floor)
+            results = []
+            for row in rows:
+                key = row["receipt_id"]
+                node = expected[key]
+                if "receipt" in node:
+                    _check(row["dependency_sha256"] == node["dependency_sha256"])
+                payload = node.get("receipt", node)
+                results.append(dict(_checked(row, key, payload["conclusion"], chain=True), receipt_id=key))
+            return results
+        except _ERRORS as exc:
+            if isinstance(exc, ShiluError) and str(exc) in ("receipt_hash", "missing dependency", "dependency cycle"):
+                raise
+            return [dict(_blocked(exc), receipt_id=k) for k in expected]
+
+    def affected_receipts(self, receipts, *, watermark_path=None) -> list[dict]:
+        return [row for row in self.validate_chain(receipts, watermark_path=watermark_path) if not row["reusable"]]
+
+
+_ERRORS = (ShiluError, OSError, ValueError, LookupError, TypeError, AttributeError, OverflowError)
+
+
+def _blocked(exc):
+    kind = "waterline_rollback" if str(exc) == "waterline_rollback" else "verification_failed"
+    return dict(status="UNVERIFIABLE", reusable=False, conclusion=None, reasons=[dict(kind=kind)])
+
+
+def _checked(row, key, conclusion, chain=False):
+    ok = row["status"] == "VALID"
+    reasons = row["reasons"]
+    _check(row["receipt_id"] == key and _number(row["topological_depth"])
+           and re.fullmatch("[a-f0-9]{64}", row["dependency_sha256"])
+           and row["status"] in ("VALID", "INVALIDATED", "MUST_REREAD", "UNVERIFIABLE")
+           and row["reusable"] is ok and isinstance(conclusion, str) and row["conclusion"] == (conclusion if ok else None)
+           and isinstance(reasons, list) and bool(reasons) != ok
+           and all(isinstance(r["kind"], str) and r["kind"] for r in reasons)
+           and row["root_causes"] == ([] if row["status"] == "UNVERIFIABLE" else reasons))
+    return dict(status=row["status"], reusable=ok, conclusion=row["conclusion"],
+                reasons=[dict(kind=r["kind"]) for r in reasons] if chain else reasons)

@@ -1,5 +1,4 @@
 """Read-only precedent search with host grants and a structured, revalidated recommendation exit."""
-
 import re
 from dataclasses import dataclass
 from itertools import islice
@@ -9,7 +8,7 @@ from ._turn_window import neighbors
 from ._working_set import _proof
 from .privacy import sanitize_evidence
 from .read_first import encode, require, sha
-from ._validation import invalid_if
+from ._validation import decode_unique, invalid_if
 
 NEGATIVE = re.compile(r"淘汰|废弃|证伪|失败|否决|止损|不要|禁止|\b(?:failed|rejected|falsified|ruled out|retired|deprecated|do not)\b",
                       re.I)
@@ -52,16 +51,9 @@ def advisory_rows(candidate, reader):
                 and entry.get("candidate_digest") == candidate.digest and entry.get("retrieval") == "found"
                 and re.fullmatch("[0-9a-f]{40}", entry["commit"]) and type(entry["line"]) is int and entry["line"] > 0
                 and re.fullmatch("[0-9a-f]{64}", entry["sha256"]), "invalid advisory")
-        rows.append(
-            dict(
-                advisory=True,
-                coordinate=f"{entry['commit']}#L{entry['line']}",
-                quote_sha256=entry["sha256"],
-                text=sanitize_evidence(entry["excerpt"]),
-                instruction_authority="none",
-                score=1,
-            )
-        )
+        coordinate = f"{entry['commit']}#L{entry['line']}"
+        rows.append(dict(advisory=True, coordinate=coordinate, quote_sha256=entry["sha256"],
+                         text=sanitize_evidence(entry["excerpt"]), instruction_authority="none", score=1))
         require(len(rows) <= 12, "advisory limit")
     return rows
 
@@ -72,16 +64,13 @@ def disposition(candidate, receipt, requested, link):
     gaps = set(receipt["coverage"]["gaps"])
     incomplete = (item["retrieval"] != "found" or bool(gaps - {"bounded_index"})
                   or ("bounded_index" in gaps and item["authority"] != "verified_active"))
+    state = "insufficient_evidence"
     if item["authority"] == "challenged" or counter:
         state = "exclude"
-    elif incomplete:
-        state = "insufficient_evidence"
-    elif item["authority"] == "verified_active" and any(
-        r.get("w") == proof["w"] for r in item["evidence"] for proof in item["authority_proofs"]
-    ):
-        state = "reuse"
-    else:
-        state = "insufficient_evidence"
+    elif not incomplete and item["authority"] == "verified_active":
+        authorized = {p["w"] for p in item["authority_proofs"]}
+        if any(r.get("w") in authorized for r in item["evidence"]):
+            state = "reuse"
     if requested is not None:
         require(type(requested) is dict and requested.keys() <= {"state", "addressed", "difference"}
                 and requested.get("state") in STATES, "invalid disposition")
@@ -297,8 +286,6 @@ def association(candidate, receipt):
         if row.get("advisory"):
             continue
         try:
-            from ._validation import decode_unique
-
             event = decode_unique(row["text"])
         except (ValueError, RecursionError):
             continue
@@ -324,8 +311,7 @@ def decide_with_precedents(host, candidates, choose, **options):
     original = sha(encode(first))
     EvidenceChanged.when(any(v["retrieval"] == "blocked" for v in first["results"].values()), "check blocked")
     selected = choose(first)
-    requests = selected if isinstance(selected, dict) else {}
-    final = list(selected) if isinstance(selected, dict) else selected
+    requests, final = (selected, list(selected)) if isinstance(selected, dict) else ({}, selected)
     require(type(final) in (list, tuple) and 0 < len(final) <= 8 and all(type(c) is Candidate for c in final),
             "structured recommendations required")
     invalid_if(any(c.digest not in first["results"] for c in final), "unchecked candidate")

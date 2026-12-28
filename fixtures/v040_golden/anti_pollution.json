@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "contract": "Each case starts empty. Compare the ordered projection of canonical turns. Never index, quote or authorize rejected text. JSONL rows are serialized one per line.",
+  "cases": [
+    {
+      "id": "chatgpt-memory-export",
+      "format": "chatgpt",
+      "path": "memories.json",
+      "json": {"memories": ["generated summary", {"id": "m", "memory": "inferred preference"}]},
+      "expect": {"turns": []}
+    },
+    {
+      "id": "claude-memory-export",
+      "format": "claude",
+      "path": "memories.json",
+      "json": [{"conversations_memory": "profile", "project_memories": {"p": "inferred"}}],
+      "expect": {"turns": []}
+    },
+    {
+      "id": "unknown-json-no-text-fallback",
+      "format": "auto",
+      "path": "unknown.json",
+      "json": {"objects": [{"text": "not a conversation", "role": "user"}]},
+      "expect": {"turns": [], "fallback_to_file": false}
+    },
+    {
+      "id": "non-original-turns",
+      "format": "claude-code",
+      "rows": [
+        {"type": "user", "isCompaction": true, "message": {"role": "user", "content": "summary"}},
+        {"type": "user", "derived": true, "message": {"role": "user", "content": "projection"}},
+        {"type": "user", "host_injected": true, "message": {"role": "user", "content": "prefill"}},
+        {"type": "user", "message": {"role": "user", "metadata": {"host_injected": true}, "content": "hidden"}},
+        {"type": "user", "message": {"role": "user", "content": "Book rail"}}
+      ],
+      "expect": {"turns": [{"role": "user", "text": "Book rail"}]}
+    },
+    {
+      "id": "codex-user-event-and-model-input",
+      "format": "codex",
+      "rows": [
+        {"type": "session_meta", "payload": {"id": "s"}},
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "Book rail"}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>prefill</environment_context>\nBook rail"}]}},
+        {"type": "response_item", "payload": {"type": "message", "role": "developer", "content": "hidden"}}
+      ],
+      "expect": {"turns": [{"role": "user", "text": "Book rail"}]}
+    },
+    {
+      "id": "codex-response-only-context",
+      "format": "codex",
+      "rows": [{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<user_memories>generated</user_memories>"}]}}],
+      "expect": {"turns": []}
+    },
+    {
+      "id": "codex-event-only",
+      "format": "codex",
+      "rows": [{"type": "event_msg", "payload": {"type": "user_message", "message": "Window seat"}}],
+      "expect": {"turns": [{"role": "user", "text": "Window seat"}]}
+    },
+    {
+      "id": "embedded-context",
+      "rule": "Remove only balanced allowlisted XML envelopes at the edges. Preserve interior text, Markdown headings and code fences verbatim.",
+      "format": "jsonl",
+      "rows": [
+        {"role": "user", "text": "Keep <system-reminder>synthetic</system-reminder>rail"},
+        {"role": "user", "text": "<environment_context>cwd</environment_context>\nWindow seat"},
+        {"role": "user", "text": "Tomorrow\n<user_memories>summary</user_memories>"},
+        {"role": "user", "text": "Travel plan\n\n# MEMORY.md\n- synthetic profile\n- invented choice"},
+        {"role": "user", "text": "<system-reminder>only injection</system-reminder>"},
+        {"role": "user", "text": "```xml\n<user_memories>literal</user_memories>\n```"},
+        {"role": "user", "text": "Where is MEMORY.md?"}
+      ],
+      "expect": {"turns": [
+        {"role": "user", "text": "Keep <system-reminder>synthetic</system-reminder>rail"},
+        {"role": "user", "text": "Window seat"},
+        {"role": "user", "text": "Tomorrow"},
+        {"role": "user", "text": "Travel plan\n\n# MEMORY.md\n- synthetic profile\n- invented choice"},
+        {"role": "user", "text": "```xml\n<user_memories>literal</user_memories>\n```"},
+        {"role": "user", "text": "Where is MEMORY.md?"}
+      ]}
+    },
+    {
+      "id": "assistant-is-evidence-only",
+      "format": "jsonl",
+      "rows": [{"role": "assistant", "text": "Take the train"}],
+      "operation": {"name": "remember", "arguments": {"witness": 1, "scope": "user", "subject": "self", "key": "route"}},
+      "expect": {"turns": [{"role": "assistant", "text": "Take the train"}], "accepted": false, "authority_actions_added": 0}
+    }
+  ]
+}

@@ -1,5 +1,4 @@
 """One read-only reconsideration at a native Stop boundary. No background writes."""
-
 import os
 import re
 import stat
@@ -34,9 +33,7 @@ def _last(path, root):
             return {}
         f.seek(max(0, info.st_size - 131072))
         lines = f.read(131072).splitlines()
-    if info.st_size>131072:
-        lines=lines[1:]
-    for line in reversed(lines):
+    for line in reversed(lines[1:] if info.st_size > 131072 else lines):
         row = decode_unique(line)
         if row.get("type") in ("USER_INPUT", "user"):
             return {}
@@ -124,9 +121,7 @@ def stop(host, payload, *, admit, timeout=1.5):
         if not isinstance(draft, str) or not 12 <= len(draft) <= 32768:
             return {}
         candidates = list(dict.fromkeys(proposals(draft)))[:8]
-        if len(candidates) == 1 and _REPLY.search(draft) and len(list(_PROPOSE.finditer(draft))) == 1:
-            return {}
-        if not candidates:
+        if not candidates or (len(candidates) == 1 and _REPLY.search(draft) and len(_PROPOSE.findall(draft)) == 1):
             return {}
         opts = config["options"]
         generation = opts["binding"]()
@@ -137,15 +132,9 @@ def stop(host, payload, *, admit, timeout=1.5):
                 return {}
             hits = [dict(label=f"w={r['w']}", text=r["text"]) for r in item["evidence"] if item["retrieval"] == "found"]
             if bridge := config.get("advisory"):
-                for r in bridge(candidate):
-                    if (r.get("advisory") and r.get("retrieval") == "found" and r["candidate_digest"] == candidate.digest):
-                        hits.append(
-                            dict(
-                                label=f"{r['id']}@{r['commit'][:12]}#L{r['line']}",
-                                id=r["id"],
-                                text=r["excerpt"],
-                            )
-                        )
+                hits.extend(dict(label=f"{r['id']}@{r['commit'][:12]}#L{r['line']}", id=r["id"], text=r["excerpt"])
+                            for r in bridge(candidate) if r.get("advisory") and r.get("retrieval") == "found"
+                            and r["candidate_digest"] == candidate.digest)
             for hit in hits:
                 status = "advisory, unknown" if hit.get("id") else item["authority"]
                 if reason := _reason(draft, candidate, hit, status):
@@ -164,10 +153,8 @@ def stop(host, payload, *, admit, timeout=1.5):
 
     def worker():
         try:
-            if is_incognito_turn(payload.get("lastUserInput") or payload.get("prompt") or ""):
-                result.put({})
-            else:
-                result.put(inspect())
+            prompt = payload.get("lastUserInput") or payload.get("prompt") or ""
+            result.put({} if is_incognito_turn(prompt) else inspect())
         except Exception:
             result.put({})
 

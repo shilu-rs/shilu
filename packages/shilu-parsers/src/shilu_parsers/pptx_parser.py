@@ -58,12 +58,12 @@ def _xml(z: zipfile.ZipFile, name: str):
 def _text(root) -> str:
     if root is None:
         return ""
-    return " ".join((node.text or "").strip() for node in root.findall(".//a:t", NS) if (node.text or "").strip())
+    return " ".join(t for node in root.iterfind(".//a:t", NS) if (t := (node.text or "").strip()))
 
 
 def _table_blocks(slide, slide_number: int, digest: str) -> list[PptxBlock]:
     blocks = []
-    for table in slide.findall(".//a:tbl", NS):
+    for table in slide.iterfind(".//a:tbl", NS):
         rows = []
         for row in table.findall("a:tr", NS):
             rows.append([_text(cell).strip() for cell in row.findall("a:tc", NS)])
@@ -83,16 +83,16 @@ def _chart_blocks(z: zipfile.ZipFile, chart_path: str, slide_number: int, digest
     root = _xml(z, chart_path)
     title = _text(root.find(".//c:title", NS)) if root.find(".//c:title", NS) is not None else ""
     blocks = []
-    for series in root.findall(".//c:ser", NS):
+    for series in root.iterfind(".//c:ser", NS):
         name_node = series.find("c:tx//c:v", NS)
         name = (name_node.text or "").strip() if name_node is not None else _text(series.find("c:tx", NS))
         categories = []
-        for point in series.findall(".//c:cat//c:pt", NS):
+        for point in series.iterfind(".//c:cat//c:pt", NS):
             value = point.find("c:v", NS)
             if value is not None:
                 categories.append(value.text or "")
         values = []
-        for point in series.findall(".//c:val//c:pt", NS):
+        for point in series.iterfind(".//c:val//c:pt", NS):
             value = point.find("c:v", NS)
             if value is not None:
                 values.append(value.text or "")

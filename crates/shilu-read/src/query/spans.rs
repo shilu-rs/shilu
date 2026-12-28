@@ -52,15 +52,16 @@ fn sentence(text: &str, hit: Range<usize>, len: usize) -> Range<usize> {
 }
 
 fn hits(text: &str, query: &str, focus: Range<usize>, len: usize) -> BTreeSet<(usize, usize)> {
-    // ASCII case folding preserves all UTF-8 byte offsets. Prefer the literal
-    // phrase, then individual query words for natural-language probes.
-    let lower = text.to_ascii_lowercase();
-    let needle = query.trim().to_ascii_lowercase();
+    let lower = text::Folded::new(text);
+    let needle = text::fold(query.trim());
     let mut out = BTreeSet::<(usize, usize)>::new();
     let mut collect = |term: &str| {
         let mut found = false;
-        for (at, _) in lower.match_indices(term) {
-            let end = at + term.len();
+        if term.is_empty() {
+            return false;
+        }
+        for (start, _) in lower.text.match_indices(term) {
+            let Range { start: at, end } = lower.raw(start..start + term.len());
             if end > focus.start && at < focus.end {
                 found = true;
                 // Repeated terms already covered by a selected sentence
@@ -79,40 +80,7 @@ fn hits(text: &str, query: &str, focus: Range<usize>, len: usize) -> BTreeSet<(u
         found
     };
     if !collect(&needle) {
-        // Use original byte substrings for the fallback, including
-        // overlapping CJK bigrams when a question has no word separators.
-        let tokens = lexical::tokenize(&needle);
-        let words = tokens.split_whitespace().collect::<Vec<_>>();
-        let mut terms = BTreeSet::new();
-        let single = |word: &str| !word.is_ascii() && word.chars().count() == 1;
-        for (i, &word) in words.iter().enumerate() {
-            if single(word) {
-                if let Some(next) = words.get(i + 1).filter(|s| single(s)) {
-                    terms.insert(format!("{word}{next}"));
-                }
-            } else if !matches!(
-                word,
-                "a" | "an"
-                    | "the"
-                    | "and"
-                    | "of"
-                    | "to"
-                    | "in"
-                    | "is"
-                    | "on"
-                    | "at"
-                    | "what"
-                    | "which"
-                    | "did"
-                    | "who"
-                    | "when"
-                    | "where"
-                    | "how"
-            ) {
-                terms.insert(word.to_owned());
-            }
-        }
-        for term in terms {
+        for term in lexical::topic_terms(&needle) {
             collect(&term);
         }
     }
@@ -215,7 +183,15 @@ impl Page<'_> {
                 blocks.push((a, start..bytes.len()));
             }
             let origin = blocks[0].0.unit_start();
-            for (lo, hi) in hits(std::str::from_utf8(&bytes)?, &r.query, focus, len) {
+            let mut searchable = bytes.clone();
+            if r.include_injected != Some(true) {
+                for (a, range) in &blocks {
+                    for envelope::Injection(lo, hi, _) in &a.meta.spans {
+                        searchable[range.start + lo..range.start + hi].fill(b' ');
+                    }
+                }
+            }
+            for (lo, hi) in hits(std::str::from_utf8(&searchable)?, &r.query, focus, len) {
                 if !seen.insert((center.info.u, origin + lo, origin + hi)) {
                     continue;
                 }

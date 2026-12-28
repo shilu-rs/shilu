@@ -20,7 +20,7 @@ impl Disk {
     pub(super) fn read(path: &Path) -> Result<Self> {
         let m: Self = serde_json::from_slice(&fs::read(path.join("manifest"))?)?;
         ensure!(
-            m.version == VERSION
+            m.version == VECTOR_VERSION
                 && ((1..=65536).contains(&m.dim) || (m.files.is_empty() && m.dim == 0)),
             "invalid vector manifest"
         );
@@ -61,7 +61,7 @@ impl Disk {
             domain,
             store: top.store_id,
             profile: profile.unwrap_or_else(|| hash("default")),
-            version: VERSION,
+            version: VECTOR_VERSION,
             coverage: Some(vec![]),
             ..Default::default()
         };
@@ -144,11 +144,8 @@ pub fn append(
     input: Vec<(Id, Vec<f32>)>,
 ) -> Result<usize> {
     let _guard = index.projection_lock()?;
-    let top = store.manifest(VERSION)?;
-    ensure!(
-        *index.manifest() == top && manifest(&index.db)? == top,
-        "stale index"
-    );
+    let top = store.manifest(VECTOR_VERSION)?;
+    ensure!(index.current_reader(store)?, "stale index");
     let path = index.path().join("vector");
     let mut m = Disk::checked(&path, store, plan, profile, &top)?;
     let ranges = m.ranges(&path)?;
@@ -202,7 +199,10 @@ pub fn append(
     m.seq = top.input_seq;
     m.root = top.input_root;
     m.epoch = top.revocation_epoch;
-    ensure!(store.manifest(VERSION)? == top, "head moved during append");
+    ensure!(
+        store.manifest(VECTOR_VERSION)? == top,
+        "head moved during append"
+    );
     atomic(&path.join("manifest"), &serde_json::to_vec(&m)?)?;
     Ok(n)
 }
@@ -216,7 +216,7 @@ pub fn pending(
     limit: Option<usize>,
     out: &mut impl Write,
 ) -> Result<()> {
-    let top = store.manifest(VERSION)?;
+    let top = store.manifest(VECTOR_VERSION)?;
     if top.input_seq == 0 && !dir.join("read.db").try_exists()? {
         return Ok(());
     }
@@ -224,7 +224,14 @@ pub fn pending(
         dir.join("read.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    ensure!(manifest(&db)? == top, "stale index");
+    ensure!(
+        manifest(&db)?
+            == ProjectionManifest {
+                builder_version: LEXICAL_VERSION,
+                ..top
+            },
+        "stale index"
+    );
     let path = dir.join("vector");
     let mut m = Disk::checked(&path, store, plan, profile, &top)?;
     let ranges = m.ranges(&path)?;
@@ -264,13 +271,5 @@ pub fn pending(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn coverage_keeps_holes_and_merges_replays() {
-        assert_eq!(
-            runs(vec![(7, 8), (2, 2), (3, 4), (2, 3), (8, 8), (10, 10)]),
-            [(2, 4), (7, 8), (10, 10)]
-        );
-    }
-}
+#[path = "../../tests/unit/feed.rs"]
+mod tests;

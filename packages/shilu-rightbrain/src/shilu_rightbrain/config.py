@@ -1,5 +1,6 @@
 """Public, external configuration for the standalone right-brain package."""
 from __future__ import annotations
+from fnmatch import fnmatchcase
 import json
 import os
 import stat
@@ -56,18 +57,16 @@ class RightBrainConfig:
     storage_root: str = ""
 
     def validate_namespace(self, namespace: str) -> str:
-        if not isinstance(namespace, str) or not namespace or "\x00" in namespace:
-            raise PermissionError("namespace is invalid")
-        if not any(_match(namespace, pattern) for pattern in self.allowed_namespaces):
+        invalid_if(not isinstance(namespace, str) or not namespace or "\x00" in namespace,
+                   "namespace is invalid", PermissionError)
+        if not any(namespace == pattern or fnmatchcase(namespace, pattern) for pattern in self.allowed_namespaces):
             raise PermissionError("namespace is outside the right-brain allowlist")
         return namespace
 
     def validate_model_target(self, target: str) -> str:
         clean = str(target or "").strip()
-        if clean.casefold().startswith("deepseek/"):
-            raise PermissionError("pay-as-you-go model targets are forbidden")
-        if self.llm_mode == "disabled":
-            raise RuntimeError("LLM mode is disabled")
+        invalid_if(clean.casefold().startswith("deepseek/"), "pay-as-you-go model targets are forbidden", PermissionError)
+        invalid_if(self.llm_mode == "disabled", "LLM mode is disabled", RuntimeError)
         invalid_if(not clean, "missing model routing target")
         return clean
 
@@ -77,10 +76,6 @@ class RightBrainConfig:
         if tier.casefold() in {"l2", "continuity", "project_continuity", "l4", "decision_evolution"}:
             return self.tier_2_group or self.model
         raise ValueError("unknown right-brain tier")
-
-def _match(value: str, pattern: str) -> bool:
-    import fnmatch
-    return fnmatch.fnmatchcase(value, pattern) or value == pattern
 
 def _strings(value: Any, name: str, *, required: bool = True) -> tuple[str, ...]:
     if value is None and not required:
@@ -95,11 +90,8 @@ def _positive(value: Any, name: str, default: int) -> int:
     return value
 
 def _read(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
     try:
-        with path.open("rb") as stream:
-            return tomllib.load(stream)
+        return tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ValueError("invalid right-brain configuration") from exc
 
@@ -137,10 +129,8 @@ def load_config(path: str | Path | None = None) -> RightBrainConfig:
 
 def enabled(db_path: str | Path | None = None) -> bool:
     override = os.environ.get("SHILU_RIGHTBRAIN_ENABLED")
-    if override is not None:
+    if override is not None or db_path is None:
         return override == "1"
-    if db_path is None:
-        return False
     marker = Path(db_path).with_name("enabled.json")
     try:
         info = marker.lstat()

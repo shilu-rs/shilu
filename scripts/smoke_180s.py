@@ -14,11 +14,11 @@ import time
 import urllib.error
 import urllib.request
 
+from bare_mcp_acceptance import Room
+
 HERE = pathlib.Path(__file__).resolve().parents[1]
 PKG = HERE / "packages" / "shilu-cli" / "src"
 RB = HERE / "packages" / "shilu-rightbrain" / "src"
-sys.path[:0] = [str(PKG),str(RB)]
-from shilu_cli.process import json_output  # noqa: E402
 
 
 def cli(binary, db, trust, *args, input_text=None):
@@ -26,11 +26,6 @@ def cli(binary, db, trust, *args, input_text=None):
     if result.returncode:
         raise RuntimeError(result.stderr or result.stdout)
     return result.stdout
-
-
-def wrapper(binary, db, trust, *args, **kwargs):
-    command = [sys.executable, "-m", "shilu_cli", *args, "--binary", binary, "--db", str(db), "--trust", str(trust)]
-    return subprocess.run(command, text=True, capture_output=True, check=False, env={**os.environ, "SHILU_NO_LOCAL_PROBE": "1", "PYTHONPATH": os.pathsep.join([str(PKG),str(RB)])}, **kwargs)
 
 
 def request(url, method="GET", payload=None, headers=None):
@@ -43,7 +38,7 @@ def request(url, method="GET", payload=None, headers=None):
 def run(binary: str) -> float:
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="shilu-track-c-") as temp:
-        root = pathlib.Path(temp)
+        root = pathlib.Path(temp).resolve()
         db, trust, home = root / "canonical.db", root / "trust", root / "home"
         vault = root / "vault"
         vault.mkdir()
@@ -52,19 +47,24 @@ def run(binary: str) -> float:
         decisions = root / "DECISIONS.md"
         decisions.write_text("| id | decision | append-only | supersedes | date |\n|---|---|---|---|---|\n| D-SMOKE | keep evidence local | yes | | 2026-12-22 |\n", encoding="utf-8")
         session = root / "session.jsonl"
-        session.write_text(json.dumps({"timestamp": "2026-12-22T01:02:03Z", "message": "synthetic session <private>omit</private> token=secret"}) + "\n", encoding="utf-8")
-        init = wrapper(binary, db, trust, "init", "--home", str(home), "--import", "all", "--obsidian", str(vault), "--sessions", str(session), "--decisions", str(decisions))
-        if init.returncode:
-            raise RuntimeError(init.stderr or init.stdout)
+        session.write_text(json.dumps({"timestamp": "2026-12-22T01:02:03Z", "role": "user", "content": "synthetic session <private>omit</private> token=secret"}) + "\n", encoding="utf-8")
+        for profile in (".claude", ".codex", ".cursor", ".config/opencode"):
+            (home / profile).mkdir(parents=True)
+        room = Room(home, pathlib.Path(binary).resolve(strict=True))
+        result = json.loads(room.run([room.binary, "--db", db, "--trust", trust, "onboard",
+                                     "--json", "--no-schedule", "--source", f"obsidian:{vault}",
+                                     "--source", f"cursor:{session}", "--source", f"markdown:{decisions}"]))
+        counts = result["sync"]["namespaces"]
+        assert [counts[k]["imported"] for k in ("obsidian", "session", "file")] == [2, 1, 1]
         for host in (home / ".claude.json", home / ".codex/config.toml", home / ".cursor/mcp.json", home / ".config/opencode/opencode.json"):
             assert host.exists(), host
-        located = json_output(cli(binary, db, trust, "locate", "first-minute"))
+        located = json.loads(cli(binary, db, trust, "locate", "first-minute"))
         evidence = located.get("evidence", [])
         assert evidence and evidence[0].get("quote_sha256"), located
         witness = evidence[0]["w"]
-        opened = json_output(cli(binary, db, trust, "open", str(witness)))
+        opened = json.loads(cli(binary, db, trust, "open", str(witness)))
         assert opened.get("evidence"), opened
-        resolved = json_output(cli(binary, db, trust, "resolve", "D-SMOKE"))
+        resolved = json.loads(cli(binary, db, trust, "resolve", "D-SMOKE"))
         assert isinstance(resolved, dict)
         mark = {"theta": "ba" * 32, "result_kind": "note", "text": "verified memo", "witnesses": [witness]}
         sealed = json.loads(cli(binary, db, trust, "memo", "seal", "--json", "-",input_text=json.dumps(mark)))
@@ -77,7 +77,10 @@ def run(binary: str) -> float:
         confirmed = cli(binary, db, trust, "forget", "--logical", tag, "--expected", preview)
         assert "".join(confirmed.split())
         cli(binary, db, trust, "verify")
-        assert not json_output(cli(binary, db, trust, "locate", "ERASE_ME_UNIQUE_7294")).get("evidence")
+        assert not json.loads(cli(binary, db, trust, "locate", "ERASE_ME_UNIQUE_7294")).get("evidence")
+        # The separate UI is only distributed with the optional CLI.
+        if not PKG.is_dir():
+            return time.monotonic() - started
         proc = subprocess.Popen([sys.executable, "-m", "shilu_cli", "ui", "--allow", "file,clip,obsidian,session,decisions", "--binary", binary, "--db", str(db), "--trust", str(trust), "--port", "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join([str(PKG),str(RB)])})
         try:
             line = proc.stdout.readline().strip()

@@ -2,9 +2,9 @@
 import json
 from typing import Any
 
-def invalid_if(condition, message):
+def invalid_if(condition, message, error=ValueError):
     if condition:
-        raise ValueError(message)
+        raise error(message)
 
 def require(condition, message):
     invalid_if(not condition, message)

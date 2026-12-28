@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "shilu"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -426,20 +426,54 @@ dependencies = [
  "serde",
  "serde_json",
  "shilu-core",
+ "shilu-host",
  "shilu-read",
  "shilu-store",
 ]
 
 [[package]]
 name = "shilu-core"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
+ "anyhow",
+ "hex",
+ "serde",
+ "serde_json",
  "sha2",
 ]
 
 [[package]]
+name = "shilu-host"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "shilu-core",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "shilu-migrate-v6"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "ring",
+ "rusqlite",
+ "serde_json",
+ "shilu-core",
+ "shilu-store",
+ "zeroize",
+]
+
+[[package]]
 name = "shilu-read"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -452,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "shilu-store"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ring",

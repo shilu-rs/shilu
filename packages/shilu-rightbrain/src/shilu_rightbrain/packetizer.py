@@ -1,5 +1,6 @@
 """Rank and frame supplied evidence only. No private reads, witness expansion or model calls."""
 from __future__ import annotations
+from bisect import bisect_right
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -11,6 +12,7 @@ from .privacy import sanitize_evidence as sanitize_capture_text
 from .history_hint import render_observation
 from .relative_time import parse_relative_time
 from .signals import live_original
+from ._turn_window import _ROUTE
 from .operator_memo import parse_timestamp_us
 from ._validation import invalid_if
 
@@ -80,11 +82,9 @@ def _author(row: Mapping[str, Any]) -> str:
     return str(row.get("author_class") or row.get("actor") or row.get("author") or "unknown").casefold()
 
 def _score(row: Mapping[str, Any], qtokens: set[str], route: str, short: bool, window, text_tokens) -> float:
-    overlap, score = len(qtokens & text_tokens), float(row.get("relevance", row.get("score", 0)) or 0)
-    coverage = overlap / max(1, len(qtokens))
-    # Bound the lexical tie-breaker independently of query length.
-    score += 0.5 * coverage
-    exact_code = route == "exact_code" and any(_CODE_RE.fullmatch(t) for t in qtokens & text_tokens)
+    matched = qtokens & text_tokens
+    score = float(row.get("relevance", row.get("score", 0)) or 0) + 0.5 * len(matched) / max(1, len(qtokens))
+    exact_code = route == "exact_code" and any(map(_CODE_RE.fullmatch, matched))
     if exact_code or (short and qtokens and qtokens <= text_tokens):
         score = (score + 1.0) * 2.5
     if route == "temporal" and _date_sort(row)[0]:
@@ -111,11 +111,9 @@ def _ordered(rows):
     for i, row in enumerate(ordered):
         if _date_sort(row)[0] or row.get("derived"):
             continue
-        for key in ("source_order", "turn_idx"):
-            if type(row.get(key)) is int:
-                group = (row.get("namespace"), row.get("source"), row.get("session_id"), key)
-                slots.setdefault(group, []).append(i)
-                break
+        if key := next((k for k in ("source_order", "turn_idx") if type(row.get(k)) is int), None):
+            group = (row.get("namespace"), row.get("source"), row.get("session_id"), key)
+            slots.setdefault(group, []).append(i)
     for group, indices in slots.items():
         key = group[-1]
         local = sorted((ordered[i] for i in indices), key=lambda r: r[key])
@@ -129,25 +127,21 @@ def _frame_data(text: str) -> str:
     """One quoted data record per line, including any untrusted metadata."""
     return "data=" + json.dumps(text, ensure_ascii=False).translate(_ESCAPES)
 
+def fitting_prefix(text, budget, render):
+    """Binary search over code point boundaries, including all framing bytes."""
+    lengths = range(1, min(len(text), max(0, budget)) + 1)
+    return bisect_right(lengths, budget, key=lambda n: len(render(text[:n]).encode()))
+
 def _fit(text: str, budget: int) -> str:
-    """Clip before quoting. Never emit a partial JSON escape or delimiter."""
     frame = _frame_data(text)
     if len(frame.encode()) <= budget:
         return frame
-    lo, hi = 0, min(len(text), budget)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if len(_frame_data(text[:mid] + "…").encode()) <= budget:
-            lo = mid
-        else:
-            hi = mid - 1
-    return _frame_data(text[:lo] + "…") if lo else ""
+    n = fitting_prefix(text, budget, lambda part: _frame_data(part + "…"))
+    return _frame_data(text[:n] + "…") if n else ""
 
 def _render(row: Mapping[str, Any], tz_name: str, *, also_in: Iterable[str] = (), budget: int | None = None, body=None) -> str:
-    marker = ""
-    sources = [str(x) for x in also_in if str(x)]
-    if sources:
-        marker = " [also_in=" + ",".join(dict.fromkeys(sources)) + "]"
+    sources = dict.fromkeys(str(x) for x in also_in if str(x))
+    marker = f" [also_in={','.join(sources)}]" if sources else ""
     wid, prefix = _wid(row), _header(row, tz_name)
     author, body = _author(row), _text(row) if body is None else body
     if row.get("derived") is True and row.get("_observation"):
@@ -171,13 +165,9 @@ def _dedup(rows: list[dict[str, Any]], *, relax: bool, exact, reject, coordinate
     by_key, prior_tokens = {}, {}
 
     def eligible(priors, row):
-        # Collapse repeated authenticated coordinates even when other identical texts survived.
+        # Only distinct verified coordinates exempt a duplicate.
         w = coordinates.get(id(row))
-        for prior in priors:
-            other = coordinates.get(id(prior))
-            if w is None or other is None or w == other:
-                return prior
-        return None
+        return next((prior for prior in priors if w is None or coordinates.get(id(prior)) in (None, w)), None)
 
     for row in sorted(rows, key=lambda item: (not exact(item), -item["_score"], _date_sort(item))):
         if not (key := _norm(row["text"])):
@@ -236,14 +226,11 @@ def _visible(row: Mapping[str, Any], epoch: int | None, *, derived: bool = False
     return type(value) is int and value >= 0 and (epoch is None or value >= epoch)
 
 def _adjacent(row, neighbor):
-    for key in ("domain_id", "scope", "namespace", "source", "revision", "session_id",
-                "session_tag", "topic_id", "topic_tag", "topic", "thread_id", "meeting_id", "cwd_root"):
-        if row.get(key) != neighbor.get(key):
-            return False
+    if any(row.get(k) != neighbor.get(k) for k in ("namespace", "source", "revision", *_ROUTE)):
+        return False
     a, b = row.get("turn_idx"), neighbor.get("turn_idx")
-    if a is None and b is None:
-        return True  # A trusted adjacency loader can return unnumbered turns.
-    return type(a) is int and type(b) is int and abs(a - b) == 1
+    # A trusted adjacency loader can return unnumbered turns.
+    return a is b is None or (type(a) is type(b) is int and abs(a - b) == 1)
 
 def _add_neighbors(rows, loader, blocked, epoch):
     if not loader and all("neighbors" not in r for r in rows):
@@ -261,9 +248,7 @@ def _add_neighbors(rows, loader, blocked, epoch):
         eligible = {}
         for index, neighbor in enumerate(neighbors or ()):
             invalid_if(index >= 32, "unbounded neighbor list")
-            if not isinstance(neighbor, Mapping) or not _adjacent(row, neighbor):
-                continue
-            if not (wid := _wid(neighbor)):
+            if not isinstance(neighbor, Mapping) or not _adjacent(row, neighbor) or not (wid := _wid(neighbor)):
                 continue
             if not _visible(neighbor, epoch):
                 blocked.add(wid)
@@ -276,17 +261,14 @@ def _add_neighbors(rows, loader, blocked, epoch):
                 continue
             item = by_id.get(wid)
             if item is None:
-                item = dict(neighbor)
+                item = by_id[wid] = dict(neighbor, _neighbor=True)
                 item.pop("neighbors", None)
-                item["_neighbor"] = True
-                by_id[wid] = item
                 out.append(item)
             elif not _adjacent(row, item):
                 continue
             existing = float(item.get("relevance", item.get("score", 0)) or 0)
             if inherited > existing:
-                item["relevance"] = inherited
-                item["_neighbor_boost"] = True
+                item.update(relevance=inherited, _neighbor_boost=True)
             positions.add(position if position is not None else wid)
             if len(positions) == 2:
                 break

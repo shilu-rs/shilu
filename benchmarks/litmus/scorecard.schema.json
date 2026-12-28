@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only",
+  "title": "Shilu offline litmus scorecard",
+  "type": "object",
+  "required": ["schema", "strict_pass", "rounds", "semantic_agreement", "semantic_exclusions", "total_wall_s"],
+  "properties": {
+    "schema": {"const": "shilu-litmus/1"},
+    "strict_pass": {"type": "boolean"},
+    "semantic_agreement": {"type": ["boolean", "null"]},
+    "semantic_exclusions": {"const": ["bytes_scanned", "forget_s", "seconds", "write_s"]},
+    "total_wall_s": {"$ref": "#/$defs/duration"},
+    "rounds": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"$ref": "#/$defs/round"}}
+  },
+  "if": {"properties": {"strict_pass": {"const": true}}},
+  "then": {
+    "properties": {
+      "semantic_agreement": {"const": true},
+      "total_wall_s": {"maximum": 300},
+      "rounds": {"minItems": 2, "items": {
+        "required": ["build", "tests", "semantic_sha256"],
+        "not": {"required": ["failure"]},
+        "properties": {
+          "cleaned": {"const": true},
+          "wall_s": {"maximum": 120},
+          "tests": {"additionalProperties": {"properties": {"passed": {"const": true}}}}
+        }
+      }}
+    }
+  },
+  "$defs": {
+    "duration": {"type": "number", "minimum": 0},
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "round": {
+      "type": "object",
+      "required": ["cleaned", "wall_s"],
+      "anyOf": [{"required": ["failure"]}, {"required": ["tests", "build", "semantic_sha256"]}],
+      "properties": {
+        "cleaned": {"type": "boolean"},
+        "wall_s": {"$ref": "#/$defs/duration"},
+        "failure": {"type": "string"},
+        "semantic_sha256": {"$ref": "#/$defs/digest"},
+        "build": {
+          "type": "object", "required": ["binary_sha256", "python"],
+          "properties": {"binary_sha256": {"$ref": "#/$defs/digest"}, "python": {"type": "string"}}
+        },
+        "tests": {
+          "type": "object", "required": ["L1", "L2", "L3"], "additionalProperties": false,
+          "properties": {
+            "L1": {"allOf": [{"$ref": "#/$defs/case"}, {"if": {"$ref": "#/$defs/pass"}, "then": {"$ref": "#/$defs/time"}}]},
+            "L2": {"allOf": [{"$ref": "#/$defs/case"}, {"if": {"$ref": "#/$defs/pass"}, "then": {"$ref": "#/$defs/erase"}}]},
+            "L3": {"allOf": [{"$ref": "#/$defs/case"}, {"if": {"$ref": "#/$defs/pass"}, "then": {"$ref": "#/$defs/chain"}}]}
+          }
+        }
+      }
+    },
+    "pass": {"properties": {"passed": {"const": true}}},
+    "case": {
+      "type": "object", "required": ["passed", "seconds"],
+      "properties": {
+        "passed": {"type": "boolean"}, "seconds": {"$ref": "#/$defs/duration"},
+        "scenario_sha256": {"$ref": "#/$defs/digest"}, "failure": {"type": "string"}
+      },
+      "if": {"$ref": "#/$defs/pass"}, "then": {"required": ["scenario_sha256"]}, "else": {"required": ["failure"]}
+    },
+    "time": {
+      "required": ["subjects", "cuts", "frozen_probes", "future_leaks", "visible_misses", "no_cutoff_future",
+                   "stale_vetoes", "allowed_probes", "any_deny_stale", "wrong_allows", "rule_correct", "rule_probes"],
+      "properties": {
+        "subjects": {"const": 60}, "cuts": {"const": [120, 240, 360]},
+        "frozen_probes": {"const": 180}, "future_leaks": {"const": 0}, "visible_misses": {"const": 0},
+        "no_cutoff_future": {"const": 180}, "stale_vetoes": {"const": 0}, "allowed_probes": {"const": 60},
+        "any_deny_stale": {"const": 60}, "wrong_allows": {"const": 0},
+        "rule_correct": {"const": 420}, "rule_probes": {"const": 420}
+      }
+    },
+    "scan": {
+      "type": "object", "required": ["files", "bytes_scanned", "raw_hit_bytes", "encoded_hits", "premise_erased"],
+      "properties": {
+        "files": {"type": "integer", "minimum": 7}, "bytes_scanned": {"type": "integer", "minimum": 1},
+        "raw_hit_bytes": {"const": 0}, "encoded_hits": {"const": 0}, "premise_erased": {"const": 3}
+      }
+    },
+    "erase": {
+      "required": ["records", "pre_open", "destroyed", "pieces_gone", "effects", "post_blank",
+                   "post_target_decrypted_bytes", "control_live", "unknown_after_erasure", "post_scan",
+                   "rebuilt_scan", "manifest_blocked", "manifest_allowed", "native_readable", "matrix"],
+      "properties": {
+        "records": {"const": 500}, "pre_open": {"const": 500}, "destroyed": {"const": 500},
+        "pieces_gone": {"const": 500}, "effects": {"const": 3000}, "post_blank": {"const": 1000},
+        "post_target_decrypted_bytes": {"const": 0}, "control_live": {"const": true},
+        "unknown_after_erasure": {"const": true}, "post_scan": {"$ref": "#/$defs/scan"},
+        "rebuilt_scan": {"$ref": "#/$defs/scan"}, "manifest_blocked": {"const": 16},
+        "manifest_allowed": {"const": 1}, "native_readable": {"const": 2},
+        "matrix": {
+          "type": "object", "minProperties": 17, "maxProperties": 17,
+          "required": ["full-T0", "store+trust-current-floor", "current-T1"],
+          "patternProperties": {".+": {
+            "type": "object", "required": ["native", "native_exit", "dependency", "index_rewritten", "manifest", "replaced"],
+            "properties": {
+              "native": {"enum": ["refused", "erased", "readable"]}, "native_exit": {"enum": [0, 1]},
+              "dependency": {"enum": ["UNVERIFIABLE", "INVALIDATED", "VALID"]},
+              "index_rewritten": {"type": "boolean"}, "replaced": {"type": "array", "uniqueItems": true}
+            }
+          }},
+          "properties": {
+            "current-T1": {"properties": {"manifest": {"const": "CURRENT"}, "native": {"const": "erased"}}},
+            "full-T0": {"properties": {"native": {"const": "readable"}, "dependency": {"const": "VALID"}}},
+            "store+trust-current-floor": {"properties": {"native": {"const": "readable"}, "dependency": {"const": "UNVERIFIABLE"}}}
+          },
+          "propertyNames": {"minLength": 1},
+          "allOf": [{"properties": {"current-T1": true}, "additionalProperties": {"properties": {"manifest": {"const": "REFUSED"}}}}]
+        }
+      }
+    },
+    "chain": {
+      "required": ["commits", "checkpoints", "valid", "false_invalidations", "precise_changes", "causes",
+                   "independent_valid", "disputed_seq", "retired_seq", "final_same_action", "gate"],
+      "properties": {
+        "commits": {"const": 1100}, "valid": {"const": 4}, "false_invalidations": {"const": 0},
+        "precise_changes": {"const": 3}, "independent_valid": {"const": true},
+        "disputed_seq": {"const": 1106}, "retired_seq": {"const": 1107}, "final_same_action": {"const": true},
+        "checkpoints": {
+          "type": "array", "minItems": 5, "maxItems": 5, "uniqueItems": true,
+          "items": {"type": "object", "required": ["batches", "seq", "valid", "affected"],
+                    "properties": {"batches": {"enum": [512, 513, 514, 1000, 1100]}, "valid": {"const": 4}, "affected": {"const": 0}}}
+        },
+        "causes": {
+          "type": "object", "required": ["A", "B", "X"],
+          "additionalProperties": {"type": "object", "required": ["kind", "seq"],
+                                   "properties": {"kind": {"const": "premise_changed"}, "seq": {"const": 1106}}}
+        },
+        "gate": {
+          "type": "object", "required": ["mutated", "unknown", "valid", "post_conflict"],
+          "properties": {
+            "mutated": {"const": {"expected": 2, "exit": 2, "before": 0, "after": 0}},
+            "unknown": {"const": {"expected": 3, "exit": 3, "before": 0, "after": 0}},
+            "valid": {"const": {"expected": 0, "exit": 0, "before": 0, "after": 1}},
+            "post_conflict": {"const": {"expected": 1, "exit": 1, "before": 1, "after": 1}}
+          }
+        }
+      }
+    }
+  }
+}

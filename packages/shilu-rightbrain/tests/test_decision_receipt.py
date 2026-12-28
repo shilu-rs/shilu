@@ -8,6 +8,11 @@ from shilu_rightbrain.decision_receipt import (
     Slice, State, affected, reopen, validate,
 )
 
+@pytest.fixture(autouse=True)
+def native_verifier(binary, monkeypatch):
+    monkeypatch.setenv("SHILU_BINARY", str(binary))
+
+
 BASE = ("root", 3, 41)
 DOMAIN = Domain("repo", "notes", "work")
 AUTHORITY = Key(DOMAIN, "owner", "approval")

@@ -1,5 +1,4 @@
 """Explicit user turns, a session-local numbered view, and compare-before-erase."""
-
 from __future__ import annotations
 import hashlib
 import json
@@ -200,8 +199,7 @@ class MemoryConversation:
     def _validate(self, chosen):
         invalid_if(self.host.coordinates()["prefix_root"] != chosen.input_root, "canonical head changed")
         if chosen.key:
-            if not self.explicit:
-                raise PermissionError("missing authority")
+            invalid_if(not self.explicit, "missing authority", PermissionError)
             records = list(self.explicit.active_records([chosen.key], chosen.input_root))
             invalid_if(not records or records[0][1] != _Head(chosen.witness, chosen.quote_sha256, chosen.action), "selection changed")
             return records[0][2]

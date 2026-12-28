@@ -11,6 +11,8 @@ impl Prepared {
 pub(crate) fn targets(db: &Connection, selector: Hash, base: Id) -> Result<Vec<Id>> {
     let mut todo = vec![];
     let mut seen = BTreeSet::new();
+    // Many packed units can share one selector. Expand each copy set once.
+    let mut expanded = BTreeSet::from([selector]);
     let mut copies = db.prepare("SELECT u FROM unit WHERE logical_record=? AND s<=?")?;
     let mut edges=db.prepare("SELECT src_id FROM dependency WHERE dst_id=? AND relation IN (2,4) AND s<=? UNION SELECT dst_id FROM dependency WHERE src_id=? AND relation IN (1,3,4) AND s<=?")?;
     let mut record = db.prepare("SELECT logical_record FROM unit WHERE u=?")?;
@@ -22,8 +24,10 @@ pub(crate) fn targets(db: &Connection, selector: Hash, base: Id) -> Result<Vec<I
             continue;
         }
         let logical: Hash = record.query_row([id], |r| r.get(0))?;
-        for i in copies.query_map(params![logical, base], |r| r.get::<_, Id>(0))? {
-            todo.push(i?);
+        if expanded.insert(logical) {
+            for i in copies.query_map(params![logical, base], |r| r.get::<_, Id>(0))? {
+                todo.push(i?);
+            }
         }
         for i in edges.query_map([id, base, id, base], |r| r.get::<_, Id>(0))? {
             todo.push(i?);
@@ -67,6 +71,18 @@ impl Store {
             targets,
         }))
     }
+    pub fn affected_ids(&self, p: &Prepared) -> Result<(Vec<Id>, Vec<Id>)> {
+        let targets = serde_json::to_string(&p.0.targets)?;
+        let witnesses = self
+            .db
+            .prepare(
+                "SELECT w FROM witness WHERE u IN (SELECT value FROM json_each(?1)) ORDER BY w",
+            )?
+            .query_map([&targets], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<Id>>>()?;
+        let actions=self.db.prepare("WITH erased AS (SELECT value FROM json_each(?1)) SELECT a FROM authority_action WHERE policy_w IN erased OR basis_w IN erased OR value_w IN erased ORDER BY a")?.query_map([serde_json::to_string(&witnesses)?],|r|r.get(0))?.collect::<rusqlite::Result<Vec<Id>>>()?;
+        Ok((witnesses, actions))
+    }
     pub fn revoke(&mut self, p: Prepared, expected: Hash) -> Result<Revocation> {
         let db = Path::new(self.db.path().context("database path")?);
         ensure!(
@@ -93,6 +109,7 @@ impl Store {
             "stale plan"
         );
         crate::memo::preflight(&tx)?;
+        sink.preflight(&plan, h.id)?;
         let mut intent = Wire::default();
         intent
             .bytes(&h.encode())
@@ -113,7 +130,8 @@ impl Store {
         }
         let trust = Trust::open(root, true)?;
         let _guard = trust.writer_lock()?;
-        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut db =
+            Connection::open_with_flags(database_path(path)?, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure(&db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         verify::schema(&tx)?;
@@ -146,8 +164,12 @@ impl Store {
             ensure!(plan.digest() == expected);
             let checkpoint = std::fs::read(root.join("checkpoint"))?;
             ensure!(trust.check(&checkpoint)? == prior);
-            let pins = std::fs::read(root.join("waterline"))?;
-            ensure!(pins.len() == (h.s as usize + 1) * 32 && pins.ends_with(&hash(prior)));
+            ensure!(
+                trust.check_pin_tail(
+                    u64::try_from(h.s)?.checked_mul(32).context("pin offset")?,
+                    &hash(prior)
+                )? == 32
+            );
             apply(tx, &trust, h, plan, sink)?;
         } else {
             let (plan, base): (Hash, Hash) = tx.query_row(
@@ -173,6 +195,9 @@ pub enum Stage {
     Checkpoint,
 }
 pub trait ErasureSink {
+    fn preflight(&mut self, _plan: &ErasurePlan, _store: Hash) -> Result<()> {
+        Ok(())
+    }
     fn deny(&mut self, _plan: &ErasurePlan) -> Result<()> {
         Ok(())
     }
@@ -199,23 +224,36 @@ fn apply(
     let v = h.epoch + 1;
     let s = h.s + 1;
     let j = hash(&entry);
-    let entries = trust.entries()?;
-    let n = h.epoch as usize * ENTRY;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut journal = std::fs::File::open(trust.dir.join("journal"))?;
+    let n = h.epoch as u64 * ENTRY as u64;
+    let written = usize::try_from(
+        journal
+            .metadata()?
+            .len()
+            .checked_sub(n)
+            .context("short journal")?,
+    )?;
+    ensure!(written <= ENTRY);
+    let mut buf = [0; ENTRY];
+    if n > 0 {
+        journal.seek(SeekFrom::Start(n - ENTRY as u64))?;
+        journal.read_exact(&mut buf)?;
+        ensure!(hash(buf) == h.journal);
+    }
+    journal.read_exact(&mut buf[..written])?;
     ensure!(
-        entries.len() >= n && entry.starts_with(&entries[n..]),
+        entry.starts_with(&buf[..written]),
         "unexpected journal tail"
     );
-    if n > 0 {
-        ensure!(hash(&entries[n - ENTRY..n]) == h.journal);
-    }
-    if entries.len() < n + ENTRY {
+    if written < ENTRY {
         use std::io::Write;
         let mut gate = std::fs::OpenOptions::new()
             .read(cfg!(windows))
             .append(true)
             .open(trust.dir.join("journal"))?;
         gate.lock()?;
-        gate.write_all(&entry[entries.len() - n..])?;
+        gate.write_all(&entry[written..])?;
         gate.sync_all()?;
     }
     sink.deny(&plan)?;

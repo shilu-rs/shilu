@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from bare_mcp_acceptance import ROOT, Room
+
 
 def smoke(binary, root):
     def run(*args, data="", success=True):
@@ -76,19 +78,23 @@ def smoke(binary, root):
     ]
     stdin = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n"
                     for i, (m, p) in enumerate(calls, 1))
-    replies = [json.loads(line) for line in run("serve", "--stdio", data=stdin).splitlines()]
+    replies = [json.loads(line) for line in run("serve", "--stdio", "--mcp-structured", data=stdin).splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3]
     init, listing, located = [r["result"] for r in replies]
     assert init["protocolVersion"] == "2025-06-18"
     assert {t["name"] for t in listing["tools"]} == {"locate", "resolve", "collect", "open"}
     assert located["structuredContent"]["evidence"][0]["text"] == "Harbor picnic in June."
-    print("PASS MCP initialize, tools/list and locate")
+    text_replies = run("serve", "--stdio", data=stdin).splitlines()
+    result = json.loads(text_replies[2])["result"]
+    assert "structuredContent" not in result and result["content"][0]["type"] == "text"
+    assert json.loads(result["content"][0]["text"])["evidence"][0]["text"] == "Harbor picnic in June."
+    print("PASS MCP initialize, tools/list and locate in structured and text-only modes")
 
 
 def sessions(binary, root):
-    script = Path(__file__).with_name("import_sessions.py").resolve()
+    room = Room(root, binary)
     codex = [
-        {"type": "event_msg", "payload": {"type": "user_message", "message": "duplicate"}},
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "Deploy Orchid?"}},
         {"type": "response_item", "payload": {"type": "message", "role": "user",
          "content": [{"type": "input_text", "text": "Deploy Orchid?"}]}},
         {"type": "response_item", "payload": {"type": "function_call_output", "output": "secret"}},
@@ -103,32 +109,44 @@ def sessions(binary, root):
     for path, rows in [("rollout.jsonl", codex), ("chat.jsonl", claude)]:
         (root / path).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     (root / "minutes.md").write_bytes(b"# Decision\r\nWait.")
-    cmd = [sys.executable, script, "rollout.jsonl", "chat.jsonl", "minutes.md"]
-    preview = subprocess.check_output(cmd, cwd=root, encoding="utf-8")
-    assert "4 records" in preview and "Orchid" not in preview
-    sampled = subprocess.check_output([*cmd, "--samples", "2"], cwd=root, encoding="utf-8")
-    assert "[1] rollout.jsonl (codex/user," in sampled and "Deploy Orchid?" in sampled
-    filtered = subprocess.check_output(
-        [*cmd, "--role", "user", "--contains", "orchid", "--limit", "1", "--emit"],
-        cwd=root, encoding="utf-8",
-    )
-    filtered_rows = [json.loads(line) for line in filtered.splitlines()]
-    assert len(filtered_rows) == 1 and filtered_rows[0]["text"] == "Deploy Orchid?"
-    data = subprocess.check_output([*cmd, "--emit"], cwd=root, encoding="utf-8")
-    assert [json.loads(line)["text"] for line in data.splitlines()] == [
-        "Deploy Orchid?", "Where?", "杭州", "# Decision\r\nWait."]
-    # Filtered source ID must match the full import's source ID for idempotency.
-    assert filtered_rows[0]["source"] == json.loads(data.splitlines()[0])["source"]
-    cli = [binary, "--db", "canonical.db", "--trust", "trust", "import", "--jsonl", "-"]
-    for field in ("inserted", "skipped_idempotent"):
-        receipt = subprocess.check_output(cli, cwd=root, input=data, encoding="utf-8")
-        assert json.loads(receipt)[field] == 4
+    sources = ["--source", "codex:rollout.jsonl", "--source", "claude-code:chat.jsonl",
+               "--source", "markdown:minutes.md"]
+    preview = room.host("onboard", "--no-schedule", "--dry-run", *sources)
+    assert preview["dry_run"] and not (root / ".shilu").exists()
+    assert "Orchid" not in json.dumps(preview)
+    counts = preview["sync"]["namespaces"]
+    assert counts["session"]["scanned"] == 2 and counts["file"]["scanned"] == 1
+    first = room.host("onboard", "--no-schedule", *sources)["sync"]["namespaces"]
+    assert first["session"]["imported"] == 3 and first["file"]["imported"] == 1
+
+    def locate(query, **options):
+        data = json.dumps(dict(query=query, **options))
+        return json.loads(room.command("locate", "--json", "-", data=data, allow="file,session"))["evidence"]
+
+    def samples():
+        found = []
+        for query, text, actor in [("Orchid", "Deploy Orchid?", "user"), ("Where", "Where?", "user"),
+                                   ("杭州", "杭州", "assistant"), ("Wait", "# Decision\r\nWait.", None)]:
+            row, = locate(query)
+            assert row["text"] == text and row.get("actor") == actor, row
+            found.append((row["source"], row["w"]))
+        assert not locate("secret")
+        return found
+
+    filtered, = locate("orchid", namespaces=["session"], limit=1)
+    assert filtered["actor"] == "user" and filtered["text"] == "Deploy Orchid?"
+    full = samples()
+    assert (filtered["source"], filtered["w"]) == full[0]
+    replay = room.host("sync")["sync"]["namespaces"]
+    assert replay["session"]["unchanged"] == 2 and replay["file"]["unchanged"] == 1
+    assert not any(v["imported"] or v["errors"] for v in replay.values())
+    assert samples() == full
+    assert json.loads(room.command("waterline", "--format", "json", allow="file,session"))["visible_units"] == 4
     print("PASS session preview, samples, filters, Codex, Claude Code, Markdown, import and replay")
 
 
 def connectors(binary, root):
     import tomllib
-    script = Path(__file__).with_name("connect.py").resolve()
     if sys.platform == "darwin":
         claude_desktop = "Library/Application Support/Claude/claude_desktop_config.json"
     elif os.name == "nt":
@@ -137,6 +155,7 @@ def connectors(binary, root):
         claude_desktop = ".config/Claude/claude_desktop_config.json"
     hosts = {
         "codex": (".codex/config.toml", ".codex"),
+        "antigravity": (".gemini/config/mcp_config.json", ".gemini/config"),
         "workbuddy": (".workbuddy/mcp.json", ".workbuddy"),
         "claude-code": (".claude.json", ".claude"),
         "cursor": (".cursor/mcp.json", ".cursor"),
@@ -146,31 +165,28 @@ def connectors(binary, root):
     }
     for host, (config, base) in hosts.items():
         home = root / host
-        env = dict(
-            os.environ,
-            HOME=str(home),
-            USERPROFILE=str(home),
-            APPDATA=str(home / "AppData/Roaming"),
-            XDG_CONFIG_HOME=str(home / ".config"),
-        )
+        room = Room(home, binary)
+        home.mkdir()
+
+        def report(command, *args):
+            data = room.host(command, *args)
+            return next(h for h in data["hosts"] if h["host"] == host)
 
         def connect(*args):
-            return subprocess.check_output(
-                [sys.executable, script, "--host", host, "--shilu", binary, *args],
-                env=env, encoding="utf-8", timeout=30,
-            )
+            return report("connect", "--host", host, *args)
 
-        def connect_raw(*args):
-            return subprocess.run(
-                [sys.executable, script, "--host", host, "--shilu", binary, *args],
-                env=env, capture_output=True, encoding="utf-8", timeout=30,
-            )
+        def handshake(args):
+            assert room.host("status")["store"]["ok"]
+            assert json.loads(room.run([binary, *args[:args.index("serve")], "waterline",
+                                        "--format", "json"]))["visible_units"] == 0
+            room.rpc([str(binary), *args], client=host)
+            assert report("status")["status"] == "connected_verified"
 
-        assert "Preview" in connect("--init") and not home.exists()
-        assert connect_raw("--status").returncode != 0
+        assert connect("--dry-run")["config_changed"] and not list(home.iterdir())
+        assert "status" not in report("status")
         path = home / config
         skill = home / base / "skills/shilu-memory/SKILL.md" if base else None
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         if host == "codex":
             initial = b'# keep\n[mcp_servers.other]\ncommand = "test"\n[settings]\nx = 42\n'
             parse, key = tomllib.loads, "mcp_servers"
@@ -181,17 +197,16 @@ def connectors(binary, root):
             initial = b'{"mcpServers":{"other":{"command":"test"}},"settings":{"x":42}}'
             parse, key = json.loads, "mcpServers"
         path.write_bytes(initial)
-        assert ".bak" in connect("--init") and path.read_bytes() == initial
+        assert connect("--dry-run")["config_changed"] and path.read_bytes() == initial
+        assert not list(path.parent.glob(path.name + ".*.bak"))
         assert (skill is None or not skill.exists()) and not (home / ".shilu").exists()
-        connect("--init", "--write")
+        report("onboard", "--host", host, "--no-schedule")
         backups = list(path.parent.glob(path.name + ".*.bak"))
         assert len(backups) == 1 and backups[0].read_bytes() == initial
         if skill is not None:
-            assert skill.read_bytes() == (script.parents[1] / "skills/shilu-memory/SKILL.md").read_bytes()
+            assert skill.read_bytes() == (ROOT / "skills/shilu-memory/SKILL.md").read_bytes()
         assert (home / ".shilu/canonical.db").is_file()
-        status_out = connect("--status")
-        assert "PASS config:" in status_out and "PASS store: PASS " in status_out
-        assert "PASS mcp: stdio handshake ok (collect, locate, open, resolve)" in status_out
+        assert report("status")["status"] == "awaiting_host_restart"
         doc = parse(path.read_text(encoding="utf-8"))
         entry = doc[key].pop("shilu")
         assert doc == parse(initial.decode())
@@ -203,30 +218,30 @@ def connectors(binary, root):
             return server["args"]
         assert argv(entry) == ["--db", str(home / ".shilu/canonical.db"),
                                  "--trust", str(home / ".shilu/trust"),
-                                 "--allow", "file,clip,obsidian,session,decisions,chatgpt,claude", "serve", "--stdio"]
-        connect("--init", "--write", "--allow-write", "--allow", "clip")
+                                 "--allow", "file,clip,obsidian,session,decisions,chatgpt,claude", "serve", "--stdio", "--mcp-text-only"]
+        handshake(argv(entry))
+        connect("--allow-write", "--allow", "clip")
         args = argv(parse(path.read_text(encoding="utf-8"))[key]["shilu"])
-        assert args[-4:] == ["clip", "serve", "--stdio", "--allow-write"]
-        write_status = connect("--status")
-        assert "mode=write-enabled" in write_status and "remember" in write_status
-        connect("--uninstall", "--write")
+        assert args[-5:] == ["clip", "serve", "--stdio", "--mcp-text-only", "--allow-write"]
+        handshake(args)
+        connect("--disconnect")
         assert parse(path.read_text(encoding="utf-8")) == parse(initial.decode())
         assert (skill is None or not skill.exists()) and (home / ".shilu/canonical.db").exists()
-        assert connect_raw("--status").returncode != 0
+        assert "status" not in report("status")
         if host == "codex":
             assert path.read_bytes() == initial
         # A fresh host with no prior configuration must also round-trip.
         path.unlink()
-        connect("--write")
+        connect()
         assert parse(path.read_text(encoding="utf-8"))[key]["shilu"] == entry
-        connect("--uninstall", "--write")
+        connect("--disconnect")
         assert not parse(path.read_text(encoding="utf-8")) and (skill is None or not skill.exists())
-    manual = [sys.executable, script, "--host", "openclaw", "--shilu", binary]
-    snippet = json.loads(subprocess.check_output(manual, env=env, timeout=10))
-    assert "chatgpt,claude" in snippet["mcp"]["servers"]["shilu"]["args"][5]
-    status = subprocess.run([*manual, "--status"], env=env, capture_output=True, timeout=10)
-    assert status.returncode and b"snippet only" in status.stderr
-    print("PASS seven automatic connectors and OpenClaw manual snippet")
+    host = "openclaw"
+    manual = connect("--dry-run")
+    assert "chatgpt,claude" in manual["snippet"]["mcp"]["servers"]["shilu"]["args"][5]
+    assert manual["cli_command"][:4] == ["openclaw", "mcp", "add", "shilu"]
+    assert report("status")["connect"] == "cli_command" and "status" not in report("status")
+    print("PASS eight automatic connectors and OpenClaw manual snippet")
 
 
 if __name__ == "__main__":

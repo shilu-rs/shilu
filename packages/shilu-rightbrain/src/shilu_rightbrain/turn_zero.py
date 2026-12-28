@@ -1,5 +1,4 @@
 """Stable, advisory preferences from current, original witnesses only."""
-
 from __future__ import annotations
 import re
 from collections import defaultdict
@@ -41,12 +40,10 @@ def preference_address(key, cwd_root=""):
 def _eligible(p: Preference, domain_id: str, scope: str) -> bool:
     if type(p) is not Preference or not _identifier(p.w):
         return False
-    if any(type(s) is not str for s in (p.domain_id, p.scope, p.key, p.value, p.source, p.category, p.quote_sha256)):
+    labels = (p.domain_id, p.scope, p.key, p.value, p.source, p.category, p.quote_sha256, p.cwd_root)
+    if not (all(type(s) is str for s in labels) and p.domain_id == domain_id and p.scope == scope and _digest(p.quote_sha256)):
         return False
-    if type(p.cwd_root) is not str or (p.cwd_root and (
-            p.source != "confirmed" or not re.fullmatch("[a-f0-9]{20}", p.cwd_root))):
-        return False
-    if p.domain_id != domain_id or p.scope != scope or not _digest(p.quote_sha256):
+    if p.cwd_root and (p.source != "confirmed" or not re.fullmatch("[a-f0-9]{20}", p.cwd_root)):
         return False
     if p.category == "format" and p.source in ("automatic", "confirmed"):
         return p.value in _FORMAT.get(p.key, ())
@@ -132,10 +129,8 @@ def requests_reference(request: str, *, avoid=False, state=None) -> bool:
     if type(request) is not str or avoid or is_incognito_turn(request, state):
         return False
     msg = user_text(request)
-    if is_incognito_turn(msg, state):
-        return False
     match = _REFERENCE.match(msg)
-    return bool(match and not _OVERRIDE.search(msg[match.end():]))
+    return bool(match and not is_incognito_turn(msg, state) and not _OVERRIDE.search(msg[match.end():]))
 
 def conditional_reference(request, preferences, *, scope, open_witness, domain_id="owner", state=None):
     from .experience import format_provenance_line

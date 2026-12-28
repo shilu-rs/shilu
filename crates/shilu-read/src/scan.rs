@@ -1,9 +1,11 @@
 use super::*;
+use query::time_basis;
 use rusqlite::ToSql;
 use serde_json::{Value, json};
 
 pub(super) const MAX_SCAN_START: usize = 100_000;
 
+#[derive(Default)]
 struct ScopeSql {
     sql: String,
     base_pre_collapse: String,
@@ -14,6 +16,8 @@ struct ScopeSql {
     empty_query: bool,
     has_time: bool,
 }
+
+pub(super) const VISIBLE: &str = " AND (d.family_kind=2 OR COALESCE(ch.head_erased,0)=0)";
 
 fn build_scope(r: &Request, collapse_revisions: bool, historical: bool) -> Result<ScopeSql> {
     ensure!(
@@ -30,27 +34,14 @@ fn build_scope(r: &Request, collapse_revisions: bool, historical: bool) -> Resul
             Some(e) => Some(e),
             None => {
                 return Ok(ScopeSql {
-                    sql: String::new(),
-                    base_pre_collapse: String::new(),
-                    from: None,
-                    to: None,
-                    audience_json: None,
-                    expr: None,
                     empty_query: true,
-                    has_time: false,
+                    ..Default::default()
                 });
             }
         }
     };
     let has_time = r.time_from.is_some() || r.time_to.is_some();
-    let audience = r.perspective_in.as_ref().map(|items| {
-        items
-            .iter()
-            .map(|item| item.trim())
-            .filter(|item| !item.is_empty())
-            .map(str::to_owned)
-            .collect::<BTreeSet<_>>()
-    });
+    let audience = query::audience_set(r.perspective_in.as_deref());
     let audience_json = audience.as_ref().map(serde_json::to_string).transpose()?;
     let mut pre = if expr.is_some() {
         String::from("FROM terms JOIN doc d ON d.w=terms.rowid")
@@ -61,33 +52,29 @@ fn build_scope(r: &Request, collapse_revisions: bool, historical: bool) -> Resul
     if !historical {
         base.push_str(" LEFT JOIN chain_head ch ON ch.ns=d.ns AND ch.source=d.source");
     }
-    let common_where = " WHERE d.label=:capability AND d.s<=:known_at \
+    let common_where = " WHERE d.origin_channel<>'external_memory' AND d.injected_only=0 AND d.label=:capability AND d.s<=:known_at \
          AND instr(:scopes,','||hex(d.ns)||',')>0 \
          AND ((:kind IS NULL AND d.kind<>3) OR d.kind=:kind)";
     pre.push_str(common_where);
     base.push_str(common_where);
+    if r.event_only == Some(true) {
+        for clause in [&mut pre, &mut base] {
+            clause.push_str(" AND d.occurred_from IS NOT NULL");
+        }
+    }
     if expr.is_some() {
         pre.push_str(" AND terms MATCH :expr");
         base.push_str(" AND terms MATCH :expr");
     }
     if !historical {
-        base.push_str(" AND COALESCE(ch.head_erased,0)=0");
+        base.push_str(VISIBLE);
         if collapse_revisions {
             base.push_str(" AND (d.family_kind=2 OR ch.latest_r IS NULL OR d.r=ch.latest_r)");
         }
     }
     if has_time {
-        let time_clause = if r.strict_time == Some(true) {
-            " AND (d.occurred_from IS NOT NULL AND abs(d.occurred_from)>=100000000000000 \
-             AND (:from IS NULL OR d.occurred_from>=:from) \
-             AND (:to IS NULL OR d.occurred_from<=:to))"
-        } else {
-            " AND (COALESCE(d.occurred_from,NULLIF(d.observed_us,0)) IS NOT NULL \
-             AND (:from IS NULL OR COALESCE(d.occurred_from,NULLIF(d.observed_us,0))>=:from) \
-             AND (:to IS NULL OR COALESCE(d.occurred_from,NULLIF(d.observed_us,0))<=:to))"
-        };
-        pre.push_str(time_clause);
-        base.push_str(time_clause);
+        pre.push_str(lexical::TIME_CLAUSE);
+        base.push_str(lexical::TIME_CLAUSE);
     }
     let mut sql = base;
     if audience_json.is_some() {
@@ -146,11 +133,7 @@ fn erased_match_exists(
     }
     let check_sql = sc
         .sql
-        .replacen(
-            "AND COALESCE(ch.head_erased,0)=0",
-            "AND COALESCE(ch.head_erased,0)=1",
-            1,
-        )
+        .replacen(VISIBLE, " AND d.family_kind<>2 AND ch.head_erased=1", 1)
         .replacen(
             " AND (d.family_kind=2 OR ch.latest_r IS NULL OR d.r=ch.latest_r)",
             "",
@@ -183,26 +166,18 @@ fn unknown_audience_count(
         .query_row(bindings.as_slice(), |row| row.get(0))?)
 }
 
-fn time_basis(observed_us: Id, occurred_from: Option<Id>) -> &'static str {
-    if occurred_from.is_some() {
-        "occurred"
-    } else if observed_us != 0 {
-        "observed"
-    } else {
-        "missing"
-    }
-}
-
 fn emit_checked(
     stamp: ProjectionManifest,
-    deps: Vec<Id>,
-    body: &Value,
+    s: &Store,
+    p: &ReadPlan,
+    mut body: Value,
     host: Host,
     max: usize,
 ) -> Result<Pending> {
-    let frame = host.frame(body)?;
+    body["visible_empty"] = json!(query::visible_empty(s, p, &body)?);
+    let frame = host.frame(&body)?;
     ensure!(frame.len() <= max, "budget cannot carry required waterline");
-    Ok(query::pending(stamp, deps, frame))
+    Ok(query::pending(stamp, vec![], frame))
 }
 
 fn set_pagination(
@@ -341,7 +316,7 @@ fn historical_candidates(
         } else {
             (r, true)
         };
-        if !live {
+        if !live && fkind != 2 {
             erased = true;
             continue;
         }
@@ -356,7 +331,7 @@ fn historical_candidates(
             occurred_from: occ,
             observed_us: obs,
             len,
-            is_latest: fkind == 2 || r == latest_r,
+            is_latest: live && r == latest_r,
             latest_r,
         });
     }
@@ -415,24 +390,17 @@ impl<T: Clone> Block<T> {
     }
 }
 
-pub(super) fn prepare_scan(
-    slot: &Slot<Block<Id>>,
-    db: &Connection,
+fn scan_frame(
     s: &Store,
     stamp: ProjectionManifest,
     r: &Request,
     p: &ReadPlan,
-    host: Host,
-) -> Result<Pending> {
-    ensure!(
-        r.max_per_family.is_none(),
-        "max_per_family is not supported with order=scan"
-    );
-    let limit = r.limit.unwrap_or(64);
-    ensure!((1..=64).contains(&limit), "page size");
+) -> Result<(Value, usize)> {
     let cursor = hex::encode(stamp.input_root);
     let max = p.byte_budget.min(6000);
     let mut body = json!({
+        "has_visible_authority":s.has_visible_authority(p)?,
+        "visible_empty":false,
         "cursor": cursor,
         "searchable_s": stamp.input_seq,
         "revocation_epoch": stamp.revocation_epoch,
@@ -454,9 +422,33 @@ pub(super) fn prepare_scan(
         || p.capability != "local"
         || r.cursor.as_ref().is_some_and(|c| c != &cursor)
     {
+        if r.cursor.as_ref().is_some_and(|c| c != &cursor) {
+            body["error_code"] = json!("stale_cursor");
+        }
         body["reason"] = json!(query::BLOCKED);
         body["exhausted"] = json!(false);
-        return emit_checked(stamp, vec![], &body, host, max);
+    }
+    Ok((body, max))
+}
+
+pub(super) fn prepare_scan(
+    slot: &Slot<Block<Id>>,
+    db: &Connection,
+    s: &Store,
+    stamp: ProjectionManifest,
+    r: &Request,
+    p: &ReadPlan,
+    host: Host,
+) -> Result<Pending> {
+    ensure!(
+        r.max_per_family.is_none(),
+        "max_per_family is not supported with order=scan"
+    );
+    let limit = r.limit.unwrap_or(64);
+    ensure!((1..=64).contains(&limit), "page size");
+    let (mut body, max) = scan_frame(s, stamp, r, p)?;
+    if body["reason"] == query::BLOCKED {
+        return emit_checked(stamp, s, p, body, host, max);
     }
     let collapse = r.collapse.as_deref().unwrap_or("none");
     ensure!(
@@ -467,7 +459,7 @@ pub(super) fn prepare_scan(
     let sc = build_scope(r, collapse != "none", historical)?;
     if sc.empty_query {
         body["reason"] = json!(query::WEAK);
-        return emit_checked(stamp, vec![], &body, host, max);
+        return emit_checked(stamp, s, p, body, host, max);
     }
     let scopes = query::scopes(p)?;
     let (total, page_ids, hist_latest) = Block::page(
@@ -533,7 +525,7 @@ pub(super) fn prepare_scan(
     if total == 0 || r.start >= total {
         body["reason"] = json!(query::NO);
         body["exhausted"] = json!(true);
-        return emit_checked(stamp, vec![], &body, host, max);
+        return emit_checked(stamp, s, p, body, host, max);
     }
     let mut metadata = lexical::metadata_batch(db, &page_ids, false)?;
     let mut deps = Vec::new();
@@ -550,27 +542,11 @@ pub(super) fn prepare_scan(
             meta.is_latest = is_lat;
             meta.head_erased = false;
         }
-        let mut item = json!({
-            "w": w,
-            "revision": meta.r,
-            "namespace": meta.ns,
-            "source": hex::encode(meta.source),
-            "kind": meta.kind,
-            "observed_us": meta.observed_us,
-            "time_basis": time_basis(meta.observed_us, meta.occurred_from),
-            "quote_sha256": hex::encode(meta.quote),
-            "total_bytes": meta.len
-        });
-        if let Some(occurred_from) = meta.occurred_from {
-            item["occurred_from"] = json!(occurred_from);
-        }
-        if meta.family_kind != "opaque" {
-            item["family_kind"] = json!(meta.family_kind);
-        }
-        if !meta.is_latest || meta.family_kind == "revision_chain" {
-            item["is_latest"] = json!(meta.is_latest);
-        }
-        if deps.len() >= 64 {
+        meta.check_member(s, w, p.known_at)?;
+        let mut item = meta.index_row(w);
+        let mut links = vec![];
+        meta.link(&mut item, &mut links, r);
+        if deps.len() + links.len() >= 64 {
             break;
         }
         body["evidence"].as_array_mut().unwrap().push(item);
@@ -579,7 +555,8 @@ pub(super) fn prepare_scan(
             break;
         }
         deps.push(w);
-        dep_counts.push(1);
+        dep_counts.push(1 + links.len());
+        deps.extend(links);
         consumed += 1;
     }
     let frame = shrink_to_fit(
@@ -622,39 +599,15 @@ pub(super) fn prepare_outline(
 ) -> Result<Pending> {
     let limit = r.limit.unwrap_or(32);
     ensure!((1..=64).contains(&limit), "page size");
-    let cursor = hex::encode(stamp.input_root);
-    let max = p.byte_budget.min(6000);
-    let mut body = json!({
-        "cursor": cursor,
-        "searchable_s": stamp.input_seq,
-        "revocation_epoch": stamp.revocation_epoch,
-        "external_coverage": p.external_coverage,
-        "unknown_count": 0,
-        "conflict": false,
-        "unknown_after_erasure": false,
-        "reason": Value::Null,
-        "evidence": [],
-        "total": 0,
-        "exhausted": true,
-        "next_start": Value::Null,
-        "body_bytes_decrypted": 0,
-        "metadata_bytes_decrypted": 0,
-        "pieces": 0
-    });
-    if p.physical_domain != s.domain()?
-        || p.namespaces.is_empty()
-        || p.capability != "local"
-        || r.cursor.as_ref().is_some_and(|c| c != &cursor)
-    {
-        body["reason"] = json!(query::BLOCKED);
-        body["exhausted"] = json!(false);
-        return emit_checked(stamp, vec![], &body, host, max);
+    let (mut body, max) = scan_frame(s, stamp, r, p)?;
+    if body["reason"] == query::BLOCKED {
+        return emit_checked(stamp, s, p, body, host, max);
     }
     let historical = p.known_at < stamp.input_seq;
     let sc = build_scope(r, true, historical)?;
     if sc.empty_query {
         body["reason"] = json!(query::WEAK);
-        return emit_checked(stamp, vec![], &body, host, max);
+        return emit_checked(stamp, s, p, body, host, max);
     }
     let scopes = query::scopes(p)?;
     let recent = r.order.as_deref() == Some("recent");
@@ -758,7 +711,7 @@ pub(super) fn prepare_outline(
                     page_bindings.push((":limit", &fetch_limit));
                     page_bindings.push((":start", &start_i64));
                     let page_sql = format!(
-                        "SELECT d.ns, d.source, max(d.r), max(d.family_kind), \
+                        "SELECT d.ns, d.source, max(COALESCE(ch.latest_r,d.r)), max(d.family_kind), \
                         min(d.w) AS first_w, max(d.w) AS last_w, \
                         min(d.occurred_from), max(d.occurred_from), \
                         min(COALESCE(d.occurred_from, NULLIF(d.observed_us, 0))) AS first_eff, \
@@ -797,7 +750,7 @@ pub(super) fn prepare_outline(
     if total == 0 || r.start >= total {
         body["reason"] = json!(query::NO);
         body["exhausted"] = json!(true);
-        return emit_checked(stamp, vec![], &body, host, max);
+        return emit_checked(stamp, s, p, body, host, max);
     }
     let first_ids: Vec<Id> = entries.iter().map(|e| e.first_w).collect();
     let mut first_meta = lexical::metadata_batch(db, &first_ids, false)?;
@@ -816,9 +769,13 @@ pub(super) fn prepare_outline(
             break;
         }
         let fk_name = lexical::family_kind_name(e.family_kind);
-        let is_latest = fk_name == "append_container" || meta.r == e.latest_r;
+        let is_latest = if meta.family_kind == "append_container" {
+            s.member_is_latest(e.first_w, p.known_at)?
+        } else {
+            meta.r == e.latest_r
+        };
         let mut item = json!({
-            "w": e.first_w,
+            "w": e.first_w,"speaker":meta.speaker,
             "last_w": e.last_w,
             "revision": meta.r,
             "latest_revision": e.latest_r,

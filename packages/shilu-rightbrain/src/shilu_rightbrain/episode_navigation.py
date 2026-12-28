@@ -1,5 +1,4 @@
 """Bounded navigation over scoped, authenticated historical cards."""
-
 import re
 from ._query_session import EvidenceChanged
 from .privacy import sanitize_evidence as sanitize_capture_text
@@ -42,9 +41,8 @@ def _decode(item, window, granularity):
         text = body["summary"].strip()
     if granularity and (item["result_kind"] != "episode_rollup" or body.get("granularity") != granularity):
         return
-    if (body.get("truncated", False) is not False or item.get("truncated", False) is not False):
-        return
-    if (body.get("derived", True) is not True or body.get("instruction_authority", "none") != "none"):
+    if (any(obj.get("truncated", False) is not False for obj in (body, item))
+            or body.get("derived", True) is not True or body.get("instruction_authority", "none") != "none"):
         return
     try:
         text.encode()
@@ -65,16 +63,15 @@ def _decode(item, window, granularity):
         return
     # Structured metadata cannot introduce coordinates outside the native proof.
     proof = {str(p["w"]): p["quote_sha256"] for p in item["proof"]}
-    for field in ("witnesses", "events"):
-        if field not in body:
-            continue
-        values = body[field]
-        if not isinstance(values, list) or len(values) != len(proof):
+    if "witnesses" in body:
+        ids = body["witnesses"]
+        if not isinstance(ids, list) or len(ids) != len(proof) or set(map(str, ids)) != proof.keys():
             return
-        if field == "witnesses":
-            if set(map(str, values)) != proof.keys():
-                return
-        elif {str(e.get("w")): e.get("quote_sha256") for e in values if isinstance(e, dict)} != proof:
+    if "events" in body:
+        events = body["events"]
+        if not isinstance(events, list) or len(events) != len(proof) or any(not isinstance(e, dict) for e in events):
+            return
+        if {str(e.get("w")): e.get("quote_sha256") for e in events} != proof:
             return
     # Only complete bullets with sealed attribution survive a writer byte cap.
     if body.get("provider") == "deterministic" or text.startswith("- ["):

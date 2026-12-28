@@ -1,9 +1,6 @@
 use super::*;
 use serde::Deserialize;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::BufReader,
-};
+use std::{collections::BTreeMap, io::BufReader};
 
 #[derive(Deserialize)]
 struct Record {
@@ -156,14 +153,17 @@ impl Item {
 }
 pub(super) fn import(app: &mut App, path: &Path) -> Result<()> {
     let mut planned = BTreeMap::<(String, Vec<u8>), Id>::new();
-    let mut seen_keys = BTreeSet::new();
+    let mut seen_keys = BTreeMap::new();
     let mut next_revision = app.store.next_revision()?;
     let mut rows = Vec::new();
     for row in jsonl::<Record>(path)? {
         ensure!(app.grants.contains(&row.namespace), "namespace denied");
         let auto_parent = row.auto_parent == Some(true);
         let (key, mut revision) = row.revision()?;
-        if auto_parent && revision.parent.is_none() {
+        app.store.normalize_file_replay(&mut revision)?;
+        if auto_parent && revision.parent.is_none() && seen_keys.contains_key(&key) {
+            revision.parent = seen_keys[&key];
+        } else if auto_parent && revision.parent.is_none() {
             revision.parent = if let Some(parent) = app.store.revision_parent(
                 &revision.namespace,
                 &revision.source,
@@ -179,7 +179,13 @@ pub(super) fn import(app: &mut App, path: &Path) -> Result<()> {
                     .latest_revision(&revision.namespace, &revision.source)?
             };
         }
-        if seen_keys.insert(key) && !app.store.has_idempotency_key(key)? {
+        if seen_keys.insert(key, revision.parent).is_none()
+            && !app.store.has_idempotency_key(key)?
+            && app
+                .store
+                .revision_parent(&revision.namespace, &revision.source, &revision.version)?
+                .is_none()
+        {
             planned.insert(
                 (revision.namespace.clone(), revision.source.clone()),
                 next_revision,
@@ -234,6 +240,115 @@ pub(super) fn vectors(app: &mut App, path: &Path, profile: Option<Hash>) -> Resu
     )
 }
 
+#[derive(Default)]
+pub struct Port(Option<(Store, Index, fs::File)>);
+impl Port {
+    fn store(&self) -> Result<&Store> {
+        Ok(&self.0.as_ref().context("closed")?.0)
+    }
+}
+impl shilu_host::KernelPort for Port {
+    fn open(&mut self, db: &Path, trust: &Path, init: bool) -> Result<()> {
+        if init && !db.try_exists()? {
+            Store::init(db, trust, [0; 32])?;
+        }
+        let gate = cli_gate(trust)?;
+        gate.lock()?;
+        let db = shilu_store::database_path(db)?;
+        let mut store = Store::open(&db, trust, true)?;
+        if init {
+            store.set_performance_indexes(true)?;
+        }
+        self.0 = Some((store, Index::open(&location(&db))?, gate));
+        Ok(())
+    }
+    fn store_id(&self) -> Result<Hash> {
+        Ok(self.store()?.manifest(0)?.store_id)
+    }
+    fn head(&self, ns: &str, source: &str) -> Result<Option<Id>> {
+        let s = self.store()?;
+        let tag = s.tag("source", ns, source.as_bytes())?;
+        Ok(s.revision_at(ns, &tag, Id::MAX)?.map(|v| v.0))
+    }
+    fn legacy_head(&self, ns: &str, source: &str, mark: &Value) -> Result<bool> {
+        let Some(v) = mark["head"].as_str() else {
+            return Ok(false);
+        };
+        let n = mark["revision"].as_u64().unwrap_or(1);
+        let version = if n > 1 {
+            format!("{v}:rev:{n}")
+        } else {
+            v.into()
+        };
+        self.store()?
+            .matches_file_head(ns, source.as_bytes(), &version)
+    }
+    fn submit(&mut self, rows: Vec<Value>, files: bool) -> Result<usize> {
+        let s = &mut self.0.as_mut().context("closed")?.0;
+        let rows = rows
+            .into_iter()
+            .map(|v| serde_json::from_value::<Record>(v)?.revision())
+            .collect::<Result<Vec<_>>>()?;
+        if files {
+            ensure!(rows.len() == 1);
+            let r = &rows[0].1;
+            return Ok(if r.namespace == "obsidian" {
+                s.commit_vault_note(r)?
+            } else {
+                s.commit_files(std::slice::from_ref(r))?
+            }
+            .1);
+        }
+        Ok(s.commit_keyed_revisions(&rows)?.1)
+    }
+    fn finish(&mut self) -> Result<()> {
+        let (store, index, _) = self.0.as_mut().context("closed")?;
+        index.sync(store)?;
+        Ok(())
+    }
+    fn health(&self, db: &Path, trust: &Path) -> Result<Value> {
+        let s = Store::open(db, trust, false)?;
+        let head = s.manifest(LEXICAL_VERSION)?;
+        let mut slots = BTreeMap::new();
+        let mut denied = BTreeSet::new();
+        s.actions(0, head.input_seq, |a| {
+            for w in [Some(a.policy), Some(a.basis), a.value]
+                .into_iter()
+                .flatten()
+            {
+                if s.witness_erased(w)? {
+                    denied.insert(w);
+                }
+            }
+            slots
+                .entry((a.scope.clone(), a.subject, a.key.clone()))
+                .or_insert_with(Vec::new)
+                .push(a);
+            Ok(())
+        })?;
+        let valid_at = now_us()?;
+        let active: usize = slots
+            .iter()
+            .map(|((scope, subject, key), a)| {
+                resolve_state(
+                    a,
+                    &StateQuery {
+                        scope,
+                        subject: *subject,
+                        key,
+                        valid_at,
+                        known_at: head.input_seq,
+                        min_authority: 1,
+                        denied_witnesses: &denied,
+                    },
+                )
+                .active
+                .len()
+            })
+            .sum();
+        Ok(json!({"ok":true,"waterline":head.input_seq,"active_decisions":active}))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

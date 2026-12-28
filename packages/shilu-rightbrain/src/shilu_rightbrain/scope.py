@@ -1,5 +1,4 @@
 """Scope resolution and the public repository firewall."""
-
 from __future__ import annotations
 import fnmatch
 import hashlib
@@ -38,18 +37,14 @@ def normalize_remote(remote: str) -> str:
             return ""
     except ValueError:
         return ""
-    if host == "ssh.github.com":
-        host = "github.com"
+    host = "github.com" if host == "ssh.github.com" else host
     path = url.path.rstrip("/").lower().removesuffix(".git")
     if not path or "@" in path or any(part in ("", ".", "..") for part in path[1:].split("/")):
         return ""
     return host + path
 
 def is_public_oss_remote(remote: str | None, config: RightBrainConfig | None = None) -> bool:
-    if not remote:
-        return False
-    cfg, normalized = config or load_config(), normalize_remote(remote)
-    return _public(normalized, cfg)
+    return bool(remote and _public(normalize_remote(remote), config or load_config()))
 
 def _public(normalized: str, cfg: RightBrainConfig) -> bool:
     if not normalized or any(fnmatch.fnmatch(normalized, p.casefold()) for p in cfg.private_remotes):
@@ -75,27 +70,20 @@ def resolve_scope(cwd: str | Path, config: RightBrainConfig | None = None) -> di
     remote = remotes.pop() if len(remotes) == 1 else ""
     return {"scope": f"eng:{remote or root_id}", "repo_root_id": root_id, "remote": remote, "is_public_oss": public}
 
-def _requested(values: str | Iterable[str]) -> tuple[str, ...]:
-    if isinstance(values, str):
-        return (values,)
-    return tuple(str(value) for value in values)
-
 def allowed_card_scopes(
     request_scope: str | Iterable[str], is_public_oss: bool, config: RightBrainConfig | None = None
 ) -> tuple[str, ...]:
-    cfg, values = config or load_config(), _requested(request_scope)
+    cfg = config or load_config()
+    values = (request_scope,) if isinstance(request_scope, str) else tuple(map(str, request_scope))
     if any(not value or "\0" in value for value in values):
         raise ScopeFirewallError("invalid card scope")
-    if is_public_oss:
-        blocked = [value for value in values if value.startswith(("work:", "person:"))]
-        if blocked:
-            raise ScopeFirewallError("public OSS scopes cannot include private work or person scopes")
-        permitted = tuple(value for value in values if value.startswith("eng:") or value == "owner:style")
-        if len(permitted) != len(values):
+    if is_public_oss and any(v.startswith(("work:", "person:")) for v in values):
+        raise ScopeFirewallError("public OSS scopes cannot include private work or person scopes")
+    for value in values:
+        if value.startswith("eng:"):
+            continue
+        if is_public_oss and value != "owner:style":
             raise ScopeFirewallError("scope is outside public OSS firewall")
-        return permitted
-    permitted = tuple(value for value in values
-                      if any(fnmatch.fnmatch(value, pattern) for pattern in cfg.local_scopes) or value.startswith("eng:"))
-    if len(permitted) != len(values):
-        raise ScopeFirewallError("scope is outside local firewall")
-    return permitted
+        if not is_public_oss and not any(fnmatch.fnmatch(value, p) for p in cfg.local_scopes):
+            raise ScopeFirewallError("scope is outside local firewall")
+    return values

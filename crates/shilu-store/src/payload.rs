@@ -241,9 +241,9 @@ pub(super) fn part(
     store: Hash,
     info: &Info,
     w: Id,
-    offset: usize,
-    len: usize,
+    (offset, len): (usize, usize),
     route: Option<&mut Route>,
+    decoder: &mut zstd::bulk::Decompressor<'_>,
 ) -> Result<Part> {
     let u = info.u;
     let (kind,key,check,first,first_w)=db.prepare_cached("SELECT kind,key_bytes,key_check,(SELECT min(pos) FROM piece WHERE u=?),(SELECT min(w) FROM witness WHERE u=?) FROM unit JOIN unit_key USING(u) WHERE u=? AND status=0")?.query_row([u,u,u],|r|Ok((r.get::<_,Id>(0)?,Zeroizing::new(r.get::<_,Hash>(1)?),r.get::<_,Hash>(2)?,r.get::<_,Id>(3)?,r.get::<_,Id>(4)?)))?;
@@ -259,7 +259,7 @@ pub(super) fn part(
         let b = cipher
             .open_in_place(nonce, Aad::from(ad), &mut ct)
             .map_err(|_| anyhow!("piece authentication"))?;
-        let plain = zstd::bulk::decompress(b, n as usize)?;
+        let plain = decoder.decompress(b, n as usize)?;
         ensure!(plain.len() == n as usize);
         Ok(plain)
     };
@@ -380,7 +380,16 @@ pub(super) fn quote(db: &Connection, store: Hash, w: Id) -> Result<Hash> {
         audience: vec![],
         forward_origin: None,
     };
-    Ok(part(db, store, &info, w, 0, len, None)?.quote)
+    Ok(part(
+        db,
+        store,
+        &info,
+        w,
+        (0, len),
+        None,
+        &mut zstd::bulk::Decompressor::new()?,
+    )?
+    .quote)
 }
 
 impl Store {
@@ -388,13 +397,16 @@ impl Store {
     /// Read routing data once, even if the requested range needs realignment.
     pub fn open_evidence(&self, w: Id, offset: usize, len: usize) -> Result<(usize, Part, Route)> {
         let mut route = Route::new();
-        let part = self.read_part(w, offset, len, Some(&mut route))?;
+        let mut part = self.read_part(w, offset, len, Some(&mut route))?;
         if std::str::from_utf8(&part.bytes).is_ok() {
             return Ok((offset, part, route));
         }
         let raw_start = offset.saturating_sub(3);
         let requested_end = offset - raw_start + part.bytes.len();
         let inspect = self.open_part(w, raw_start, (requested_end + 3).min(6000))?;
+        part.metadata += inspect.metadata;
+        part.decrypted += inspect.decrypted;
+        part.pieces += inspect.pieces;
         let mut start = offset - raw_start;
         while start > 0 && (inspect.bytes[start] & 0xc0) == 0x80 {
             start -= 1;
@@ -415,7 +427,9 @@ impl Store {
             .max(first.len_utf8());
         let offset = raw_start + start;
         let mut snapped = self.open_part(w, offset, len)?;
-        snapped.metadata = part.metadata;
+        snapped.metadata += part.metadata;
+        snapped.decrypted += part.decrypted;
+        snapped.pieces += part.pieces;
         Ok((offset, snapped, route))
     }
 }

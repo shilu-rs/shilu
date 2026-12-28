@@ -267,7 +267,7 @@ def mcp_stdio(db):
               for i, (name, args) in enumerate(calls, 1)]
     data = "".join(json.dumps(frame) + "\n" for frame in frames)
     for flags in [(), ("--allow-write",)]:
-        output = db.run("serve", "--stdio", *flags, data=data)
+        output = db.run("serve", "--stdio", "--mcp-structured", *flags, data=data)
         response, opened = map(json.loads, output.splitlines())
         check(response["jsonrpc"] == opened["jsonrpc"] == "2.0"
               and response["id"] == 1 and opened["id"] == 2, "wrong MCP envelope")

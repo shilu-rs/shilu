@@ -24,7 +24,7 @@ shilu verify
 
 `-` 读取标准输入。每行一个 UTF-8 JSON 对象。与位置文件、`--dir`、`--source`、`--namespace` 互斥。空输入、空行、空正文、未知字段或写入冲突均拒绝。整份输入在内存中解析，适合按需分成小批。
 
-* 每行一个修订。必填非空字符串 `namespace`、`source` 和 `text`。字符串 `version` 默认取原始正文 SHA-256 小写十六进制，`access` 默认 `local`，`logical` 默认 `source`，`family` 默认 `logical`。整数 `format`、`kind` 默认为 1。
+* 每行一个修订。SDK 写入使用 `auto_parent=true`，未指定父修订时可关联同源前序。单条文本形式必填非空字符串 `namespace`、`source` 和 `text`。字符串 `version` 默认取原始正文 SHA-256 小写十六进制，`access` 默认 `local`，单条形式 `logical` 默认 `source`，`family` 默认 `logical`。整数 `format`、`kind` 默认为 1。
 * 时间均为整数微秒。观察时间默认 0，发生区间和绑定有效期上下界可省略或为 null。绑定需非空 `subject`，整数 `role`、`grade` 默认 1。绑定与时间复制到每段 Witness。`private_meta` 为可选 JSON 值，仅放入加密私有帧。
 * 也可以把单条正文字段替换成非空 `records` 数组。数组各项分别给出 `text`、`logical` 及可选的 `family`、`kind`、时间、绑定、私有元数据。修订的正文按数组顺序无分隔拼接。每项独享 Unit 和 32 字节 DEK。不同记录要用不同 logical，同一命名空间的同一 logical 会一起擦除。每条正文按不超过 4096 字节的 UTF-8 边界切分。
 * 可选非空字符串 `idempotency_key` 在命名空间内唯一。缺省使用命名空间、来源与版本。不同键也须满足来源版本唯一。相同键与规范化请求重放返回原 Witness ID，换批、重排或同一批内重复都可去重。键相同但内容变化或旧回执涉及已擦除记录时拒绝。
@@ -38,7 +38,7 @@ shilu verify
 
 ## index --pending-vectors 与 index --vectors PATH
 
-1. `index --pending-vectors [--vector-profile NAME]` 只读，逐行输出未覆盖且当前可见的 Witness，空集输出零字节。每行示例如下。
+1. `index --pending-vectors [--limit N] [--vector-profile NAME]` 只读，逐行输出未覆盖且当前可见的 Witness，空集输出零字节。每行示例如下。
 
    ```json
    {"witness_id":1,"kind":1,"start_byte":0,"end_byte":16,"offset":0,"length":16,"revocation_epoch":0}

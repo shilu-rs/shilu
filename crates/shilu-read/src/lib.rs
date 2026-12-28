@@ -379,10 +379,23 @@ impl Index {
             );
             let old = std::mem::replace(&mut self.db, Connection::open_in_memory()?);
             drop(old);
-            fs::rename(&staging, self.dir.join("read.db"))?;
+            let target = self.dir.join("read.db");
+            #[cfg(not(windows))]
+            fs::rename(&staging, &target)?;
+            #[cfg(windows)]
+            match fs::rename(&staging, &target) {
+                Ok(()) => {}
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5 | 32)) =>
+                {
+                    rebuild_in_place(&target, source, top)?;
+                }
+                Err(err) => return Err(err.into()),
+            }
             #[cfg(unix)]
             fs::File::open(&self.dir)?.sync_all()?;
-            self.db = open_projection(&self.dir.join("read.db"))?;
+            self.db = open_projection(&target)?;
             self.stamp = manifest(&self.db)?;
             self.needs_rebuild = false;
             self.schema_current = true;
@@ -392,6 +405,34 @@ impl Index {
         self.clean_shadows()?;
         result
     }
+}
+#[cfg(windows)]
+fn rebuild_in_place(target: &Path, source: &Store, top: ProjectionManifest) -> Result<()> {
+    let mut db = Connection::open(target)?;
+    configure(&db)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if schema_is_current(&tx)? {
+        tx.execute_batch(lexical::RESET)?;
+        tx.execute_batch(state::RESET)?;
+    } else {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS doc_audience; DROP TABLE IF EXISTS chain_head; DROP TABLE IF EXISTS doc; DROP TABLE IF EXISTS terms; DROP TABLE IF EXISTS surface; DROP TABLE IF EXISTS subject_witness; DROP TABLE IF EXISTS alias_lookup; DROP TABLE IF EXISTS actions; DROP TABLE IF EXISTS state_slice; DROP TABLE IF EXISTS state_member; DROP TABLE IF EXISTS manifest; CREATE TABLE manifest(id BLOB,s INTEGER,root BLOB,epoch INTEGER,version INTEGER);",
+        )?;
+        tx.execute_batch(lexical::TABLES)?;
+        tx.execute_batch(lexical::INDEXES)?;
+        tx.execute_batch(state::SCHEMA)?;
+    }
+    source.check_prefix(&ProjectionManifest::default(), &top)?;
+    let dirty = lexical::build(&tx, source, 0, top.input_seq, &BTreeSet::new())?;
+    state::build(&tx, source, 0, top.input_seq)?;
+    lexical::refresh_chains(&tx, source, 0, &dirty)?;
+    ensure!(
+        source.manifest(LEXICAL_VERSION)? == top,
+        "head moved during rebuild"
+    );
+    write_manifest(&tx, top)?;
+    tx.commit()?;
+    Ok(())
 }
 fn write_manifest(tx: &Connection, top: ProjectionManifest) -> Result<()> {
     tx.execute("DELETE FROM manifest", [])?;

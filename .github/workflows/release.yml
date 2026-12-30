@@ -78,7 +78,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
           python scripts/release.py "$GITHUB_REF_NAME" --target "$TARGET" --binary "$exe" --unpack-to target/unpacked
           python scripts/bare_mcp_acceptance.py --binary "target/unpacked/shilu-$GITHUB_REF_NAME-$TARGET/${exe##*/}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: archive-${{ matrix.target }}
           path: dist/*

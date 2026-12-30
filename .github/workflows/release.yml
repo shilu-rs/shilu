@@ -18,7 +18,7 @@ jobs:
     if: github.actor == vars.SHILU_RELEASE_OWNER && github.triggering_actor == github.actor && github.ref == format('refs/tags/{0}', inputs.tag)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -51,7 +51,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -93,7 +93,7 @@ jobs:
       attestations: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5

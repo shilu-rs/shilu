@@ -13,7 +13,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -51,7 +51,7 @@ jobs:
           python scripts/litmus_10q.py --binary "$exe"
       - name: Check out prior Schema 7 release
         if: runner.os == 'Linux'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: v0.3.1

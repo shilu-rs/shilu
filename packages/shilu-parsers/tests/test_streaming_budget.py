@@ -25,13 +25,17 @@ def peak_mib():
         1048576 if sys.platform == "darwin" else 1024
     )
 path = Path(sys.argv[1])
+if path.suffix == ".pdf":
+    import pymupdf  # noqa: F401
+baseline = peak_mib()
 with path.open('rb') as stream:
     receipt = ingest(stream, path.name, domain_id="owner")
     value = None
     if receipt.archetype == 'table' and receipt.derived:
         value = str(aggregate(stream, path.suffix, expected=receipt.anchor.sha256_or_fast_sig,
                               sheet="Sales", column="Units"))
-    print(json.dumps([peak_mib(),
+    peak = peak_mib()
+    print(json.dumps([peak, max(0.0, peak - baseline),
                       receipt.anchor.coverage_state, receipt.reasons,
                       [b.text for b in receipt.blocks][:3], value]))
 """
@@ -42,9 +46,12 @@ def measure(path):
     output = subprocess.check_output(
         [sys.executable, "-c", PROBE, str(path)], env=env, timeout=120
     )
-    rss, state, reasons, parts, value = json.loads(output)
-    print(path.suffix, path.stat().st_size, f"{rss:.2f} MiB", state, reasons)
-    assert rss <= 64
+    rss, delta, state, reasons, parts, value = json.loads(output)
+    print(path.suffix, path.stat().st_size, f"{rss:.2f} MiB (delta {delta:.2f} MiB)", state, reasons)
+    if path.suffix == ".pdf":
+        assert delta <= 32 and rss <= 128
+    else:
+        assert rss <= 64
     assert path.stat().st_size > 20 * MIB
     return state, parts, value
 

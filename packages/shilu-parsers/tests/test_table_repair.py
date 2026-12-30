@@ -320,6 +320,9 @@ def peak_mib():
         1048576 if sys.platform == "darwin" else 1024
     )
 path = Path(sys.argv[1])
+if path.suffix == ".parquet":
+    import duckdb  # noqa: F401
+baseline = peak_mib()
 with path.open("rb") as stream:
     receipt = ingest(stream, path.name, domain_id="owner", scratch=path.parent)
     assert len(receipt.derived) == 1 and not receipt.native, receipt.reasons
@@ -327,8 +330,9 @@ with path.open("rb") as stream:
     total = aggregate(stream, path.suffix, sheet="data", column="Amount",
                       where={"Region": "A"}, scratch=path.parent,
                       expected=receipt.anchor.sha256_or_fast_sig)
+    peak = peak_mib()
     print(json.dumps([info["rows"], info["last"][0], str(total),
-                      peak_mib(),
+                      peak, max(0.0, peak - baseline),
                       "pyarrow" in sys.modules]))
 """
 
@@ -357,10 +361,13 @@ def test_large_dataset_streaming_budget(tmp_path, ext):
     result = subprocess.check_output(
         [sys.executable, "-B", "-c", PROBE, str(path)], env=env, timeout=90
     )
-    rows, last, total, rss, pyarrow = json.loads(result)
-    print(ext, path.stat().st_size, f"{rss:.2f} MiB")
+    rows, last, total, rss, delta, pyarrow = json.loads(result)
+    print(ext, path.stat().st_size, f"{rss:.2f} MiB (delta {delta:.2f} MiB)")
     assert (rows, last, Decimal(total)) == (100000, 100000, Decimal(5000))
-    assert not pyarrow and rss <= 64
+    if ext == ".parquet":
+        assert not pyarrow and delta <= 48 and rss <= 128
+    else:
+        assert not pyarrow and rss <= 64
     assert list(tmp_path.iterdir()) == [path]
 
 

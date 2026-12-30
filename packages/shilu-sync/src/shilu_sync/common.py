@@ -54,7 +54,7 @@ def check_operation(op):
         require(op["action"] == "put" and op["expected_sha256"] is None)
 
 
-def local(path, *, directory=False, optional=False):
+def local(path, *, directory=False, optional=False, allow_hardlinks=False):
     """Restrict local files to direct paths, including on junction-aware hosts."""
     path = Path(path)
     require(path.is_absolute() and ".." not in path.parts)
@@ -74,7 +74,7 @@ def local(path, *, directory=False, optional=False):
     if directory:
         require(stat.S_ISDIR(info.st_mode))
     else:
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        require(stat.S_ISREG(info.st_mode) and (allow_hardlinks or info.st_nlink == 1))
     return path
 
 

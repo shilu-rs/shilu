@@ -113,7 +113,7 @@ def erased(db, after):
 
 class Primary:
     def __init__(self, binary, root, owner_id, trust=None):
-        self.binary = local(binary)
+        self.binary = local(binary, allow_hardlinks=True)
         self.root = local(root, directory=True)
         self.path = self.root / "canonical.db"
         self.trust = local(
@@ -179,7 +179,7 @@ class Primary:
                 raise RuntimeError("head changed during response")
 
     def run(self, *args, payload=None):
-        local(self.binary)
+        local(self.binary, allow_hardlinks=True)
         local(self.trust, directory=True)
         for name in ("blind", "checkpoint", "journal", "public", "seed", "waterline"):
             local(self.trust / name, optional=True)

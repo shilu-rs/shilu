@@ -98,6 +98,17 @@ def test_domain_pins_and_links(cluster, tmp_path):
         execute(c.a, "status")
     with pytest.raises(ValueError):
         local(tmp_path / "PARTNER" / "data", optional=True)
+    hardlink = tmp_path / "hardlinked-bin"
+    hardlink_src = tmp_path / "real-bin"
+    hardlink_src.write_bytes(b"bin")
+    try:
+        hardlink.hardlink_to(hardlink_src)
+    except OSError:
+        pass
+    else:
+        with pytest.raises(ValueError):
+            local(hardlink)
+        assert local(hardlink, allow_hardlinks=True) == hardlink
     try:
         (tmp_path / "alias").symlink_to(c.host, target_is_directory=True)
     except OSError:

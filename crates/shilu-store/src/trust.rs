@@ -62,35 +62,26 @@ impl Trust {
         Self::open(dir, true)
     }
     pub fn open(dir: &Path, writer: bool) -> Result<Self> {
-        let public = fixed(dir.join("public"))?;
-        let blind = if writer {
-            Some(hmac::Key::new(
-                hmac::HMAC_SHA256,
-                &*Zeroizing::new(fixed(dir.join("blind"))?),
-            ))
-        } else {
-            None
-        };
+        if writer {
+            return Ok(Self {
+                can_sign: true,
+                ..Self::open_blind(dir)?
+            });
+        }
         Ok(Self {
             dir: dir.into(),
-            public,
-            blind,
-            can_sign: writer,
+            public: fixed(dir.join("public"))?,
+            blind: None,
+            can_sign: false,
         })
     }
-    /// Open the blind HMAC key without granting access to the signing seed.
-    /// Read-only callers use this for deterministic subject coordinates.
+    /// Read-only callers need the blind key only for deterministic coordinates.
     pub fn open_blind(dir: &Path) -> Result<Self> {
-        let public = fixed(dir.join("public"))?;
-        let blind = Some(hmac::Key::new(
-            hmac::HMAC_SHA256,
-            &*Zeroizing::new(fixed(dir.join("blind"))?),
-        ));
+        let bytes = Zeroizing::new(fixed(dir.join("blind"))?);
+        let blind = Some(hmac::Key::new(hmac::HMAC_SHA256, &*bytes));
         Ok(Self {
-            dir: dir.into(),
-            public,
             blind,
-            can_sign: false,
+            ..Self::open(dir, false)?
         })
     }
     pub fn tag(&self, domain: &str, ns: &str, value: &[u8]) -> Result<Hash> {

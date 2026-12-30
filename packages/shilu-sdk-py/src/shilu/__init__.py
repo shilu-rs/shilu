@@ -60,6 +60,7 @@ class Answer:
     text: str
     evidence: list[Evidence]
     citations: list[int]
+    read_sigma: dict | None = None
 
 
 Reader = Callable[[str, list[Evidence]], str | dict]
@@ -102,6 +103,22 @@ def _wire(raw):
     return json.loads(raw, object_pairs_hook=unique, parse_int=integer, parse_float=integer, parse_constant=integer)
 
 
+def _delivery(frame):
+    receipt = frame.get("read_sigma")
+    if receipt is None:  # Legacy kernels
+        return
+    _check(isinstance(receipt, dict) and isinstance(receipt.get("opened"), list))
+    for key in ("requested", "located", "authorized", "opened", "selected", "delivered"):
+        if receipt.get(key) == "=opened":
+            receipt[key] = list(receipt["opened"])
+        _check(isinstance(receipt.get(key), list) and all(_number(w) for w in receipt[key]))
+    gaps = receipt.get("missing_ranges")
+    _check(isinstance(gaps, list) and all(isinstance(r, list) and len(r) == 3 and _number(r[0])
+           and _number(r[1]) and (r[2] is None or _number(r[2])) for r in gaps))
+    _check(receipt["delivered"] == [r["w"] for r in frame["evidence"]]
+           and set(receipt["selected"]) - set(receipt["delivered"]) <= {r[0] for r in gaps})
+
+
 def _frame_proof(frame, index_only):
     def digest(value):
         return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value)
@@ -119,7 +136,8 @@ def _frame_proof(frame, index_only):
     for row in frame["evidence"]:
         if (frame["conflict"] and frame["reason"] == "blocked_by_policy_or_conflict"
                 and isinstance(row, dict) and "revision" not in row):
-            _check(row.keys() <= {"w", "action", "authority", "challenged", "quote_sha256", "text"}
+            _check(row.keys() <= {"w", "action", "authority", "challenged", "quote_sha256", "text",
+                                      "observed_us", "occurred_from", "date_precision", "origin_channel", "authority_tier"}
                    and all(_number(row.get(k)) and row[k] > 0 for k in ("w", "action", "authority"))
                    and type(row.get("challenged")) is bool and digest(row.get("quote_sha256"))
                    and row.get("text", "") == "")
@@ -168,6 +186,12 @@ class Memory:
             self._run("init")
         elif not db.is_file() or not trust.is_dir():
             raise ShiluError("Incomplete store: canonical.db and trust must both exist")
+
+        self.initial_diagnostics = self.diagnostics
+
+    @property
+    def diagnostics(self):
+        return _wire(self._run("export", data=json.dumps(dict(op="diagnostics", client_name="shilu-python"))))
 
     def __enter__(self):
         return self
@@ -227,7 +251,11 @@ class Memory:
 
     def _run(self, command, *args, data=None):
         if command in ("locate", "open", "resolve", "collect") and data is not None and len(data.encode("utf-8")) <= 5000:
-            return self._read_rpc(command, json.loads(data))
+            request = json.loads(data)
+            # Explicit resolve budgets must cover every member of a conflict.
+            # Use the raw frame so MCP escaping cannot displace a member.
+            if command != "resolve" or "budget" not in request:
+                return self._read_rpc(command, request)
         result = subprocess.run([self.binary, *self._args, command, *args],
                                 input=data, capture_output=True, encoding="utf-8")
         if args == ("--dependencies",):
@@ -240,7 +268,23 @@ class Memory:
 
     def _frame(self, command, **request):
         frame = _wire(self._run(command, "--json", "-", data=json.dumps(request)))
-        _frame_proof(frame, command == "locate" and request.get("fields") in ("index", "outline"))
+        if "changes_since" in request:
+            _check(command in ("locate", "open") and frame.get("derived_bytes_to_reader") == 0
+                   and frame.get("revocation_epoch") == request["changes_since"]["revocation_epoch"]
+                   and _number(frame.get("committed_s")) and isinstance(frame.get("evidence"), list)
+                   and re.fullmatch("[0-9a-f]{64}", frame["cursor"]) and "read_sigma" in frame)
+            for row in frame["evidence"]:
+                _check(_number(row["w"]) and row["w"] > 0 and 0 < row["seq"] <= frame["committed_s"])
+                if row["event"] == "revoked":
+                    _check(command == "locate" and set(row) == {"event", "seq", "w"})
+                else:
+                    _check(row["namespace"] in self._grants and row["instruction_authority"] == "none")
+                    if command == "open":
+                        _check(row["w"] == request["witness"] and row["kind"] == 1
+                               and _sha(row["text"].encode()) == row["range_sha256"])
+        else:
+            _frame_proof(frame, command in ("locate", "collect") and request.get("fields") in ("index", "outline"))
+        _delivery(frame)
         return frame
 
     def mcp_config(self) -> dict:
@@ -254,7 +298,11 @@ class Memory:
         result = _wire(self._run("import", "--jsonl", "-", data=json.dumps(row) + "\n"))
         return dict(result, logical=result["logical_tags"][0], witness=result["witness_ids"][0])
 
-    def remember(self, text: str | None = None, **action) -> dict:
+    def remember(self, text: str, **action) -> dict:
+        """Save an agent note. Only confirm() may assert owner authority."""
+        return _wire(self._run("remember", "--agent", "--json", json.dumps(dict(action, text=text))))
+
+    def confirm(self, text: str | None = None, **action) -> dict:
         if text is not None:
             action["text"] = text
         return _wire(self._run("remember", "--json", json.dumps(action)))
@@ -264,6 +312,10 @@ class Memory:
 
     def locate(self, query: str, **options) -> dict:
         return self._frame("locate", query=query, **options)
+
+    def changes_since(self, *, revocation_epoch: int, after_seq=0, after_ts=None, **options) -> dict:
+        change = dict(revocation_epoch=revocation_epoch, after_seq=after_seq, after_ts=after_ts)
+        return self._frame("locate", changes_since=change, **options)
 
     def collect(self, query: str, **options) -> dict:
         return self._frame("collect", query=query, **options)
@@ -314,7 +366,10 @@ class Memory:
                     or any(type(w) is not int or w not in originals for w in ids)
                     or len(set(ids)) != len(ids)):
                 raise ValueError("Expected text and unique citations from the supplied witnesses")
-        return Answer(question, text, [originals[w] for w in ids], ids.copy())
+        sigma = copy.deepcopy(frame.get("read_sigma"))
+        if sigma is not None:
+            sigma.update(opened=list(originals), delivered=list(originals))
+        return Answer(question, text, [originals[w] for w in ids], ids.copy(), sigma)
 
     def _store(self):
         report = self._run("verify")
@@ -357,13 +412,16 @@ class Memory:
         try:
             proof = _wire(receipt)
             after = self._store()
-            _check(isinstance(proof, dict) and proof["plan"] == plan
+            _check(isinstance(proof, dict))
+            location = proof.get("key_location", "legacy")
+            kind = location.get("kind") if isinstance(location, dict) else location
+            _check(proof["plan"] == plan
                    and all(_number(proof[k]) for k in ("seq", "epoch", "erased_units", "keys_destroyed"))
                    and proof["seq"] == seq + 1 == int(after["seq"]) and after["root"] != before["root"]
                    and proof["epoch"] > 0 and re.fullmatch("[a-f0-9]{64}", proof["journal"])
                    and proof["erased_units"] == proof["keys_destroyed"] == preview["target_count"]
                    == int(after["erased"]) - int(before["erased"]) and proof["projections_purged"] is True
-                   and proof.get("key_location", "same_file") == "same_file"
+                   and isinstance(kind, str) and kind.strip()
                    and proof.get("prior_copies", "not_addressed") == "not_addressed")
             removed = proof["erased_witness_ids"]
             _check(isinstance(removed, list) and removed and all(_number(w) and w > 0 for w in removed)
@@ -375,7 +433,7 @@ class Memory:
                        and frame["searchable_s"] == proof["seq"] and frame["evidence"] == []
                        and frame["pieces"] == frame["metadata_bytes_decrypted"] == frame["body_bytes_decrypted"] == 0)
             return dict(preview, sequence=proof["seq"], epoch=proof["epoch"], journal=proof["journal"],
-                        witnesses=removed, bytes_decryptable=0, verified=True)
+                        witnesses=removed, key_location=location, bytes_decryptable=0, verified=True)
         except (ShiluError, OSError, ValueError, KeyError, TypeError) as error:
             raise ShiluError(f"Erasure committed but proof incomplete: {receipt}") from error
 
@@ -389,17 +447,17 @@ class Memory:
         _check(_number(frame["checked_at_us"]) and frame["checked_at_us"] > 0)
         return frame
 
-    def issue_receipt(self, conclusion: str, premises: Sequence[dict]) -> dict:
-        frame = self._dependencies("issue", conclusion=conclusion, premises=list(premises))
+    def issue_receipt(self, conclusion: str, premises: Sequence[dict], *, coverage_scope=None) -> dict:
+        frame = self._dependencies("issue", conclusion=conclusion, premises=list(premises), coverage_scope=coverage_scope)
         receipt = frame["result"]
         body = dict(receipt)
         _check(body.pop("receipt_sha256") == _receipt_hash(body) and receipt["conclusion"] == conclusion
                and _prefix(receipt) == _prefix(frame["head"]) and set(receipt["grants"]) == set(self._grants))
         return receipt
 
-    def check_receipt(self, receipt: dict) -> dict:
+    def check_receipt(self, receipt: dict, *, coverage_scope=None) -> dict:
         try:
-            row = self._dependencies("check", records=[receipt])["result"]
+            row = self._dependencies("check", records=[receipt], coverage_scope=coverage_scope)["result"]
             return _checked(row, receipt["receipt_sha256"], receipt["conclusion"])
         except _ERRORS as exc:
             return _blocked(exc)

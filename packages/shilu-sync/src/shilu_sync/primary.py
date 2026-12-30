@@ -78,7 +78,7 @@ def anchor(db, seq=None):
 
 
 def epoch(db):
-    return db.execute("SELECT coalesce(max(s),0) FROM revocation").fetchone()[0]
+    return db.execute("SELECT coalesce(max(v),0) FROM revocation").fetchone()[0]
 
 
 def parts(row):
@@ -94,15 +94,18 @@ def erased(db, after):
     if not current or (seq == current and witness == 2**63 - 1):
         return {"erased_tombstones": [], "more": False}
     rows = db.execute(
-        ROWS
-        + """
-        AND (k.destroyed_s, w.w) > (?,?) ORDER BY k.destroyed_s,w.w LIMIT ?
+        """
+        SELECT w.w,w.s,r.version,lower(hex(u.logical_record)),k.destroyed_s,v.v
+        FROM revocation v JOIN unit_key k ON k.destroyed_s=v.s
+        JOIN unit u ON u.u=k.u JOIN witness w ON w.u=u.u JOIN revision r ON r.r=w.r
+        WHERE r.namespace='shilu-sync'
+        AND (v.v, w.w) > (?,?) ORDER BY v.v,w.w LIMIT ?
         """,
         (seq, witness, PAGE + 1),
     ).fetchall()
     return {
         "erased_tombstones": [
-            dict(key=parts(r)[0], w=r[0], **anchor(db, r[4])) for r in rows[:PAGE]
+            dict(key=parts(r)[0], w=r[0], epoch=r[5], **anchor(db, r[4])) for r in rows[:PAGE]
         ],
         "more": len(rows) > PAGE,
     }
@@ -168,8 +171,7 @@ class Primary:
             if (
                 frame["cursor"] != head["chain_root"]
                 or frame["searchable_s"] != head["committed_s"]
-                or frame["revocation_epoch"]
-                != db.execute("SELECT coalesce(max(v),0) FROM revocation").fetchone()[0]
+                or frame["revocation_epoch"] != epoch(db)
             ):
                 raise RuntimeError("unverified canonical head")
             yield head

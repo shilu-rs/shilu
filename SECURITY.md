@@ -33,7 +33,7 @@ keys, limit access and expire old copies under your retention policy.
 Keep the latest `trust/` and dependency floors outside the restore set.
 
 - Restrict the database, SQLite side files, trust directory, projections,
-  import files and vector feeds to the intended account. Use a private parent
+  import files and read indexes to the intended account. Use a private parent
   directory, restrictive permissions and encrypted storage. Live keys are held
   in the database. Search projections may contain readable text.
 - On Unix, new trust and projection directories request mode 0700 and trust

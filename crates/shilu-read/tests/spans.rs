@@ -383,3 +383,21 @@ fn fallback_preserves_decimal_context_and_finds_unsegmented_terms() -> Result<()
     assert_eq!(en["evidence"][0]["text"], "Total was 12.50 USD.");
     Ok(())
 }
+
+#[test]
+fn overlapping_ranges_cover_the_union_in_either_order() -> Result<()> {
+    let (_f, mut s, mut i) = fixture()?;
+    insert(&mut s, "ok", "source", "abcdefghij")?;
+    i.sync(&s)?;
+    let mut ranges = [
+        json!({"w":1,"offset":0,"length":4}),
+        json!({"w":1,"offset":2,"length":6}),
+    ];
+    for _ in 0..2 {
+        let page = open(&s, &i, json!({"ranges":ranges}))?;
+        assert_eq!(page["read_sigma"]["missing_ranges"], json!([]));
+        assert_eq!(page["evidence"].as_array().unwrap().len(), 2);
+        ranges.reverse();
+    }
+    Ok(())
+}

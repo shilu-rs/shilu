@@ -3,18 +3,14 @@ from __future__ import annotations
 import math
 from threading import RLock
 from ._validation import invalid_if
-
 # The native PDF engine must not execute on two worker threads simultaneously.
 PDF_LOCK = RLock()
 
-def render_region(pdf: bytes, page: int, box: tuple[float, float, float, float] | None = None, *, dpi: int = 180,
-                  receipt: dict | None = None) -> bytes:
-    with PDF_LOCK:
-        return _render(pdf, page, box, dpi, receipt)
+def render_region(pdf: bytes, page: int, box: tuple[float, float, float, float] | None = None, *, dpi: int = 180, receipt: dict | None = None) -> bytes:
+    with PDF_LOCK: return _render(pdf, page, box, dpi, receipt)
 
 def _render(pdf, page, box, dpi, receipt):
     import pymupdf as fitz
-
     invalid_if((type(page) is not int or page < 1 or type(dpi) is not int or not 36 <= dpi <= 600), "invalid page or resolution")
     invalid_if(not isinstance(pdf, bytes) or not pdf.lstrip().startswith(b"%PDF"), "expected PDF bytes")
     x0, y0, x1, y1 = (0.0, 0.0, 1.0, 1.0) if box is None else box
@@ -34,6 +30,5 @@ def _render(pdf, page, box, dpi, receipt):
         invalid_if(pix.width < 1 or pix.height < 1, "empty crop")
         invalid_if(max(pix.width, pix.height) > 4096 or pix.width * pix.height > 8_000_000, "oversized crop")
         if receipt is not None:
-            receipt.update(page=page, box=[x0, y0, x1, y1], dpi=scale * 72,
-                           width=pix.width, height=pix.height, requested_dpi=dpi)
+            receipt.update(page=page, box=[x0, y0, x1, y1], dpi=scale * 72, width=pix.width, height=pix.height, requested_dpi=dpi)
         return pix.tobytes("png")

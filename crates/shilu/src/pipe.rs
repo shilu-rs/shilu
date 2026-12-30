@@ -3,7 +3,8 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, io::BufReader};
 
 #[derive(Deserialize)]
-struct Record {
+pub(super) struct Record {
+    mode: Option<String>,
     namespace: String,
     source: String,
     version: Option<String>,
@@ -44,12 +45,6 @@ struct Link {
     grade: Option<Id>,
     valid_from: Option<Id>,
     valid_to: Option<Id>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Embedding {
-    witness_id: Id,
-    vector: Vec<f32>,
 }
 fn jsonl<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     let input: Box<dyn BufRead> = if path == Path::new("-") {
@@ -151,15 +146,42 @@ impl Item {
         Ok(())
     }
 }
-pub(super) fn import(app: &mut App, path: &Path) -> Result<()> {
+pub(super) struct Input {
+    document: bool,
+    rows: Vec<(bool, Hash, SourceRevision)>,
+}
+pub(super) fn parse(path: &Path) -> Result<Input> {
+    let input = jsonl::<Record>(path)?;
+    let document = input.len() == 1 && input[0].mode.as_deref() == Some("document");
+    let mut rows = Vec::new();
+    for row in input {
+        ensure!(
+            row.mode.is_none()
+                || document && row.parent_r.is_none() && row.idempotency_key.is_none(),
+            "expected a single document snapshot"
+        );
+        let auto = row.auto_parent == Some(true);
+        let (key, revision) = row.revision()?;
+        rows.push((auto, key, revision));
+    }
+    Ok(Input { document, rows })
+}
+pub(super) fn import(app: &mut App, input: Input) -> Result<()> {
+    let document = input.document;
     let mut planned = BTreeMap::<(String, Vec<u8>), Id>::new();
     let mut seen_keys = BTreeMap::new();
     let mut next_revision = app.store.next_revision()?;
     let mut rows = Vec::new();
-    for row in jsonl::<Record>(path)? {
-        ensure!(app.grants.contains(&row.namespace), "namespace denied");
-        let auto_parent = row.auto_parent == Some(true);
-        let (key, mut revision) = row.revision()?;
+    for (auto_parent, key, mut revision) in input.rows {
+        ensure!(app.grants.contains(&revision.namespace), "namespace denied");
+        if document {
+            ensure!(
+                revision.units.iter().all(|u| u.logical == revision.source),
+                "document logical must be path"
+            );
+            rows.push((key, revision));
+            break;
+        }
         app.store.normalize_file_replay(&mut revision)?;
         if auto_parent && revision.parent.is_none() && seen_keys.contains_key(&key) {
             revision.parent = seen_keys[&key];
@@ -203,7 +225,11 @@ pub(super) fn import(app: &mut App, path: &Path) -> Result<()> {
                 .map(hex::encode)
         })
         .collect::<Result<Vec<_>>>()?;
-    let (committed, inserted, ids) = app.store.commit_keyed_revisions(&rows)?;
+    let (committed, inserted, ids) = if document {
+        app.store.commit_document(&rows[0].1)?
+    } else {
+        app.store.commit_keyed_revisions(&rows)?
+    };
     app.sync(false)?;
     let stamp = app.index.manifest();
     let witnesses: Vec<_> = ids.into_iter().flatten().collect();
@@ -215,33 +241,11 @@ pub(super) fn import(app: &mut App, path: &Path) -> Result<()> {
     let receipt = json!({"committed_s":committed,"searchable_s":stamp.input_seq,"inserted":inserted,
         "skipped_idempotent":rows.len()-inserted,"witness_ids":witnesses,"logical_tags":tags});
     // Preserve a single JSON response while observing the disclosure frame limit.
-    let mut out = io::stdout().lock();
-    for chunk in format!("{receipt}\n").as_bytes().chunks(6000) {
-        app.store.final_disclosure(stamp, &[], chunk, &mut out)?;
-    }
-    Ok(())
-}
-pub(super) fn vectors(app: &mut App, path: &Path, profile: Option<Hash>) -> Result<()> {
-    let input = jsonl::<Embedding>(path)?
-        .into_iter()
-        .map(|e| (e.witness_id, e.vector))
-        .collect::<Vec<_>>();
-    let count = input.len();
-    let p = Request::default().plan(&app.store, &app.grants)?;
-    app.sync(false)?;
-    let n = vector::append(&app.index, &app.store, &p, profile, input)?;
-    let stamp = app.index.manifest();
-    let receipt = json!({"searchable_s":stamp.input_seq,"inserted":n,"skipped_idempotent":count-n});
-    app.store.final_disclosure(
-        stamp,
-        &[],
-        format!("{receipt}\n").as_bytes(),
-        &mut io::stdout().lock(),
-    )
+    disclose(&app.store, stamp, receipt)
 }
 
 #[derive(Default)]
-pub struct Port(Option<(Store, Index, fs::File)>);
+pub struct Port(Option<(Store, PathBuf, fs::File)>);
 impl Port {
     fn store(&self) -> Result<&Store> {
         Ok(&self.0.as_ref().context("closed")?.0)
@@ -259,16 +263,34 @@ impl shilu_host::KernelPort for Port {
         if init {
             store.set_performance_indexes(true)?;
         }
-        self.0 = Some((store, Index::open(&location(&db))?, gate));
+        gate.unlock()?;
+        self.0 = Some((store, location(&db), gate));
         Ok(())
+    }
+    fn cursor_tag(&self, path_key: &str, m: &Value) -> Result<String> {
+        let fields = "sha256 size parser_v lines policy resume"
+            .split_whitespace()
+            .map(|k| &m[k])
+            .collect::<Vec<_>>();
+        let data = serde_json::to_vec(&fields)?;
+        Ok(hex::encode(self.store()?.tag(
+            "session-cursor/v1",
+            path_key,
+            &data,
+        )?))
     }
     fn store_id(&self) -> Result<Hash> {
         Ok(self.store()?.manifest(0)?.store_id)
     }
-    fn head(&self, ns: &str, source: &str) -> Result<Option<Id>> {
+    fn head(&self, ns: &str, source: &str) -> Result<shilu_host::Head> {
         let s = self.store()?;
         let tag = s.tag("source", ns, source.as_bytes())?;
-        Ok(s.revision_at(ns, &tag, Id::MAX)?.map(|v| v.0))
+        use shilu_host::Head;
+        Ok(match s.revision_at(ns, &tag, Id::MAX)? {
+            None => Head::Absent,
+            Some((_, false)) => Head::Revoked,
+            Some((r, _)) => Head::Live(r),
+        })
     }
     fn legacy_head(&self, ns: &str, source: &str, mark: &Value) -> Result<bool> {
         let Some(v) = mark["head"].as_str() else {
@@ -283,28 +305,32 @@ impl shilu_host::KernelPort for Port {
         self.store()?
             .matches_file_head(ns, source.as_bytes(), &version)
     }
-    fn submit(&mut self, rows: Vec<Value>, files: bool) -> Result<usize> {
-        let s = &mut self.0.as_mut().context("closed")?.0;
+    fn submit(&mut self, rows: Vec<shilu_host::Record>) -> Result<usize> {
+        use shilu_host::Mode;
+        let (s, _, gate) = self.0.as_mut().context("closed")?;
+        let mode = rows.first().context("empty batch")?.mode;
+        ensure!(rows.iter().all(|r| r.mode == mode) && (mode == Mode::Keyed || rows.len() == 1));
         let rows = rows
             .into_iter()
-            .map(|v| serde_json::from_value::<Record>(v)?.revision())
-            .collect::<Result<Vec<_>>>()?;
-        if files {
-            ensure!(rows.len() == 1);
-            let r = &rows[0].1;
-            return Ok(if r.namespace == "obsidian" {
-                s.commit_vault_note(r)?
-            } else {
-                s.commit_files(std::slice::from_ref(r))?
-            }
-            .1);
-        }
-        Ok(s.commit_keyed_revisions(&rows)?.1)
+            .map(|r| (r.key, r.revision))
+            .collect::<Vec<_>>();
+        gate.lock()?;
+        let result = match mode {
+            Mode::Keyed => s.commit_keyed_revisions(&rows).map(|r| r.1),
+            Mode::File => s
+                .commit_files(std::slice::from_ref(&rows[0].1))
+                .map(|r| r.1),
+            Mode::Vault => s.commit_vault_note(&rows[0].1).map(|r| r.1),
+        };
+        gate.unlock()?;
+        result
     }
     fn finish(&mut self) -> Result<()> {
-        let (store, index, _) = self.0.as_mut().context("closed")?;
-        index.sync(store)?;
-        Ok(())
+        let (store, dir, gate) = self.0.as_mut().context("closed")?;
+        gate.lock()?;
+        let result = Index::open(dir).and_then(|mut i| i.sync(store));
+        gate.unlock()?;
+        result
     }
     fn health(&self, db: &Path, trust: &Path) -> Result<Value> {
         let s = Store::open(db, trust, false)?;
@@ -312,11 +338,8 @@ impl shilu_host::KernelPort for Port {
         let mut slots = BTreeMap::new();
         let mut denied = BTreeSet::new();
         s.actions(0, head.input_seq, |a| {
-            for w in [Some(a.policy), Some(a.basis), a.value]
-                .into_iter()
-                .flatten()
-            {
-                if s.witness_erased(w)? {
+            for w in a.witnesses() {
+                if s.witness_erased(w)? || !s.body_visible(w)? {
                     denied.insert(w);
                 }
             }
@@ -346,34 +369,11 @@ impl shilu_host::KernelPort for Port {
                 .len()
             })
             .sum();
-        Ok(json!({"ok":true,"waterline":head.input_seq,"active_decisions":active}))
+        Ok(
+            json!({"ok":true,"store_id":hex::encode(head.store_id),"waterline":head.input_seq,"active_decisions":active}),
+        )
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn utf8_spans_and_metadata() -> Result<()> {
-        let mut row = json!({"namespace":"x","source":"y","text":format!("{}界Rust","a".repeat(4095)),
-            "logical":"one","family":"chat","observed_us":11,"occurred_from":5,"occurred_to":9,
-            "bindings":[{"subject":"甲","role":3,"grade":4,"valid_from":1,"valid_to":2},{"subject":"乙"}],
-            "private_meta":{"flag":true}});
-        let (_, r) = serde_json::from_value::<Record>(row.clone())?.revision()?;
-        let unit = &r.units[0];
-        assert_eq!(unit.logical, b"one");
-        assert_eq!(unit.family, b"chat");
-        assert_eq!(unit.private, br#"{"flag":true}"#);
-        assert_eq!(unit.witnesses.len(), 2);
-        assert_eq!(unit.witnesses[0].span, 0..4095);
-        assert_eq!(&r.raw[unit.witnesses[1].span.clone()], "界Rust".as_bytes());
-        for w in &unit.witnesses {
-            assert_eq!((w.observed, w.occurred), (11, (Some(5), Some(9))));
-            assert_eq!(w.bindings.len(), 2);
-            let b = &w.bindings[0];
-            assert_eq!((b.role, b.grade, b.from, b.to), (3, 4, Some(1), Some(2)));
-        }
-        row["text"] = json!("");
-        assert!(serde_json::from_value::<Record>(row)?.revision().is_err());
-        Ok(())
-    }
-}
+#[path = "../tests/unit/pipe.rs"]
+mod tests;

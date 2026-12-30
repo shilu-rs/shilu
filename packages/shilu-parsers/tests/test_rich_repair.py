@@ -161,12 +161,10 @@ def test_presentation_order_labels_and_series_scope(tmp_path):
     result = read(path)
     assert result.mode == "native"
     assert [(b.coordinate, b.text) for b in result.native] == [
-        ("[Slide 1]", "[Slide 1]"),
         ("[Slide 1]", "Text 2"),
-        ("[Slide 1]", "Series: North | Categories:  | Values: 42"),
-        ("[Slide 1]", "Series: Unnamed | Categories:  | Values: "),
+        ("[Slide 1]", "North"),
+        ("[Slide 1]", "42"),
         ("[Slide 1]", "Note"),
-        ("[Slide 2]", "[Slide 2]"),
         ("[Slide 2]", "Text 1"),
     ]
     parsed = parse_pptx(path)
@@ -235,9 +233,7 @@ def test_multi_slide_fallback_has_markers_without_relationships(tmp_path):
         for n in (2, 1):
             z.writestr(f"ppt/slides/slide{n}.xml", f"<p><t>Text {n}</t></p>")
     assert [(b.coordinate, b.text) for b in read(path).native] == [
-        ("[Slide 1]", "[Slide 1]"),
         ("[Slide 1]", "Text 1"),
-        ("[Slide 2]", "[Slide 2]"),
         ("[Slide 2]", "Text 2"),
     ]
 
@@ -294,4 +290,4 @@ def test_checked_epub_and_multi_run_chart_title(tmp_path, monkeypatch):
             "<ser><tx><rich><r><t>East </t></r><r><t>Coast</t></r></rich></tx></ser>",
         )
     with zipfile.ZipFile(chart) as z:
-        assert next(rich._chart(z, "chart.xml")).startswith("Series: East Coast |")
+        assert next(rich._chart(z, "chart.xml")) == "East Coast"

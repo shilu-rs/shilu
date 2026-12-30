@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -173,6 +173,7 @@ function frameProof(frame: Frame, indexOnly: boolean) {
 export class Memory {
   private readonly grants: string[];
   readonly binary: string;
+  readonly initialDiagnostics: ReturnType<typeof wire>;
   private readonly args: string[];
 
   constructor(directory: string, options: { binary?: string; allow?: string[] } = {}) {
@@ -191,6 +192,7 @@ export class Memory {
           || !statSync(trust, { throwIfNoEntry: false })?.isDirectory()) {
       throw new ShiluError("Incomplete store: canonical.db and trust must both exist");
     }
+    this.initialDiagnostics = this.diagnostics;
   }
 
   private run(args: string[], input = "") {
@@ -208,6 +210,10 @@ export class Memory {
     const frame: Frame = wire(this.run([command, "--json", "-"], JSON.stringify(request)));
     frameProof(frame, command === "locate" && (request.fields === "index" || request.fields === "outline"));
     return frame;
+  }
+
+  get diagnostics() {
+    return wire(this.run(["export"], JSON.stringify({ op: "diagnostics", client_name: "shilu-node" })));
   }
 
   openSession() {
@@ -229,7 +235,12 @@ export class Memory {
     return { ...result, logical: result.logical_tags[0], witness: result.witness_ids[0] };
   }
 
-  remember(action: Slot & Options & ({ text: string } | { witness: number })):
+  remember(action: Slot & Options & { text: string }):
+    Commit & { action: number; actor: "agent"; authority: 0; basis: "agent_asserted"; witness: number } {
+    return wire(this.run(["remember", "--agent", "--json", JSON.stringify(action)]));
+  }
+
+  confirm(action: Slot & Options & ({ text: string } | { witness: number })):
     Commit & { action: number; retired_action?: number; logical?: string; witness?: number } {
     return wire(this.run(["remember", "--json", JSON.stringify(action)]));
   }
@@ -346,12 +357,14 @@ export class Memory {
       const proof = wire(receipt);
       const after = this.store();
       const {seq: sequence, epoch, journal, erased_witness_ids: witnesses} = proof;
+      const location = "key_location" in proof ? proof.key_location : "legacy";
+      const kind = typeof location === "object" ? location?.kind : location;
       check(proof.plan === plan && number(sequence) && sequence === seq + 1 &&
             String(sequence) === after.seq && after.root !== before.root &&
             number(epoch) && epoch > 0 && typeof journal === "string" && /^[a-f0-9]{64}$/.test(journal) &&
             proof.erased_units === preview.target_count && proof.keys_destroyed === preview.target_count &&
             proof.projections_purged === true && Number(after.erased) - Number(before.erased) === preview.target_count &&
-            (!("key_location" in proof) || proof.key_location === "same_file") &&
+            typeof kind === "string" && kind.trim().length > 0 &&
             (!("prior_copies" in proof) || proof.prior_copies === "not_addressed"));
       check(Array.isArray(witnesses) && witnesses.length && witnesses.every((w, i) =>
             number(w) && w > 0 && (i === 0 || w > witnesses[i - 1])) &&
@@ -362,7 +375,7 @@ export class Memory {
               page.evidence.length === 0 && page.pieces === 0 &&
               page.metadata_bytes_decrypted === 0 && page.body_bytes_decrypted === 0);
       }
-      return { ...preview, sequence, epoch, journal, witnesses: witnesses as number[],
+      return { ...preview, sequence, epoch, journal, witnesses: witnesses as number[], key_location: location,
                bytes_decryptable: 0, verified: true };
     } catch (cause) {
       throw new ShiluError(`Erasure committed but proof incomplete: ${receipt}`, { cause });
@@ -502,7 +515,26 @@ function reader(memory: Memory) {
   };
 }
 
-/** One read-only native process. Calls are serialized, including close(). */
+// Match Python's explicit resolve budget. MCP text escaping can displace
+// the entire conflict set even when the raw frame fits. Keep stdin private.
+async function budgetedResolve(memory: Memory, request: Options) {
+  const { command, args } = memory.mcpConfig();
+  check(args.slice(-2).join(" ") === "serve --stdio");
+  const input = JSON.stringify(request);
+  const output = await new Promise<string>((resolve, reject) => {
+    const child = execFile(command, [...args.slice(0, -2), "resolve", "--json", "-"],
+      { encoding: "utf8", maxBuffer: 6000 }, (error, stdout) => {
+        if (error) reject(new ShiluError("Native resolve failed"));
+        else resolve(stdout);
+      });
+    child.stdin!.on("error", reject).end(input);
+  });
+  const frame: Frame = wire(output);
+  frameProof(frame, false);
+  return frame;
+}
+
+/** Serialized read-only calls, including budgeted raw resolves and close(). */
 export class MemorySession {
   private readonly memory: Memory;
   private connection?: ReturnType<typeof reader>;
@@ -516,6 +548,7 @@ export class MemorySession {
   private read(name: string, args: Options) {
     if (this.closed) return Promise.reject<Frame>(new ShiluError("Session closed"));
     const task = this.pending.then(async () => {
+      if (name === "resolve" && "budget" in args) return budgetedResolve(this.memory, args);
       this.connection ??= reader(this.memory);
       try {
         return await this.connection.request(name, args);

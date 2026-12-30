@@ -167,13 +167,18 @@ def setup(room):
     room.rpc([legacy["command"], *legacy["args"]])
     reader = room.install("codex", "--install-rule")
     writer = room.install("antigravity", "--allow-write")
+    check(writer[writer.index("--allow") + 1] == "", "fresh writer inherited a read grant")
+    writer = room.install("antigravity", "--allow", GRANT, "--allow-write")
     check(reader[reader.index("--allow") + 1] == GRANT and "--allow-write" not in reader
-          and "--allow-write" in writer, "incorrect grants")
+          and writer[writer.index("--allow") + 1] == GRANT and "--allow-write" in writer, "incorrect grants")
     contains((base / "AGENTS.md").read_text(), "Shilu", "locate", "open", "unverified")
     contains((base / "skills/shilu-memory/SKILL.md").read_text(encoding="utf-8"),
              "Shilu", "之前", "locate", "open", "resolve", "remember")
-    for argv in (reader, writer):
-        room.rpc(argv)
+    for client, argv in (("codex", reader), ("antigravity", writer)):
+        room.rpc(argv, client=client)
+        hosts = {h["host"]: h for h in room.host("status")["hosts"]}
+        check(hosts[client]["status"] == "handshaken" and not hosts[client]["first_read"], hosts[client])
+        visible(room.rpc(argv, ("locate", {"query": "probe"}), client=client)[0])
     status = room.host("status")
     hosts = {h["host"]: h for h in status["hosts"]}
     for host in ("codex", "antigravity"):
@@ -365,6 +370,9 @@ def sessions(room, writer):
     receipt = json.loads(room.command(*args, data=emitted, allow="session"))
     a, b = receipt["witness_ids"]
     check(receipt["skipped_idempotent"] == 2 and not receipt["inserted"], receipt)
+    check(not room.call(writer, "open", witness=a)["evidence"], "writer crossed into session")
+    writer = list(writer)
+    writer[writer.index("--allow") + 1] = "session"
     for w, (role, text, _, micros) in zip((a, b), turns):
         row = only(room.call(writer, "open", witness=w), text)
         check(row["actor"] == role and row["occurred_from"] == micros, row)

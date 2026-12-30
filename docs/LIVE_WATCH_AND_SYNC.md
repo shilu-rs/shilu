@@ -41,6 +41,7 @@ does not create a decision. See [CLI and MCP grants](MCP_AND_CLI.md).
 
 | Source kind | Root or export | Files and refresh |
 | --- | --- | --- |
+| `antigravity` | `~/.gemini/antigravity/sessions` or an explicit snapshot directory | Direct JSONL children only. One user or assistant message per unit. No database, hidden subtree or attachment scan. |
 | `codex` | `$CODEX_HOME/sessions` or `$CODEX_HOME/archived_sessions` | Approve each JSONL root separately |
 | `claude-code` | `$CLAUDE_CONFIG_DIR/projects` | JSONL |
 | `cursor` | Explicit export directory | Speaker-labelled JSONL only |

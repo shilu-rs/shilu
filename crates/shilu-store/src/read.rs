@@ -15,10 +15,93 @@ pub struct EvidenceCoordinates {
     pub native_key: Option<String>,
     pub speaker: &'static str,
     pub origin_channel: String,
+    pub authority_tier: String,
+    pub date_precision: &'static str,
+    pub anchors: BTreeSet<(&'static str, Hash)>,
     pub tz_offset_min: Option<Id>,
     pub actor: Option<String>,
     pub audience: Vec<String>,
     pub forward_origin: Option<String>,
+}
+
+// Keep protocol identity separate from text. Only allowlisted keys from
+// authenticated metadata can contribute a posting, never a body substring.
+impl EvidenceCoordinates {
+    pub fn anchor(kind: &str, value: &str) -> Option<(&'static str, Hash)> {
+        let raw = value.trim();
+        if raw.is_empty()
+            || raw.len() > 512
+            || raw.chars().any(char::is_control)
+            || raw.eq_ignore_ascii_case("unknown")
+        {
+            return None;
+        }
+        let kind = kind.to_ascii_lowercase();
+        let digest = || {
+            (raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| hash(raw.to_ascii_lowercase()))
+        };
+        let (name, key) = match kind.as_str() {
+            "content_sha256" | "artifact_sha256" => ("content_sha256", digest()?),
+            "reply_to_sha256" | "message_sha256" => ("reply_to", digest()?),
+            "reply_to" | "local_reply_to" | "parent_svrid" | "svrid" | "local_id" => {
+                ("reply_to", digest().unwrap_or_else(|| hash(raw)))
+            }
+            "mail_thread" | "in-reply-to" | "in_reply_to" | "references" | "message-id"
+            | "message_id" | "thread" => ("mail_thread", hash(raw)),
+            "family" => ("family", hash(raw)),
+            "parent_r" => (
+                "parent_r",
+                hash(raw.parse::<Id>().ok().filter(|x| *x > 0)?.to_string()),
+            ),
+            "oa_workflow" | "workflow_id" => ("oa_workflow", hash(raw)),
+            "event_thread" | "event_id" => ("event_thread", hash(raw)),
+            _ => return None,
+        };
+        Some((name, key))
+    }
+}
+fn protocol(
+    map: &serde_json::Map<String, Value>,
+    out: &mut BTreeSet<(&'static str, Hash)>,
+    depth: u8,
+) {
+    for (k, v) in map {
+        if depth < 3
+            && matches!(
+                k.as_str(),
+                "private_meta" | "context_meta" | "source_reference"
+            )
+        {
+            if let Some(m) = v.as_object() {
+                protocol(m, out, depth + 1);
+            }
+            continue;
+        }
+        let values = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
+        for value in values {
+            let number;
+            let text = if let Some(s) = value.as_str() {
+                s
+            } else if value.is_u64() {
+                number = value.to_string();
+                &number
+            } else {
+                continue;
+            };
+            if k.eq_ignore_ascii_case("references")
+                || k.eq_ignore_ascii_case("in-reply-to")
+                || k.eq_ignore_ascii_case("in_reply_to")
+            {
+                out.extend(
+                    text.split_ascii_whitespace()
+                        .filter_map(|id| EvidenceCoordinates::anchor(k, id)),
+                );
+            } else if let Some(a) = EvidenceCoordinates::anchor(k, text) {
+                out.insert(a);
+            }
+        }
+    }
 }
 
 fn coordinates(private: &[u8]) -> EvidenceCoordinates {
@@ -35,6 +118,7 @@ fn coordinates(private: &[u8]) -> EvidenceCoordinates {
         }
         _ => "opaque".into(),
     };
+    let normalized = |s: Option<&str>| s.unwrap_or_default().trim().to_ascii_lowercase();
     let actor = ["actor", "speaker"]
         .into_iter()
         .find_map(|key| value.get(key).and_then(Value::as_str))
@@ -59,27 +143,43 @@ fn coordinates(private: &[u8]) -> EvidenceCoordinates {
             audience.push(reference.into());
         }
     }
+    let mut anchors = BTreeSet::new();
+    protocol(&value, &mut anchors, 0);
+    let field = |k: &str| value.get(k).or_else(|| value.get("context_meta")?.get(k));
+    let tier = field("authority_tier")
+        .and_then(|v| {
+            v.as_str()
+                .map(|t| t.trim().to_ascii_lowercase())
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
+        .filter(|t| {
+            !t.is_empty()
+                && t.len() <= 64
+                && t.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        });
     EvidenceCoordinates {
-        speaker: match value
-            .get("speaker")
-            .and_then(Value::as_str)
-            .or(actor.as_deref())
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
+        anchors,
+        authority_tier: tier.unwrap_or_default(),
+        date_precision: match normalized(field("date_precision").and_then(Value::as_str)).as_str() {
+            "day" => "day",
+            "second" => "second",
+            _ => "unknown",
+        },
+        speaker: match normalized(
+            value
+                .get("speaker")
+                .and_then(Value::as_str)
+                .or(actor.as_deref()),
+        )
+        .as_str()
         {
             "user" | "owner" => "user",
             "assistant" => "assistant",
             "agent" | "agent_write" => "agent_write",
             _ => "import",
         },
-        origin_channel: value
-            .get("origin_channel")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase(),
+        origin_channel: normalized(field("origin_channel").and_then(Value::as_str)),
         tz_offset_min: value.get("tz_offset_min").and_then(Value::as_i64),
         family_kind,
         source_order: value.get("source_order").and_then(Value::as_i64),
@@ -99,6 +199,8 @@ fn coordinates(private: &[u8]) -> EvidenceCoordinates {
 }
 
 pub struct Document<'a> {
+    pub quote: Hash,
+    pub start: usize,
     pub w: Id,
     pub u: Id,
     pub r: Id,
@@ -117,6 +219,9 @@ pub struct Document<'a> {
     pub native_key: Option<String>,
     pub speaker: &'static str,
     pub origin_channel: String,
+    pub authority_tier: String,
+    pub date_precision: &'static str,
+    pub anchors: BTreeSet<(&'static str, Hash)>,
     pub tz_offset_min: Option<Id>,
     pub actor: Option<String>,
     pub audience: Vec<String>,
@@ -142,6 +247,7 @@ pub struct Waterline {
     pub observed_date: Option<String>,
 }
 
+#[derive(Default)]
 pub struct Info {
     pub u: Id,
     pub r: Id,
@@ -183,7 +289,7 @@ pub struct Part {
     pub metadata: usize,
 }
 impl Store {
-    fn visible_names(&self, p: &ReadPlan) -> Result<String> {
+    pub(super) fn visible_names(&self, p: &ReadPlan) -> Result<String> {
         let mut scopes = vec![];
         if self.domain()? == p.physical_domain && p.capability == "local" {
             for ns in &p.namespaces {
@@ -198,19 +304,23 @@ impl Store {
     /// History exists, not necessarily a currently effective or unchallenged decision.
     /// Require every dependency of a visible assertion, even at historical cuts.
     pub fn has_visible_authority(&self, p: &ReadPlan) -> Result<bool> {
-        Ok(self
-            .db
-            .prepare_cached(
-                "SELECT EXISTS(
-            SELECT 1 FROM authority_action a WHERE a.op=1 AND a.authority>0 AND a.s<=?1 AND
+        let mut st=self.db.prepare_cached(
+            "SELECT policy_w,basis_w,value_w FROM authority_action a WHERE a.op=1 AND a.authority>0 AND a.s<=?1 AND
             (SELECT count(*) FROM witness w JOIN revision r USING(r) JOIN unit_key k USING(u)
              WHERE w.w IN (a.policy_w,a.basis_w,a.value_w) AND k.status=0 AND w.s<=?1
              AND r.access_label='local' AND r.namespace IN (SELECT value FROM json_each(?2)))
-            = 1 + (a.basis_w<>a.policy_w) + (a.value_w NOT IN (a.policy_w,a.basis_w)))",
-            )?
-            .query_row(params![p.known_at, self.visible_names(p)?], |row| {
-                row.get(0)
-            })?)
+            = 1 + (a.basis_w<>a.policy_w) + (a.value_w NOT IN (a.policy_w,a.basis_w))")?;
+        let mut rows = st.query(params![p.known_at, self.visible_names(p)?])?;
+        while let Some(row) = rows.next()? {
+            let (a, b, v) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            if self.body_visible(a)?
+                && (a == b || self.body_visible(b)?)
+                && (v == a || v == b || self.body_visible(v)?)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Same live scope as waterline, without aggregating or opening any payload.
@@ -252,11 +362,8 @@ impl Store {
     }
 
     pub fn domain(&self) -> Result<Hash> {
-        Ok(self
-            .db
-            .query_row("SELECT domain_id FROM store WHERE singleton=1", [], |r| {
-                r.get(0)
-            })?)
+        let sql = "SELECT domain_id FROM store WHERE singleton=1";
+        Ok(self.db.query_row(sql, [], |r| r.get(0))?)
     }
     pub fn manifest(&self, version: u32) -> Result<ProjectionManifest> {
         let h = head(&self.db, &self.trust)?;
@@ -394,488 +501,79 @@ impl Store {
         source: &Hash,
         cut: Id,
     ) -> Result<Option<(Id, bool)>> {
-        Ok(self
-            .db
-            .prepare_cached(
-                "SELECT r, CASE WHEN NOT EXISTS(
-                    SELECT 1 FROM unit u INDEXED BY units_s JOIN unit_key k ON k.u=u.u
-                    WHERE u.s=revision.s AND u.r=revision.r AND k.status=1
-                    AND EXISTS(SELECT 1 FROM revocation)
-                ) THEN 1
-                ELSE EXISTS(SELECT 1 FROM witness w INDEXED BY witnesses_s
-                JOIN unit_key k ON k.u=w.u WHERE w.s=revision.s AND w.r=revision.r
-                AND w.kind=1 AND k.status=0) END
-             FROM revision WHERE namespace=? AND source=? AND s<=? ORDER BY r DESC LIMIT 1",
-            )?
+        let suffix = if self.enhanced { "r" } else { "s" };
+        let mut st=self.db.prepare_cached(&format!(
+            "SELECT r, CASE WHEN NOT EXISTS(SELECT 1 FROM revocation) THEN 1
+             WHEN NOT EXISTS(SELECT 1 FROM unit u INDEXED BY units_{suffix} JOIN unit_key k USING(u)
+                WHERE u.s=revision.s AND u.r=revision.r AND k.status=1) THEN 1
+             ELSE EXISTS(SELECT 1 FROM witness w INDEXED BY witnesses_{suffix} JOIN unit_key k USING(u)
+                WHERE w.s=revision.s AND w.r=revision.r AND w.kind=1 AND k.status=0) END
+             FROM revision WHERE namespace=? AND source=? AND s<=? ORDER BY r DESC LIMIT 1"))?;
+        Ok(st
             .query_row(params![namespace, source, cut], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?)
     }
-
     pub fn erased_revisions(&self) -> Result<Vec<RevisionInfo>> {
-        let mut st = self.db.prepare(
-            "SELECT DISTINCT r.r,r.namespace,r.source,r.parent_r,
-                1 AS erased,
-                EXISTS(
-                    SELECT 1 FROM witness w INDEXED BY witnesses_s
-                    JOIN unit_key k2 ON k2.u=w.u
-                    WHERE w.s=r.s AND w.r=r.r AND w.kind=1 AND k2.status=0
-                ) AS has_live_primary
-             FROM unit_key k
-             JOIN unit u ON u.u=k.u
-             JOIN revision r ON r.r=u.r
-             WHERE k.status=1
-             ORDER BY r.r",
-        )?;
-        let mut rows = st.query([])?;
-        let mut result = Vec::new();
-        while let Some(row) = rows.next()? {
-            result.push(RevisionInfo {
-                r: row.get(0)?,
-                ns: row.get(1)?,
-                source: row.get(2)?,
-                parent_r: row.get(3)?,
-                family_kind: "opaque".into(),
-                erased: row.get(4)?,
-                has_live_primary: row.get(5)?,
-            });
-        }
-        Ok(result)
+        self.erased(None)
+    }
+    fn erased_revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<RevisionInfo> {
+        Ok(RevisionInfo {
+            r: row.get(0)?,
+            ns: row.get(1)?,
+            source: row.get(2)?,
+            parent_r: row.get(3)?,
+            family_kind: "opaque".into(),
+            erased: row.get(4)?,
+            has_live_primary: row.get(5)?,
+        })
     }
     pub fn erased_revisions_for(
         &self,
         chains: &BTreeSet<(String, Hash)>,
     ) -> Result<Vec<RevisionInfo>> {
-        let mut st = self.db.prepare(
-            "SELECT r,namespace,source,parent_r,
-                1 AS erased,
-                EXISTS(
-                    SELECT 1 FROM witness w INDEXED BY witnesses_s
-                    JOIN unit_key k ON k.u=w.u
-                    WHERE w.s=revision.s AND w.r=revision.r AND w.kind=1 AND k.status=0
-                ) AS has_live_primary
-             FROM revision
-             WHERE namespace=? AND source=?
-               AND EXISTS(
-                   SELECT 1 FROM unit u INDEXED BY units_s
-                   JOIN unit_key k ON k.u=u.u
-                   WHERE u.s=revision.s AND u.r=revision.r AND k.status=1
-               )
-             ORDER BY r",
-        )?;
-        let mut result = Vec::new();
-        for (ns, source) in chains {
-            let mut rows = st.query(params![ns, source])?;
-            while let Some(row) = rows.next()? {
-                result.push(RevisionInfo {
-                    r: row.get(0)?,
-                    ns: row.get(1)?,
-                    source: row.get(2)?,
-                    parent_r: row.get(3)?,
-                    family_kind: "opaque".into(),
-                    erased: row.get(4)?,
-                    has_live_primary: row.get(5)?,
-                });
-            }
+        self.erased(Some(chains))
+    }
+    fn erased(&self, chains: Option<&BTreeSet<(String, Hash)>>) -> Result<Vec<RevisionInfo>> {
+        let mut any = self.db.prepare_cached("SELECT 1 FROM revocation LIMIT 1")?;
+        if !any.exists([])? {
+            return Ok(vec![]);
         }
-        Ok(result)
-    }
-    pub fn documents(
-        &self,
-        last: Id,
-        top: Id,
-        f: impl FnMut(Document<'_>) -> Result<()>,
-    ) -> Result<()> {
-        self.filtered_documents(last, top, |_| true, f)
-    }
-    pub fn filtered_documents(
-        &self,
-        last: Id,
-        top: Id,
-        filter: impl Fn(Id) -> bool,
-        mut f: impl FnMut(Document<'_>) -> Result<()>,
-    ) -> Result<()> {
-        let id = identity(&self.db, &self.trust)?.id;
-        let mut dec = zstd::bulk::Decompressor::new()?;
-        let mut st=self.db.prepare("SELECT w.w,w.u,w.s,w.r,r.namespace,r.access_label,r.source,r.parent_r,u.family,w.kind,w.observed_us,w.occurred_from,w.occurred_to,w.start_byte,w.end_byte FROM witness w INDEXED BY witnesses_s JOIN revision r ON r.r=w.r JOIN unit u ON u.u=w.u JOIN unit_key k ON k.u=w.u WHERE w.s>? AND w.s<=? AND k.status=0 ORDER BY w.s,w.w")?;
-        let mut rows = st.query([last, top])?;
-        let mut cached = None;
-        while let Some(row) = rows.next()? {
-            if !filter(row.get(9)?) {
-                continue;
-            }
-            let u = row.get(1)?;
-            if cached.as_ref().is_none_or(|(prev, _, _, _)| *prev != u) {
-                let opened = payload::decrypt(&self.db, &id, u, &mut dec)?;
-                let coords = coordinates(&opened.private);
-                let spans = std::str::from_utf8(&opened.bytes)
-                    .map(envelope::detect_injection_spans)
-                    .unwrap_or_default();
-                cached = Some((u, opened, coords, spans));
-            }
-            let (_, x, coords, spans) = cached.as_ref().unwrap();
-            let a: usize = row.get(13)?;
-            let b: usize = row.get(14)?;
-            let mut off = 0;
-            for range in &x.ranges {
-                if range.contains(&a) {
-                    off += a - range.start;
-                    break;
+        if self.enhanced
+            && let Some(keys) = chains
+        {
+            let mut st = self.db.prepare(
+                "SELECT r,namespace,source,parent_r,1,
+              EXISTS(SELECT 1 FROM witness w INDEXED BY witnesses_r JOIN unit_key k USING(u)
+                 WHERE w.r=revision.r AND w.s=revision.s AND w.kind=1 AND k.status=0)
+              FROM revision WHERE namespace=? AND source=? AND EXISTS(
+                SELECT 1 FROM unit u INDEXED BY units_r JOIN unit_key k USING(u)
+                WHERE u.r=revision.r AND u.s=revision.s AND k.status=1) ORDER BY r",
+            )?;
+            let mut out = vec![];
+            for (ns, src) in keys {
+                for row in st.query_map(params![ns, src], Self::erased_revision)? {
+                    out.push(row?);
                 }
-                off += range.len();
             }
-            f(Document {
-                w: row.get(0)?,
-                u,
-                r: row.get(3)?,
-                seq: row.get(2)?,
-                ns: row.get_ref(4)?.as_str()?,
-                access: row.get_ref(5)?.as_str()?,
-                kind: row.get(9)?,
-                source: row.get(6)?,
-                parent_r: row.get(7)?,
-                family: row.get(8)?,
-                observed_us: row.get(10)?,
-                occurred_from: row.get(11)?,
-                occurred_to: row.get(12)?,
-                family_kind: coords.family_kind.clone(),
-                source_order: coords.source_order,
-                native_key: coords.native_key.clone(),
-                speaker: coords.speaker,
-                origin_channel: coords.origin_channel.clone(),
-                tz_offset_min: coords.tz_offset_min,
-                spans: envelope::relative(spans, off, b - a).collect(),
-                actor: coords.actor.clone(),
-                audience: coords.audience.clone(),
-                forward_origin: coords.forward_origin.clone(),
-                bytes: &x.bytes[off..off + b - a],
-            })?;
+            return Ok(out);
         }
-        Ok(())
-    }
-    pub fn bindings(
-        &self,
-        last: Id,
-        top: Id,
-        mut f: impl FnMut(Bound) -> Result<()>,
-    ) -> Result<()> {
-        let mut st=self.db.prepare("SELECT b,s,w,subject,span_w,valid_from,valid_to FROM binding INDEXED BY bindings_s WHERE s>? AND s<=?")?;
-        let mut rows = st.query([last, top])?;
-        while let Some(r) = rows.next()? {
-            f(Bound {
-                id: r.get(0)?,
-                seq: r.get(1)?,
-                w: r.get(2)?,
-                subject: r.get(3)?,
-                alias: r.get(4)?,
-                from: r.get(5)?,
-                to: r.get(6)?,
-            })?
+        let mut st=self.db.prepare("SELECT DISTINCT r.r,r.namespace,r.source,r.parent_r,1,
+           (r.s,r.r) IN (SELECT w.s,w.r FROM witness w JOIN unit_key k USING(u) WHERE w.kind=1 AND k.status=0)
+           FROM unit_key k JOIN unit u USING(u) JOIN revision r ON r.r=u.r AND r.s=u.s
+           WHERE k.status=1 ORDER BY r.r")?;
+        let mut out = st
+            .query_map([], Self::erased_revision)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if let Some(keys) = chains {
+            out.retain(|r| keys.contains(&(r.ns.clone(), r.source)));
+            out.sort_by(|a, b| (&a.ns, a.source).cmp(&(&b.ns, b.source)));
         }
-        Ok(())
-    }
-    pub fn actions(
-        &self,
-        last: Id,
-        top: Id,
-        f: impl FnMut(AuthorityAction) -> Result<()>,
-    ) -> Result<()> {
-        let mut st = self
-            .db
-            .prepare("SELECT * FROM authority_action INDEXED BY actions_s WHERE s>? AND s<=?")?;
-        Self::each_action(st.query([last, top])?, f)
-    }
-
-    /// Check all adjacent commit times without charging unrelated batches
-    /// against a receipt's slot replay budget.
-    pub fn ordered_clock(&self, issued: Id, head: Id, now: Id) -> Result<bool> {
-        self.visit_ordered_clock(issued, head, now, |_, _| {})
-    }
-
-    /// Visit batches in sequence order. Discard all observations on a failed check.
-    pub fn visit_ordered_clock(
-        &self,
-        issued: Id,
-        head: Id,
-        now: Id,
-        mut visit: impl FnMut(Id, Id),
-    ) -> Result<bool> {
-        let mut st = self.db.prepare_cached(
-            "SELECT s, recorded_us FROM batch WHERE s BETWEEN ? AND ? ORDER BY s",
-        )?;
-        let mut rows = st.query([issued, head])?;
-        let mut previous = 0;
-        for seq in issued..=head {
-            let Some(row) = rows.next()? else {
-                return Ok(false);
-            };
-            let stamp: Id = row.get(1)?;
-            if row.get::<_, Id>(0)? != seq || stamp <= 0 || stamp < previous || stamp > now {
-                return Ok(false);
-            }
-            visit(seq, stamp);
-            previous = stamp;
-        }
-        Ok(true)
-    }
-
-    pub fn recorded_us(&self, seq: Id) -> Result<Option<Id>> {
-        Ok(self
-            .db
-            .prepare_cached("SELECT recorded_us FROM batch WHERE s=?")?
-            .query_row([seq], |row| row.get(0))
-            .optional()?)
-    }
-
-    /// Restrict receipt replay before materializing actions in the reader.
-    pub fn slot_actions(
-        &self,
-        scope: &str,
-        subject: Hash,
-        key: &str,
-        top: Id,
-        f: impl FnMut(AuthorityAction) -> Result<()>,
-    ) -> Result<()> {
-        let mut st = self.db.prepare_cached(
-            "SELECT * FROM authority_action WHERE scope=? AND subject=? AND key=? AND s<=? ORDER BY s,a")?;
-        Self::each_action(st.query(params![scope, subject, key, top])?, f)
-    }
-
-    fn each_action(
-        mut rows: rusqlite::Rows<'_>,
-        mut f: impl FnMut(AuthorityAction) -> Result<()>,
-    ) -> Result<()> {
-        while let Some(r) = rows.next()? {
-            let op = match r.get::<_, Id>(5)? {
-                1 => Op::Assert,
-                2 => Op::Retire,
-                3 => Op::Challenge,
-                4 => Op::Reinstate,
-                _ => bail!("invalid op"),
-            };
-            f(AuthorityAction {
-                id: r.get(0)?,
-                known: r.get(1)?,
-                scope: r.get(2)?,
-                subject: r.get(3)?,
-                key: r.get(4)?,
-                op,
-                actor: r.get(6)?,
-                authority: r.get(7)?,
-                policy: r.get(8)?,
-                basis: r.get(9)?,
-                value: r.get(10)?,
-                target: r.get(11)?,
-                from: r.get(12)?,
-                to: r.get(13)?,
-            })?
-        }
-        Ok(())
-    }
-    pub fn erasures(&self, last: Id, top: Id) -> Result<Vec<ErasurePlan>> {
-        let mut st=self.db.prepare("SELECT v,base_s,base_root,selector,plan_hash FROM revocation WHERE s>? AND s<=? ORDER BY s")?;
-        let mut rows = st.query([last, top])?;
-        let mut result = vec![];
-        while let Some(r) = rows.next()? {
-            let v: Id = r.get(0)?;
-            let targets = self
-                .db
-                .prepare(
-                    "SELECT target FROM erasure_effect WHERE v=? AND stage=1 ORDER BY ordinal",
-                )?
-                .query_map([v], |r| Ok(Id::from_be_bytes(r.get(0)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            let plan = ErasurePlan {
-                epoch: v - 1,
-                base: r.get(1)?,
-                root: r.get(2)?,
-                selector: r.get(3)?,
-                targets,
-            };
-            ensure!(plan.digest() == r.get::<_, Hash>(4)?);
-            result.push(plan)
-        }
-        Ok(result)
-    }
-    pub fn info(&self, w: Id) -> Result<Option<Info>> {
-        Ok(self.db
-            .prepare_cached("SELECT w.u,w.r,r.namespace,r.access_label,w.s,w.kind,w.start_byte,w.end_byte-w.start_byte,r.source,r.parent_r,u.family,w.observed_us,w.occurred_from,w.occurred_to FROM witness w JOIN revision r ON r.r=w.r JOIN unit u ON u.u=w.u JOIN unit_key k ON k.u=w.u WHERE w.w=? AND k.status=0")?
-            .query_row([w], |row| {
-                Ok(Info {
-                    u: row.get(0)?,
-                    r: row.get(1)?,
-                    ns: row.get(2)?,
-                    access: row.get(3)?,
-                    seq: row.get(4)?,
-                    kind: row.get(5)?,
-                    start: row.get(6)?,
-                    len: row.get(7)?,
-                    source: row.get(8)?,
-                    parent_r: row.get(9)?,
-                    family: row.get(10)?,
-                    observed_us: row.get(11)?,
-                    occurred_from: row.get(12)?,
-                    occurred_to: row.get(13)?,
-                    family_kind: "opaque".into(),
-                    source_order: None,
-                    native_key: None,
-                    actor: None,
-                    audience: vec![],
-                    forward_origin: None,
-                })
-            })
-            .optional()?)
-    }
-    // Schema 7 has no index on witness.r and no constraint on unit order.
-    // Prove the range for *every* primary witness once per database generation.
-    // Checking just the center and adjacent manifests could omit a stray unit.
-    fn window_bounds(&self, r: Id) -> Result<Option<(Id, Id)>> {
-        // Bound scratch storage even on sparse, externally migrated rowids.
-        const MAX_REVISION: Id = 2_000_000;
-        if !(1..=MAX_REVISION).contains(&r) {
-            return Ok(None);
-        }
-        let generation = (
-            self.db
-                .query_row("PRAGMA data_version", [], |row| row.get(0))?,
-            self.db.total_changes(),
-        );
-        let mut cache = self.layout_check.borrow_mut();
-        if cache.generation != Some(generation) {
-            let mut by_revision = Vec::new();
-            let mut witnesses = self.db.prepare("SELECT r,u FROM witness WHERE kind=1")?;
-            let mut rows = witnesses.query([])?;
-            while let Some(row) = rows.next()? {
-                let rev = row.get::<_, Id>(0)?;
-                if !(1..=MAX_REVISION).contains(&rev) {
-                    continue;
-                }
-                let u: Id = row.get(1)?;
-                let i = rev as usize;
-                if i >= by_revision.len() {
-                    by_revision.resize(i + 1, (Id::MAX, Id::MIN));
-                }
-                let (min, max) = &mut by_revision[i];
-                *min = (*min).min(u);
-                *max = (*max).max(u);
-            }
-            *cache = UnitExtents {
-                generation: Some(generation),
-                by_revision,
-            };
-        }
-        let Some(&(min, max)) = cache.by_revision.get(r as usize) else {
-            return Ok(None);
-        };
-        let bounds = self
-            .db
-            .prepare_cached(
-                "SELECT a.manifest_u, COALESCE(b.manifest_u,9223372036854775807)
-            FROM revision a LEFT JOIN revision b ON b.r=a.r+1
-            WHERE a.r=? AND (b.r IS NOT NULL OR a.r=(SELECT max(r) FROM revision))",
-            )?
-            .query_row([r], |row| Ok((row.get::<_, Id>(0)?, row.get::<_, Id>(1)?)))
-            .optional()?;
-        Ok(bounds.filter(|&(lo, hi)| lo > 0 && lo <= min && min <= max && max < hi))
-    }
-    /// Neighboring primary turns only. Namespace, label and sequence are
-    /// revision-wide. The read layer also verifies each result before release.
-    pub fn window(&self, center: Id, before: usize, after: usize) -> Result<Vec<Id>> {
-        ensure!(before <= 16 && after <= 16);
-        let i = self.info(center)?.context("unavailable witness")?;
-        ensure!(i.kind == 1);
-        let bounds = self.window_bounds(i.r)?;
-        let (index, range) = if bounds.is_some() {
-            ("INDEXED BY witnesses_u", "AND w.u>=?5 AND w.u<?6")
-        } else {
-            ("", "")
-        };
-        let mut hits = vec![center];
-        for (direction, order, n) in [("<", "DESC", before), (">", "ASC", after)] {
-            if n == 0 {
-                continue;
-            }
-            let sql = format!(
-                "SELECT w.w FROM witness w {index} JOIN unit_key k ON k.u=w.u
-                WHERE w.r=?1 AND w.kind=1 AND k.status=0 {range} AND (w.start_byte,w.w) {direction} (?2,?3)
-                ORDER BY w.start_byte {order},w.w {order} LIMIT ?4"
-            );
-            let mut st = self.db.prepare_cached(&sql)?;
-            let mut rows = if let Some((lo, hi)) = bounds {
-                st.query(params![i.r, i.start, center, n, lo, hi])?
-            } else {
-                st.query(params![i.r, i.start, center, n])?
-            };
-            while let Some(row) = rows.next()? {
-                hits.push(row.get(0)?);
-            }
-        }
-        Ok(hits)
-    }
-    pub fn next_action(&self) -> Result<Id> {
-        next(&self.db, "authority_action", "a")
-    }
-    pub fn open_part(&self, w: Id, offset: usize, len: usize) -> Result<Part> {
-        self.read_part(w, offset, len, None)
-    }
-    pub(super) fn read_part(
-        &self,
-        w: Id,
-        offset: usize,
-        len: usize,
-        route: Option<&mut payload::Route>,
-    ) -> Result<Part> {
-        let info = self.info(w)?.context("unavailable witness")?;
-        ensure!(offset < info.len && len > 0 && len <= 6000, "range");
-        payload::part(
-            &self.db,
-            identity(&self.db, &self.trust)?.id,
-            &info,
-            w,
-            (offset, len.min(info.len - offset)),
-            route,
-            &mut self.decoder.borrow_mut(),
-        )
-    }
-    /// Lock the stable journal inode, not a replaceable checkpoint. Never open
-    /// SQLite here until the denial generation has been checked.
-    pub fn final_disclosure(
-        &self,
-        stamp: &ProjectionManifest,
-        deps: &[Id],
-        frame: &[u8],
-        out: &mut impl Write,
-    ) -> Result<()> {
-        ensure!(frame.len() <= 6000 && deps.len() <= 64, "frame bounds");
-        let gate = File::open(self.trust.dir.join("journal"))?;
-        gate.lock_shared()?;
-        ensure!(
-            gate.metadata()?.len() == stamp.revocation_epoch as u64 * ENTRY as u64,
-            "revoked"
-        );
-        ensure!(
-            self.manifest(stamp.builder_version)? == *stamp,
-            "stale response"
-        );
-        for &w in deps {
-            ensure!(self.info(w)?.is_some(), "denied dependency")
-        }
-        out.write_all(frame)?;
-        out.flush()?;
-        Ok(())
+        Ok(out)
     }
 }
-
-impl Store {
-    /// Non-content revocation proof. Unknown identifiers are never tombstones.
-    pub fn witness_erased(&self, w: Id) -> Result<bool> {
-        let (status, seq): (Id, Option<Id>) = self.db.query_row(
-            "SELECT status,destroyed_s FROM witness JOIN unit_key USING(u) WHERE w=?",
-            [w],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        ensure!(matches!((status, seq), (0, None) | (1, Some(1..))));
-        Ok(status == 1)
-    }
-}
+pub(crate) mod documents;
+#[cfg(test)]
+#[path = "../tests/unit/read.rs"]
+mod tests;

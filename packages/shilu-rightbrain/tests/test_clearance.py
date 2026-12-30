@@ -114,9 +114,7 @@ def test_packet_neighbors_respect_topic_even_without_turn_numbers():
     assert "unrelated" not in assemble_evidence_packet("launch", [row])["packet"]
 
 
-def test_operator_does_not_dispatch_an_isolated_private_middle(store):
-    from test_operators import runner
-
+def test_reader_does_not_dispatch_an_isolated_private_middle(store):
     store.run(
         "clip",
         "<private>" + "a" * 4300 + "canary" + "b" * 4300 + "</private>",
@@ -127,23 +125,18 @@ def test_operator_does_not_dispatch_an_isolated_private_middle(store):
     )
     row = Native(store).internal("open", witness=5, length=4096)["evidence"][0]
     assert "canary" in row["text"] and "private" not in row["text"]
-    row.pop("capture", None)  # Caller metadata is not the basis for granting dispatch.
-    row.update(session_id="s", occurred_from="2025-01-02")
-
-    def never(*_):
-        pytest.fail("private sibling sent to operator")
-
-    result = runner(store, never).run([row], current_count=0)
-    assert not result.calls and not result.sealed
+    packet = execute_query(Native(store), "canary", namespaces=["work"])
+    assert not packet["left_witnesses"] and "canary" not in packet["packet"]
 
 
 def test_split_capture_limit_is_explicit_and_never_reveals_a_suffix(store):
     store.run(
-        "clip", "x" * 65535 + " " + " canary", "--namespace", "work", "--source", "big"
+        "clip", "x" * 65532 + "<pri" + "vate> canary", "--namespace", "work", "--source", "big"
     )
     result = execute_query(Native(store), "canary", namespaces=["work"])
     assert not result["packet"]
-    assert "capture_limit" in result["trace"]["excluded"].values()
+    assert result["trace"]["capture_upgraded"]
+    assert "private" in result["trace"]["excluded"].values()
 
 
 def clip(store, text, source="orchid"):

@@ -1,9 +1,11 @@
 //! Disposable indexes. The canonical store supplies typed deltas only.
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior::Immediate, params,
+};
 pub use shilu_core::*;
 pub use shilu_store::CommitReceipt;
-use shilu_store::Store;
+use shilu_store::{Store, Verified, timing};
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::{
@@ -18,9 +20,8 @@ pub mod media;
 mod scan;
 mod state;
 
-pub const VECTOR_VERSION: u32 = 4;
 pub const MEDIA_VERSION: u32 = 4;
-pub const LEXICAL_VERSION: u32 = 5;
+pub const LEXICAL_VERSION: u32 = 8;
 fn directory(p: &Path) -> Result<()> {
     let mut dir = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -58,6 +59,8 @@ impl PageKey {
         let mut filters = r.clone();
         filters.start = 0;
         filters.cursor = None;
+        filters.limit = None;
+        filters.page_token = None;
         Ok(Self(
             stamp,
             hash(serde_json::to_vec(&(
@@ -99,8 +102,8 @@ fn configure(db: &Connection) -> Result<()> {
 }
 fn schema_is_current(db: &Connection) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT count(*)=11 FROM pragma_table_info('doc') WHERE name IN
-        ('source','family_hi','family_kind','len','speaker','origin_channel','injected_only',
+        "SELECT count(*)=13 AND (SELECT count(*)=3 FROM pragma_table_info('anchor_link') WHERE name IN ('w','kind','value')) FROM pragma_table_info('doc') WHERE name IN
+        ('authority_tier','date_precision','source','family_hi','family_kind','len','speaker','origin_channel','injected_only',
         'echo_of_injection','prev_user_w','spans','tz_offset_min')",
         [],
         |r| r.get(0),
@@ -109,7 +112,7 @@ fn schema_is_current(db: &Connection) -> Result<bool> {
 // A fresh reader must never observe a partial set of tables. Coalesce the
 // schema writes into one durable commit before the first stdio handshake.
 fn initialize(db: &mut Connection) -> Result<()> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = db.transaction_with_behavior(Immediate)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS manifest(id BLOB,s INTEGER,root BLOB,epoch INTEGER,version INTEGER);",
     )?;
@@ -126,38 +129,31 @@ fn open_projection(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 impl Index {
+    pub fn deferred(dir: &Path) -> Result<Self> {
+        Ok(Self {
+            db: Connection::open_in_memory()?,
+            dir: dir.into(),
+            stamp: Default::default(),
+            schema_current: false,
+            needs_rebuild: true,
+            candidates: Default::default(),
+        })
+    }
     pub fn open(dir: &Path) -> Result<Self> {
         directory(dir)?;
         let path = dir.join("read.db");
         let mut db = Connection::open(&path)?;
         configure(&db)?;
-        let empty = db.query_row(
-            "SELECT count(*)=0 FROM sqlite_master WHERE type IN ('table','index','view','trigger')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?;
+        let empty = !db
+            .prepare(
+                "SELECT 1 FROM sqlite_master WHERE type IN ('table','index','view','trigger')",
+            )?
+            .exists([])?;
         if empty {
             initialize(&mut db)?;
-            return Ok(Self {
-                candidates: Default::default(),
-                db,
-                stamp: ProjectionManifest::default(),
-                dir: dir.into(),
-                needs_rebuild: false,
-                schema_current: true,
-            });
         }
         let stamp = manifest(&db).unwrap_or_default();
-        let schema_current = schema_is_current(&db)?;
-        let needs_rebuild = stamp.builder_version != LEXICAL_VERSION || !schema_current;
-        Ok(Self {
-            candidates: Default::default(),
-            db,
-            stamp,
-            dir: dir.into(),
-            needs_rebuild,
-            schema_current,
-        })
+        Self::from_db(dir, db, stamp, empty)
     }
     pub fn open_reader(dir: &Path) -> Result<Self> {
         let db = Connection::open_with_flags(
@@ -166,13 +162,16 @@ impl Index {
         )?;
         configure(&db)?;
         let stamp = manifest(&db)?;
-        let schema_current = schema_is_current(&db)?;
+        Self::from_db(dir, db, stamp, false)
+    }
+    fn from_db(dir: &Path, db: Connection, stamp: ProjectionManifest, empty: bool) -> Result<Self> {
+        let schema_current = empty || schema_is_current(&db)?;
         Ok(Self {
             db,
             stamp,
             dir: dir.into(),
             schema_current,
-            needs_rebuild: !schema_current || stamp.builder_version != LEXICAL_VERSION,
+            needs_rebuild: !empty && (!schema_current || stamp.builder_version != LEXICAL_VERSION),
             candidates: Default::default(),
         })
     }
@@ -184,41 +183,59 @@ impl Index {
     /// Check a current read index against the verified store. A disposable,
     /// obsolete or lagging index must still allow verify before a rebuild.
     /// This checks FTS row coverage, not every inverted posting.
-    pub fn verify_coverage(&self, store: &Store, verified: &shilu_store::Verified) -> Result<()> {
+    pub fn verify_coverage(&self, store: &Store, verified: &Verified) -> Result<()> {
+        self.coverage(store, Some(verified)).map(drop)
+    }
+    pub fn verify_store(&self, store: &Store) -> Result<Verified> {
+        self.coverage(store, None)
+    }
+    fn coverage(&self, store: &Store, verified: Option<&Verified>) -> Result<Verified> {
         let tx = self.db.unchecked_transaction()?;
-        if self.needs_rebuild || !self.current_reader(store)? {
-            return Ok(());
+        if !self.current_reader(store)? {
+            return verified.cloned().map_or_else(|| store.verify(), Ok);
         }
-        ensure!(
-            verified.root == self.stamp.input_root,
-            "head moved during verification"
-        );
         let mut docs = tx.prepare(&format!(
             "SELECT d.w,d.u,d.r,d.kind,d.ns,d.source,d.family_kind,d.quote,d.label,
-                    (1 {} ),d.s FROM doc d LEFT JOIN chain_head ch
+                    (1 {} ),d.s,d.observed_us,d.occurred_from,d.occurred_to,d.date_precision FROM doc d LEFT JOIN chain_head ch
                     ON ch.ns=d.ns AND ch.source=d.source ORDER BY d.w",
             scan::VISIBLE
         ))?;
         let mut terms = tx.prepare("SELECT rowid FROM terms ORDER BY rowid")?;
         let mut surface = tx.prepare("SELECT rowid FROM surface ORDER BY rowid")?;
+        let mut links = tx.prepare("SELECT w,kind,value FROM anchor_link ORDER BY w,kind,value")?;
+        let mut edges = links.query([])?;
         let mut ascii = surface.query([])?;
         let mut rows = docs.query([])?;
         let mut ids = terms.query([])?;
-        store.documents(0, verified.seq, |d| {
+        let mut stream = lexical::TokenStream::default();
+        let mut check = |d: shilu_store::Document<'_>| -> Result<()> {
             let row = rows.next()?.context("missing indexed witness")?;
             ensure!(
                 row.get::<_, Id>(0)? == d.w
                     && row.get::<_, Id>(10)? == d.seq
+                    && row.get::<_, Id>(11)? == d.observed_us
+                    && (row.get(12)?, row.get(13)?, row.get_ref(14)?.as_str()?)
+                        == lexical::clocks(&d)
                     && row.get::<_, Id>(1)? == d.u
                     && row.get::<_, Id>(2)? == d.r
                     && row.get::<_, Id>(3)? == d.kind
                     && row.get_ref(4)?.as_str()? == d.ns
-                    && row.get::<_, Hash>(7)? == hash(d.bytes)
+                    && row.get::<_, Hash>(7)? == d.quote
                     && row.get_ref(8)?.as_str()? == d.access,
                 "stale indexed witness"
             );
             if d.kind != 3 {
-                if lexical::has_surface(&text::tokenize(&lexical::searchable(&d))) {
+                let text = lexical::searchable(&d);
+                for (kind, value) in lexical::links(&d, &text) {
+                    let edge = edges.next()?.context("missing protocol link")?;
+                    ensure!(
+                        edge.get::<_, Id>(0)? == d.w
+                            && edge.get_ref(1)?.as_str()? == kind
+                            && edge.get::<_, Hash>(2)? == value,
+                        "stale protocol link"
+                    );
+                }
+                if search::has_surface(&stream.tokens(&d, &text)) {
                     ensure!(
                         ascii.next()?.context("missing surface")?.get::<_, Id>(0)? == d.w,
                         "stale surface"
@@ -233,15 +250,26 @@ impl Index {
                 );
             }
             Ok(())
-        })?;
+        };
+        let report = if let Some(v) = verified {
+            store.documents(0, v.seq, &mut check)?;
+            v.clone()
+        } else {
+            store.verify_with(Some(&mut check))?
+        };
+        ensure!(
+            report.root == self.stamp.input_root,
+            "head moved during verification"
+        );
         ensure!(
             rows.next()?.is_none()
                 && ids.next()?.is_none()
+                && edges.next()?.is_none()
                 && ascii.next()?.is_none()
                 && self.current_reader(store)?,
             "stale projection"
         );
-        Ok(())
+        Ok(report)
     }
 
     pub fn path(&self) -> &Path {
@@ -271,9 +299,7 @@ impl Index {
     fn build(&mut self, source: &Store) -> Result<()> {
         let _guard = self.projection_lock()?;
         let top = source.manifest(LEXICAL_VERSION)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.db.transaction_with_behavior(Immediate)?;
         let prior = manifest(&tx)?;
         ensure!(
             prior == ProjectionManifest::default() || prior.builder_version == LEXICAL_VERSION,
@@ -283,17 +309,9 @@ impl Index {
         if prior != top {
             let mut dirty = BTreeSet::new();
             for plan in source.erasures(prior.input_seq, top.input_seq)? {
-                dirty.extend(purge_sql(&tx, &plan)?);
+                dirty.extend(purge_sql(&tx, &plan, true)?);
             }
-            let dirty = lexical::build(&tx, source, prior.input_seq, top.input_seq, &dirty)?;
-            state::build(&tx, source, prior.input_seq, top.input_seq)?;
-            lexical::refresh_chains(&tx, source, prior.input_seq, &dirty)?;
-            ensure!(
-                source.manifest(LEXICAL_VERSION)? == top,
-                "head moved during build"
-            );
-            write_manifest(&tx, top)?;
-            tx.commit()?;
+            build_tables(tx, source, top, prior.input_seq, dirty)?;
         }
         self.stamp = top;
         Ok(())
@@ -342,28 +360,17 @@ impl Index {
                 "CREATE TABLE IF NOT EXISTS manifest(id BLOB,s INTEGER,root BLOB,epoch INTEGER,version INTEGER);",
             )?;
             db.execute_batch(lexical::TABLES)?;
-            db.execute_batch(state::SCHEMA)?;
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            tx.execute_batch(lexical::RESET)?;
-            tx.execute_batch(state::RESET)?;
-            source.check_prefix(&ProjectionManifest::default(), &top)?;
-            let dirty = lexical::build(&tx, source, 0, top.input_seq, &BTreeSet::new())?;
-            state::build(&tx, source, 0, top.input_seq)?;
-            tx.execute_batch(lexical::INDEXES)?;
-            lexical::refresh_chains(&tx, source, 0, &dirty)?;
-            ensure!(
-                source.manifest(LEXICAL_VERSION)? == top,
-                "head moved during rebuild"
-            );
-            write_manifest(&tx, top)?;
-            tx.commit()?;
+            let tx = db.transaction_with_behavior(Immediate)?;
+            rebuild_tables(tx, source, top)?;
             db.execute_batch(
                 "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
             )?;
+            let integrity = timing::span("integrity_check_ms");
             ensure!(
                 db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
                 "read projection integrity"
             );
+            drop(integrity);
             OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -377,6 +384,10 @@ impl Index {
                 source.manifest(LEXICAL_VERSION)? == top,
                 "head moved before publication"
             );
+            legacy_cache(
+                &self.dir,
+                Some((top.input_seq, top.revocation_epoch, top.store_id)),
+            )?;
             let old = std::mem::replace(&mut self.db, Connection::open_in_memory()?);
             drop(old);
             let target = self.dir.join("read.db");
@@ -400,35 +411,51 @@ impl Index {
             self.needs_rebuild = false;
             self.schema_current = true;
             ensure!(self.stamp == top, "replacement projection stamp");
-            Ok(())
+            // Both rename and the Windows in-place fallback have published.
+            legacy_cache(&self.dir, None)
         })();
         self.clean_shadows()?;
         result
     }
 }
-#[cfg(windows)]
+#[cfg(any(test, windows))]
 fn rebuild_in_place(target: &Path, source: &Store, top: ProjectionManifest) -> Result<()> {
     let mut db = Connection::open(target)?;
     configure(&db)?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if schema_is_current(&tx)? {
-        tx.execute_batch(lexical::RESET)?;
-        tx.execute_batch(state::RESET)?;
-    } else {
+    let tx = db.transaction_with_behavior(Immediate)?;
+    if !schema_is_current(&tx)? {
         tx.execute_batch(
-            "DROP TABLE IF EXISTS doc_audience; DROP TABLE IF EXISTS chain_head; DROP TABLE IF EXISTS doc; DROP TABLE IF EXISTS terms; DROP TABLE IF EXISTS surface; DROP TABLE IF EXISTS subject_witness; DROP TABLE IF EXISTS alias_lookup; DROP TABLE IF EXISTS actions; DROP TABLE IF EXISTS state_slice; DROP TABLE IF EXISTS state_member; DROP TABLE IF EXISTS manifest; CREATE TABLE manifest(id BLOB,s INTEGER,root BLOB,epoch INTEGER,version INTEGER);",
+            "DROP TABLE IF EXISTS anchor_link; DROP TABLE IF EXISTS doc_audience; DROP TABLE IF EXISTS chain_head; DROP TABLE IF EXISTS doc; DROP TABLE IF EXISTS terms; DROP TABLE IF EXISTS surface; DROP TABLE IF EXISTS subject_witness; DROP TABLE IF EXISTS alias_lookup; DROP TABLE IF EXISTS actions; DROP TABLE IF EXISTS state_slice; DROP TABLE IF EXISTS state_member; DROP TABLE IF EXISTS manifest; CREATE TABLE manifest(id BLOB,s INTEGER,root BLOB,epoch INTEGER,version INTEGER);",
         )?;
         tx.execute_batch(lexical::TABLES)?;
-        tx.execute_batch(lexical::INDEXES)?;
-        tx.execute_batch(state::SCHEMA)?;
     }
-    source.check_prefix(&ProjectionManifest::default(), &top)?;
-    let dirty = lexical::build(&tx, source, 0, top.input_seq, &BTreeSet::new())?;
-    state::build(&tx, source, 0, top.input_seq)?;
-    lexical::refresh_chains(&tx, source, 0, &dirty)?;
+    rebuild_tables(tx, source, top)
+}
+fn rebuild_tables(tx: Transaction<'_>, source: &Store, top: ProjectionManifest) -> Result<()> {
+    tx.execute_batch(state::SCHEMA)?;
+    tx.execute_batch(lexical::RESET)?;
+    tx.execute_batch(state::RESET)?;
+    build_tables(tx, source, top, 0, BTreeSet::new())
+}
+fn build_tables(
+    tx: Transaction<'_>,
+    source: &Store,
+    top: ProjectionManifest,
+    last: Id,
+    dirty: BTreeSet<(String, Hash)>,
+) -> Result<()> {
+    let doc = timing::span("doc_fts_ms");
+    let dirty = lexical::build(&tx, source, last, top.input_seq, dirty)?;
+    state::build(&tx, source, last, top.input_seq)?;
+    drop(doc);
+    if last == 0 {
+        let _idx = timing::span("secondary_idx_ms");
+        tx.execute_batch(lexical::INDEXES)?;
+    }
+    lexical::refresh_chains(&tx, source, last, &dirty)?;
     ensure!(
         source.manifest(LEXICAL_VERSION)? == top,
-        "head moved during rebuild"
+        "head moved during build"
     );
     write_manifest(&tx, top)?;
     tx.commit()?;
@@ -464,112 +491,9 @@ fn manifest(db: &Connection) -> Result<ProjectionManifest> {
         .optional()?
         .unwrap_or_default())
 }
-fn purge_sql(db: &Connection, p: &ErasurePlan) -> Result<BTreeSet<(String, Hash)>> {
-    let mut state_dirty = BTreeSet::new();
-    let mut chains = BTreeSet::new();
-    let mut chain_family = BTreeMap::new();
-    let surface: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='surface')",
-        [],
-        |r| r.get(0),
-    )?;
-    let current = manifest(db)?.builder_version == LEXICAL_VERSION;
-    for &u in &p.targets {
-        let mut st = db.prepare_cached("SELECT w,ns,source,r,family_kind FROM doc WHERE u=?")?;
-        let mut rows = st.query([u])?;
-        let mut ws = Vec::new();
-        while let Some(row) = rows.next()? {
-            ws.push(row.get::<_, Id>(0)?);
-            let ns = row.get::<_, String>(1)?;
-            let source = row.get::<_, Option<Hash>>(2)?;
-            let r = row.get::<_, Id>(3)?;
-            if let Some(source) = source {
-                chain_family
-                    .entry((ns.clone(), source))
-                    .or_insert(row.get::<_, Id>(4)?);
-                chains.insert((ns, source, r));
-            }
-        }
-        for w in ws {
-            state::clear(db, w, &mut state_dirty)?;
-            db.execute("DELETE FROM terms WHERE rowid=?", [w])?;
-            if surface {
-                db.execute("DELETE FROM surface WHERE rowid=?", [w])?;
-            }
-            db.execute("DELETE FROM doc_audience WHERE w=?", [w])?;
-
-            if current {
-                db.execute(
-                    "UPDATE doc SET prev_user_w=NULL,echo_of_injection=0 WHERE prev_user_w=?",
-                    [w],
-                )?;
-            }
-            db.execute("DELETE FROM doc WHERE w=?", [w])?;
-        }
-    }
-    if !chains.is_empty() {
-        db.execute_batch("INSERT INTO terms(terms) VALUES('optimize')")?;
-        if surface {
-            db.execute_batch("INSERT INTO surface(surface) VALUES('optimize')")?;
-        }
-    }
-    for (ns, source, r) in chains {
-        let head = db
-            .query_row(
-                "SELECT latest_r,head_erased,family_kind FROM chain_head WHERE ns=? AND source=?",
-                params![ns, source],
-                |row| {
-                    Ok((
-                        row.get::<_, Id>(0)?,
-                        row.get::<_, bool>(1)?,
-                        row.get::<_, Id>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let max_live_r = db.query_row(
-            "SELECT max(r) FROM doc WHERE ns=? AND source=?",
-            params![ns, source],
-            |row| row.get::<_, Option<Id>>(0),
-        )?;
-        if head.as_ref().is_some_and(|(latest, _, _)| *latest > r)
-            || max_live_r.is_some_and(|latest| latest > r)
-        {
-            continue;
-        }
-        let latest = head.as_ref().map_or(r, |(latest, _, _)| (*latest).max(r));
-        let latest_primary = db
-            .query_row(
-                "SELECT w FROM doc WHERE ns=? AND source=? AND r=? AND kind=1 ORDER BY w LIMIT 1",
-                params![ns, source, latest],
-                |row| row.get::<_, Id>(0),
-            )
-            .optional()?;
-        let head_erased = latest_primary.is_none();
-        let family_kind = db
-            .query_row(
-                "SELECT family_kind FROM doc WHERE ns=? AND source=? AND r=? ORDER BY w LIMIT 1",
-                params![ns, source, latest],
-                |row| row.get::<_, Id>(0),
-            )
-            .optional()?
-            .or_else(|| head.as_ref().map(|(_, _, family)| *family))
-            .or_else(|| chain_family.get(&(ns.clone(), source)).copied())
-            .unwrap_or_default();
-        db.execute(
-            "INSERT INTO chain_head(ns,source,family_kind,latest_r,latest_primary_w,head_erased)
-             VALUES(?,?,?,?,?,?)
-             ON CONFLICT(ns,source) DO UPDATE SET
-               family_kind=excluded.family_kind,
-               latest_r=excluded.latest_r,
-               latest_primary_w=excluded.latest_primary_w,
-               head_erased=excluded.head_erased",
-            params![ns, source, family_kind, latest, latest_primary, head_erased],
-        )?;
-    }
-    state::refresh(db, state_dirty)?;
-    Ok(chain_family.into_keys().collect())
-}
+mod erasure;
+pub use erasure::Managed;
+use erasure::*;
 impl Projection for Index {
     type Error = anyhow::Error;
     type Source<'a> = Store;
@@ -594,70 +518,16 @@ impl Projection for Index {
     fn purge(&mut self, plan: &ErasurePlan) -> Result<Hash> {
         self.candidates = Default::default();
         let tx = self.db.transaction()?;
-        purge_sql(&tx, plan)?;
+        purge_sql(&tx, plan, true)?;
         tx.commit()?;
         Ok(plan.digest())
     }
 }
-pub mod vector;
 fn allowed(plan: &ReadPlan, ns: &str, label: &str) -> bool {
     plan.namespaces.contains(ns)
         && plan.allowed_ownership_set.contains(&hash(ns))
         && label == plan.capability
 }
 
-/// A registration is durable by directory membership. Erasure does not need
-/// the original extractor or embedding service to be online.
-pub struct Managed<'a> {
-    index: &'a mut Index,
-    vector: Option<&'a mut vector::Vector>,
-    _writer: fs::File,
-}
-impl<'a> Managed<'a> {
-    pub fn new(index: &'a mut Index, vector: Option<&'a mut vector::Vector>) -> Result<Self> {
-        let lock = index.projection_lock()?;
-        // Fail before the signed erasure intent if cleanup cannot complete.
-        index.clean_shadows()?;
-        Ok(Self {
-            index,
-            vector,
-            _writer: lock,
-        })
-    }
-}
-impl shilu_store::ErasureSink for Managed<'_> {
-    fn preflight(&mut self, p: &ErasurePlan, store: Hash) -> Result<()> {
-        let dir = &self.index.dir;
-        let m = manifest(&self.index.db)?;
-        ensure!(
-            (m == ProjectionManifest::default()
-                || (matches!(m.builder_version, 3 | 4 | LEXICAL_VERSION)
-                    && m.store_id == store
-                    && m.input_seq <= p.base
-                    && m.revocation_epoch <= p.epoch))
-                && !self.index.db.is_readonly("main")?,
-            "incompatible read projection"
-        );
-        let tx = self.index.db.transaction()?;
-        purge_sql(&tx, p)?;
-        tx.rollback()?;
-        media::preflight(dir, p, store)?;
-        vector::preflight(dir, p, store)?;
-        Ok(())
-    }
-    fn deny(&mut self, p: &ErasurePlan) -> Result<()> {
-        vector::Vector::deny_units(&self.index.dir, p)
-    }
-    fn purge(&mut self, p: &ErasurePlan) -> Result<Hash> {
-        let dir = &self.index.dir;
-        if let Some(v) = self.vector.as_mut() {
-            v.purge(p)?;
-        } else if dir.join("vector").exists() {
-            vector::Vector::open(dir)?.purge(p)?;
-        }
-        media::purge_all(dir, p)?;
-        self.index.purge(p)
-    }
-}
 mod query;
-pub use query::{Host, MEMBERS, Pending, Request, SLICE, SUPPORT};
+pub use query::{Changes, Host, MEMBERS, Pending, Request, SLICE, SUPPORT};

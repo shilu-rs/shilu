@@ -51,7 +51,7 @@ def test_both_publication_paths(mode, issue):
 
 
 def test_fast_clipped_seed_cannot_back_an_invisible_suffix():
-    opts = dict(whole_max_bytes=1, initial=seed(1, text='data="[undated] w=1 (user) lau…"'))
+    opts = dict(whole_max_bytes=1, initial=seed(1, text='data="[2023-11-14 (Tuesday)] w=1 (user ?) lau…"'))
     with pytest.raises(ExitRejected, match="invalid_delivery"):
         read(Track("launch"), **opts, exit_bindings=lambda a, _: bindings(a))
     short = replace(QUOTE, length=3, range_sha256=sha256(b"lau").hexdigest())
@@ -101,7 +101,7 @@ def test_visual_bounds_and_refusal(answer, edge, reason):
         return dict(subject="owner", domain="eng", packet=(Support("pdf", "owner", "eng", "p", (1,), boxes),),
                     claims=(Claim("pdf", "p", text, boxes),))
 
-    opts = dict(pdf=pdf, pages=[1], reader=lambda *_: dict(answer=answer), exit_bindings=issue)
+    opts = dict(pdf=pdf, pages=[1], reader=lambda *_: dict(answer=answer, evidence=[{"page": 1}]), exit_bindings=issue)
     if not reason:
         assert read(Track("launch"), **opts)["answer"] == answer
     else:
@@ -129,10 +129,10 @@ def test_full_denominator_and_unissued_rectangle():
 def test_visual_publication_without_host(monkeypatch, answer, status, strict):
     from shilu_rightbrain.read_first import encode
     monkeypatch.setattr("shilu_rightbrain.unified_read.render_region", lambda *a, **k: b"image")
-    opts = dict(pdf=b"doc", pages=(1, 2), reader=lambda *_: dict(answer=answer))
+    opts = dict(pdf=b"doc", pages=(1, 2), reader=lambda *_: dict(answer=answer, evidence=[{"page": 1}]))
     if strict:
         opts["strict_visual_citations"] = True
-    if status in (Status.OUT_OF_SCOPE, Status.MALFORMED_PAGE) or strict and status != Status.VALID:
+    if status not in (Status.VALID, Status.REFUSAL) or strict and status != Status.VALID:
         with pytest.raises(ExitRejected) as error:
             read(Track("launch"), **opts)
         receipt = error.value.receipt

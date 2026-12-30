@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
@@ -25,18 +26,20 @@ def sample_sums(tag: str) -> str:
 
 
 def main() -> None:
+    version = tomllib.loads((SCRIPTS.parent / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    tag = f"v{version}"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         sums_path = root / "SHA256SUMS.txt"
         out_path = root / "Formula" / "shilu.rb"
-        sums_path.write_text(sample_sums("v0.4.0"), encoding="utf-8")
+        sums_path.write_text(sample_sums(tag), encoding="utf-8")
 
         subprocess.run(
             [
                 sys.executable,
                 str(SCRIPTS / "render_homebrew_formula.py"),
                 "--tag",
-                "v0.4.0",
+                tag,
                 "--sums",
                 str(sums_path),
                 "--output",
@@ -45,9 +48,9 @@ def main() -> None:
             check=True,
         )
         formula = out_path.read_text(encoding="utf-8")
-        assert 'version "0.4.0"' in formula
+        assert f'version "{version}"' in formula
         assert 'license "AGPL-3.0-only"' in formula
-        assert 'shilu-v0.4.0-aarch64-apple-darwin.tar.gz' in formula
+        assert f'shilu-{tag}-aarch64-apple-darwin.tar.gz' in formula
         assert f'sha256 "{"1" * 64}"' in formula
         assert f'sha256 "{"4" * 64}"' in formula
         assert "windows-msvc" not in formula
@@ -67,15 +70,15 @@ def main() -> None:
         # Accept at most one leading '*' binary mode marker.
         starred = root / "starred.txt"
         starred.write_text(
-            "\n".join(f"{line.split()[0]}  *{line.split()[1]}" for line in sample_sums("v0.4.0").splitlines()) + "\n",
+            "\n".join(f"{line.split()[0]}  *{line.split()[1]}" for line in sample_sums(tag).splitlines()) + "\n",
             encoding="utf-8",
         )
-        assert 'version "0.4.0"' in rhf.render_formula("v0.4.0", rhf.parse_sums(starred))
+        assert f'version "{version}"' in rhf.render_formula(tag, rhf.parse_sums(starred))
 
         # Reject double leading '**' marker.
         double_star = root / "double_star.txt"
         double_star.write_text(
-            f'{"1" * 64}  **shilu-v0.4.0-aarch64-apple-darwin.tar.gz\n',
+            f'{"1" * 64}  **shilu-{tag}-aarch64-apple-darwin.tar.gz\n',
             encoding="utf-8",
         )
         try:
@@ -88,8 +91,8 @@ def main() -> None:
         # Reject duplicate entries.
         dup = root / "dup.txt"
         dup.write_text(
-            f'{"1" * 64}  shilu-v0.4.0-aarch64-apple-darwin.tar.gz\n'
-            f'{"2" * 64}  shilu-v0.4.0-aarch64-apple-darwin.tar.gz\n',
+            f'{"1" * 64}  shilu-{tag}-aarch64-apple-darwin.tar.gz\n'
+            f'{"2" * 64}  shilu-{tag}-aarch64-apple-darwin.tar.gz\n',
             encoding="utf-8",
         )
         try:
@@ -102,7 +105,7 @@ def main() -> None:
         # Reject malformed digest.
         bad_sha = root / "bad_sha.txt"
         bad_sha.write_text(
-            "not-a-sha  shilu-v0.4.0-aarch64-apple-darwin.tar.gz\n",
+            f"not-a-sha  shilu-{tag}-aarch64-apple-darwin.tar.gz\n",
             encoding="utf-8",
         )
         try:
@@ -115,11 +118,11 @@ def main() -> None:
         # Reject missing target checksum.
         incomplete = root / "incomplete.txt"
         incomplete.write_text(
-            f'{"1" * 64}  shilu-v0.4.0-aarch64-apple-darwin.tar.gz\n',
+            f'{"1" * 64}  shilu-{tag}-aarch64-apple-darwin.tar.gz\n',
             encoding="utf-8",
         )
         try:
-            rhf.render_formula("v0.4.0", rhf.parse_sums(incomplete))
+            rhf.render_formula(tag, rhf.parse_sums(incomplete))
         except ValueError as exc:
             assert "Missing checksum" in str(exc)
         else:
@@ -127,7 +130,7 @@ def main() -> None:
 
         # Reject malformed tag.
         try:
-            rhf.render_formula("0.4.0", rhf.parse_sums(sums_path))
+            rhf.render_formula(version, rhf.parse_sums(sums_path))
         except ValueError as exc:
             assert "Tag must match" in str(exc)
         else:

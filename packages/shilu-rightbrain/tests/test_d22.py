@@ -78,7 +78,7 @@ def test_missing_forged_or_duplicate_seed_frame_blocks_first_decision(text):
 @pytest.mark.parametrize("op, limit", [("open", 8192), ("search", 4096)])
 def test_centered_read_then_direct_answer_binds_only_new_text(op, limit):
     host = Host("already supplied", "左" * 3500 + " violet " + "右" * 3500)
-    initial = seed(1, text='data="[undated] w=1 (user) already supplied"\nphysical page 1', browse_ids=[2], images=(PNG,), pages=[1])
+    initial = seed(1, text='data="[undated] w=1 (user ?) already supplied"\nphysical page 1', browse_ids=[2], images=(PNG,), pages=[1])
     shown = []
 
     def decide(system, content):
@@ -101,7 +101,7 @@ def test_centered_read_then_direct_answer_binds_only_new_text(op, limit):
         return Direct("violet")
 
     result = read(host, decide, "violet", initial=initial)
-    assert result["answer"] == "violet" and result["images"] == (PNG,)
+    assert result["answer"] == "Not answerable." and result["images"] == (PNG,)
     trace = result["trace"]
     assert trace["actions"] == 1 and trace["stop_reason"] == "after_read"
     assert trace["visible"].keys() == {"w2"}

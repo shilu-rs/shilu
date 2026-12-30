@@ -40,6 +40,10 @@ def select(conn, sql, params=()):
     return conn.execute(sql, params).fetchone()[0]
 
 
+def unit_dek(conn, u):
+    return select(conn, "SELECT key_bytes FROM unit_key WHERE u=? AND status=0", (u,))
+
+
 def experiment(name, tag, expected, packed=None):
     folder = root / name
     folder.mkdir(mode=0o700)
@@ -47,10 +51,10 @@ def experiment(name, tag, expected, packed=None):
     shutil.copyfile(root / "canonical.db", target)
     shutil.copytree(root / "trust", folder / "trust")
     conn = db(folder)
-    rows = conn.execute("SELECT u,r,key_bytes FROM unit JOIN unit_key USING(u) "
+    rows = conn.execute("SELECT u,r FROM unit JOIN unit_key USING(u) "
                         "WHERE logical_record=? AND kind=1 ORDER BY u", (tag,)).fetchall()
-    require(len(rows) == len({r for _, r, _ in rows}) == expected, "copy count")
-    samples = [k for _, _, k in rows]
+    require(len(rows) == len({r for _, r in rows}) == expected, "copy count")
+    samples = [unit_dek(conn, u) for u, _ in rows]
     samples.extend(x[0] for x in conn.execute(
         "SELECT ciphertext FROM unit JOIN piece USING(u) WHERE logical_record=?", (tag,)))
     before = select(conn, "SELECT count(*) FROM unit_key WHERE status=0")
@@ -85,7 +89,7 @@ def experiment(name, tag, expected, packed=None):
     refused = run(root, "verify", trust=folder, success=False)
     require("rollback" in refused or "epoch" in refused or "divergence" in refused, "restore check")
     return {"name": name, "selector": tag.hex(), "direct_copies": expected,
-            "revision_ids": [r for _, r, _ in rows], "destroyed_deks": destroyed,
+            "revision_ids": [r for _, r in rows], "destroyed_deks": destroyed,
             "remaining_pieces": pieces, "raw_key_and_ciphertext_samples": len(samples),
             "raw_matches_after": hits, "other_occurrences_destroyed": collateral,
             "derived_erased": before-live-expected, "surviving_pack_quotes_verified": neighbors,

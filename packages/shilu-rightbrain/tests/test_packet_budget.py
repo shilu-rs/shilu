@@ -158,35 +158,17 @@ def test_undated_native_order_preserves_updates_without_sorting_blinded_sources(
     assert [r["w"] for r in result["witnesses"]] == [10, 6, 2, 12, 13, 11]
 
 
-def test_timeline_is_whole_and_distinct_even_if_support_and_terms_are_visible():
-    rows = [{"w": 1, "text": "launch moved Monday " + "more " * 600}]
-    card = {
-        "memo_id": 17,
-        "supporting_ws": [1],
-        "text": "launch moved Monday",
-        "_timeline": True,
-        "_observation": True,
-        "observed_at": "unknown",
-        "scope": "public",
-        "relevance": 3.0,
-    }
-    result, decisions = packet("launch timeline", rows, [card], plan_derived=True)
-    assert result["derived_cards"][0]["text"] == card["text"]
-    assert decisions[-1]["memo_id"] == 17 and decisions[-1]["outcome"] == "selected"
-    assert "observed_at=unknown scope=public" in result["packet"]
-    for replacement, outcome in [
-        (dict(card, _timeline=False), "dedup"),
-        (dict(card, text=rows[0]["text"]), "dedup"),
-        (dict(card, text="too large" * 400), "budget"),
-    ]:
-        result, decisions = packet(
-            "launch timeline", rows, [replacement], plan_derived=True
-        )
-        assert not result["derived_cards"] and decisions[-1]["outcome"] == outcome
-        assert len(decisions) == 2
+def test_retired_cards_are_never_evaluated_or_charged():
+    def forbidden():
+        pytest.fail("card input was read")
+        yield
+    rows = [{"w": 1, "text": "original " * 50}]
+    result, decisions = packet("launch", rows, forbidden(), plan_derived=True)
+    assert result == packet("launch", rows)[0]
+    assert len(decisions) == 1 and result["derived_cards"] == []
 
 
-def test_released_reservation_traces_only_final_plan_and_includes_both_dedup_steps():
+def test_no_card_reservation_or_trace():
     rows = [
         {"w": 1, "text": "original " + "x" * 900},
         {"w": 2, "text": "original " + "x" * 900},
@@ -194,12 +176,11 @@ def test_released_reservation_traces_only_final_plan_and_includes_both_dedup_ste
     cards = [{"memo_id": 3, "text": "summary", "supporting_ws": [1]}]
     result, decisions = packet("original", rows, cards, 1000, plan_derived=True)
     assert result["packet"] == packet("original", rows, budget=1000)[0]["packet"]
-    assert result["explain"]["budget"]["released_bytes"] > 0
-    assert [d["outcome"] for d in decisions] == ["dedup", "selected", "dedup"]
+    assert result["explain"]["budget"]["released_bytes"] == 0
+    assert [d["outcome"] for d in decisions] == ["dedup", "selected"]
     assert decisions[1]["remaining"] == 1000 and decisions[1]["cost"] == len(
         result["packet"].encode()
     )
-    assert decisions[2]["reason"] == "cross_channel_supporting_in_left"
 
 
 def test_trace_excludes_ineligible_ids_and_contains_no_candidate_payloads():
@@ -279,7 +260,7 @@ def test_preplanned_card_cannot_clip_a_complete_primary_original():
     rows = [{"w": 1, "text": "complete " + "x" * 950}]
     cards = [{"memo_id": 1, "text": "other historical context", "supporting_ws": [2]}]
     result, decisions = packet("complete", rows, cards, 1000, plan_derived=True)
-    assert [d["outcome"] for d in decisions] == ["selected", "budget"]
+    assert [d["outcome"] for d in decisions] == ["selected"]
     assert result["packet"] == packet("complete", rows, budget=1000)[0]["packet"]
 
 

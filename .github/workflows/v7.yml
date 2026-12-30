@@ -24,13 +24,13 @@ jobs:
       - run: rustup component add rustfmt clippy
       - run: cargo fetch --locked
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-      - run: python3 scripts/v7_arch_ratchet.py
+      - run: python scripts/v7_arch_ratchet.py
       - name: Check installer syntax
         shell: bash
         run: sh -n scripts/install.sh
-      - run: python3 scripts/test_install.py
+      - run: python scripts/test_install.py
       - name: Offline CLI, host connectors and litmus
         shell: bash
         env:
@@ -39,14 +39,29 @@ jobs:
           cargo build --locked -p shilu
           exe=target/debug/shilu
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
-          python3 scripts/test_homebrew_formula.py
-          for test in scripts/test_{connect,sync_sources,session_adapters}.py; do
-            if [[ -f "$test" ]]; then python3 "$test"; fi
-          done
-          python3 scripts/bare_mcp_acceptance.py --binary "$exe"
-          python3 scripts/smoke.py "$exe"
-          python3 scripts/litmus_benchmark.py "$exe"
-          python3 scripts/litmus_10q.py --binary "$exe"
+          python scripts/test_homebrew_formula.py
+          SHILU_TEST_BINARY="$(python -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(), end="")' "$exe")"
+          export SHILU_TEST_BINARY
+          printf 'SHILU_TEST_BINARY=%s\n' "$SHILU_TEST_BINARY" >> "$GITHUB_ENV"
+          python scripts/test_foundation.py
+          python scripts/bare_mcp_acceptance.py --binary "$exe"
+          python scripts/smoke.py "$exe"
+          python scripts/smoke_thin.py "$exe"
+          python scripts/litmus_benchmark.py "$exe"
+          python scripts/litmus_10q.py --binary "$exe"
+      - name: Check out prior Schema 7 release
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: v0.3.1
+          path: target/prior
+      - name: Upgrade real signed history
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --manifest-path target/prior/Cargo.toml -p shilu
+          python scripts/test_upgrade.py target/prior/target/debug/shilu target/debug/shilu \
+            --sha256 "$(sha256sum target/debug/shilu | cut -d' ' -f1)"
       - uses: actions/setup-node@v4
         with:
           node-version: "22.18"
@@ -54,24 +69,33 @@ jobs:
         working-directory: packages/shilu-sdk-ts
         shell: bash
         run: |
-          exe="$GITHUB_WORKSPACE/target/debug/shilu"
-          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
-          export SHILU_TEST_BINARY="$exe"
           npm install --ignore-scripts --omit=optional --no-audit --no-fund
           npm run build
           npm test
       - name: Verify package contents and Python SDK
         if: runner.os == 'Linux'
         run: |
-          python3 -m pip install 'setuptools>=77' pytest
-          packages=(packages/shilu-{rightbrain,parsers,sync,sdk-py})
+          python -m pip install 'setuptools>=77' pytest playwright
+          python -m playwright install --with-deps chromium
+          export SHILU_UI_BROWSER=chromium
+          python -m pytest scripts/test_release.py
+          PYTHONPATH=scripts python -c 'import release; print(*(f"packages/{p}" for p in release.python_packages()), sep="\n")' > target/wheels.txt
+          mapfile -t packages < target/wheels.txt
+          mkdir -p target/packages
           if [[ -f scripts/package_cli.py ]]; then
-            packages+=(packages/shilu-cli)
-            mkdir -p target/packages
-            python3 scripts/package_cli.py target/packages/shilu-cli.pyz
+            python scripts/package_cli.py target/packages/shilu-cli.pyz
           fi
-          python3 -m pip wheel --no-build-isolation --no-deps -w target/packages "${packages[@]}"
+          python -m pip wheel --no-build-isolation --no-deps -w target/packages "${packages[@]}"
           (cd packages/shilu-sdk-ts && npm pack --pack-destination ../../target/packages)
-          python3 scripts/check_packages.py target/packages target/debug/shilu
-          python3 -m pip install --no-deps target/packages/*.whl
-          SHILU_TEST_BINARY="$PWD/target/debug/shilu" python3 -m pytest packages/shilu-sdk-py/tests
+          python scripts/check_packages.py target/packages target/debug/shilu
+          python -m pip install target/packages/*.whl 'cryptography>=43' 'duckdb==1.5.3' 'pypdf>=5' 'pymupdf==1.26.7' xlrd openpyxl
+          export SHILU_LEGACY_V031_BIN="$PWD/target/prior/target/debug/shilu"
+          export SHILU_MEMO_BIN="$SHILU_TEST_BINARY"
+          for package in "${packages[@]}" packages/shilu-collectors; do
+            # The optional CLI tests import their source-tree wheel builder.
+            if [[ "$package" == packages/shilu-cli ]]; then
+              PYTHONPATH="$PWD/$package/src" python -m pytest "$package/tests"
+            else
+              python -m pytest "$package/tests"
+            fi
+          done

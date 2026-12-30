@@ -1,4 +1,4 @@
-# Set up Shilu 0.4.0
+# Set up Shilu 0.4.1
 
 ## Install the native binary
 
@@ -10,7 +10,7 @@ An unpacked, verified archive also works directly. Keep its manifest for the
 source commit and binary digest.
 
 - Without a tag the installer selects the latest published GitHub release.
-  For a reproducible install use the matching script and `--tag v0.4.0` once
+  For a reproducible install use the matching script and `--tag v0.4.1` once
   published. An older release can have a different archive layout.
 - `--mirror https://mirror.example.org` or `SHILU_MIRROR` prepends an HTTPS
   prefix to the complete asset URL. The checksum list always comes directly
@@ -59,8 +59,17 @@ shilu status
 
 Restart the host. Ask it to use `collect` for a known phrase and then
 `open` the original. A config entry alone cannot confirm a successful read.
-New native connections grant `file,clip,obsidian,session,decisions,chatgpt,claude`
-by default. Restrict grants to what the host needs. Check retained grants
+New native connections start with least-privilege grants: `shilu connect`
+defaults to an empty grant (`""`, zero readable namespaces) unless you pass
+`--allow ...` explicitly. For newly wired hosts, `shilu onboard` grants only
+the non-session namespaces mapped from your explicit `--dir` / `--source`
+selections (or `--allow`); existing host restrictions are preserved, and broad
+`session` history always requires explicit `--allow session`. Each granted
+namespace exposes the entire namespace (including prior imports). Inspect each
+host's actual `readable_namespaces` and `egress_disclosure` in `shilu status --json`.
+Because Shilu cannot verify whether a downstream host model runs locally or in
+the cloud, any authorized text returned over MCP may leave this machine—only
+grant namespaces you are willing to expose to that host. Check retained grants
 and write flags on upgrades. Other processes running as your user can access
 the files directly. Keep encrypted backups and protect current trust and host
 floors independently of restores. Live keys are stored in the database.

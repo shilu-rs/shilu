@@ -90,6 +90,6 @@ if __name__ == "__main__":
     parser.add_argument("new", type=Path)
     parser.add_argument("--version", default=tomllib.loads(manifest.read_text())["workspace"]["package"]["version"])
     parser.add_argument("--sha256", required=True)
-    parser.add_argument("--builder", type=int, default=4)
+    parser.add_argument("--builder", type=int, default=8)
     args = parser.parse_args()
     upgrade(args.old.resolve(strict=True), args.new.resolve(strict=True), args.version, args.sha256, args.builder)

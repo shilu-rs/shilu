@@ -6,7 +6,7 @@ import hashlib
 import io
 import mimetypes
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
 from typing import Any
@@ -46,6 +46,7 @@ class PptxParseResult:
     blocks: tuple[PptxBlock, ...]
     ocr_by_sha256: dict[str, str]
     slide_count: int
+    path_id: str | None = None
 
 
 def _xml(z: zipfile.ZipFile, name: str):
@@ -67,9 +68,11 @@ def _table_blocks(slide, slide_number: int, digest: str) -> list[PptxBlock]:
         rows = []
         for row in table.findall("a:tr", NS):
             rows.append([_text(cell).strip() for cell in row.findall("a:tc", NS)])
-        if len(rows) < 2 or not rows[0]:
+        if not rows or not rows[0]:
             continue
         headers = rows[0]
+        if len(rows) == 1 and any(headers):
+            blocks.append(PptxBlock(f"[Slide {slide_number}] " + " | ".join(headers), slide_number, "table_row", digest))
         for values in rows[1:]:
             if not any(values):
                 continue
@@ -79,20 +82,28 @@ def _table_blocks(slide, slide_number: int, digest: str) -> list[PptxBlock]:
     return blocks
 
 
+def _indexed(root, selector):
+    def index(node):
+        child = node.find("c:idx", NS)
+        raw = node.get("idx") if child is None else child.get("val")
+        return int(raw) if raw and len(raw) <= 10 and raw.isdecimal() else 1 << 40
+    return sorted(root.iterfind(selector, NS), key=index)
+
+
 def _chart_blocks(z: zipfile.ZipFile, chart_path: str, slide_number: int, digest: str) -> list[PptxBlock]:
     root = _xml(z, chart_path)
     title = _text(root.find(".//c:title", NS)) if root.find(".//c:title", NS) is not None else ""
     blocks = []
-    for series in root.iterfind(".//c:ser", NS):
+    for series in _indexed(root, ".//c:ser"):
         name_node = series.find("c:tx//c:v", NS)
         name = (name_node.text or "").strip() if name_node is not None else _text(series.find("c:tx", NS))
         categories = []
-        for point in series.iterfind(".//c:cat//c:pt", NS):
+        for point in _indexed(series, ".//c:cat//c:pt"):
             value = point.find("c:v", NS)
             if value is not None:
                 categories.append(value.text or "")
         values = []
-        for point in series.iterfind(".//c:val//c:pt", NS):
+        for point in _indexed(series, ".//c:val//c:pt"):
             value = point.find("c:v", NS)
             if value is not None:
                 values.append(value.text or "")
@@ -107,14 +118,19 @@ def parse_pptx(source: str | Path | bytes | bytearray, *, ocr_backend: OcrBacken
     with (io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else Path(source).open("rb")) as handle:
         digest, _ = fingerprint(handle)
         with archive(handle) as z:
-            return _presentation(z, digest, ocr_backend)
+            parsed = _presentation(z, digest, ocr_backend)
+    if isinstance(source, (bytes, bytearray)):
+        return parsed
+    path_id = "path:" + hashlib.sha256(bytes(Path(source).resolve())).hexdigest()
+    return replace(parsed, path_id=path_id)
 
 
 def _presentation(z, digest, ocr_backend):
     backend = ocr_backend or NoopOcrBackend()
     blocks: list[PptxBlock] = []
     ocr_by_sha256: dict[str, str] = {}
-    seen_media = set()
+    media_digests = {}
+    remaining = 1_000_000
     slide_parts = slide_order(z, limit=MIB)
     if slide_parts is None:
         raise Corrupt("invalid_presentation")
@@ -142,38 +158,36 @@ def _presentation(z, digest, ocr_backend):
             if not media_path.startswith("ppt/media/") or media_path not in z.NameToInfo:
                 continue
             entry = z.getinfo(media_path)
-            if (
-                ocr_backend is None
-                or media_path in seen_media
-                or entry.file_size > 4 * MIB
-                or entry.compress_type not in (0, 8)
-                or len(ocr_by_sha256) >= 20
-            ):
+            if not ocr_backend or entry.file_size > 4 * MIB or entry.compress_type not in (0, 8):
                 continue
-            seen_media.add(media_path)
-            image = member_bytes(z, media_path, 4 * MIB)
-            image_digest = hashlib.sha256(image).hexdigest()
-            if image_digest in ocr_by_sha256:
-                continue
-            mime = mimetypes.guess_type(media_path)[0] or "application/octet-stream"
-            try:
-                ocr_text = backend.extract_text(image, mime_type=mime, content_sha256=image_digest)
-            except (Boundary, Corrupt):
-                continue
-            ocr_by_sha256[image_digest] = ocr_text
+            if media_path not in media_digests:
+                image = member_bytes(z, media_path, 4 * MIB)
+                key = hashlib.sha256(image).hexdigest()
+                media_digests[media_path] = key
+                if key not in ocr_by_sha256 and len(ocr_by_sha256) < 20:
+                    mime = mimetypes.guess_type(media_path)[0] or "application/octet-stream"
+                    try:
+                        ocr_by_sha256[key] = backend.extract_text(image, mime_type=mime, content_sha256=key)
+                    except (Boundary, Corrupt):
+                        continue
+            ocr_text = ocr_by_sha256.get(media_digests[media_path], "")
             if ocr_text.strip():
+                remaining -= len(ocr_text) + 32
+                if remaining < 0:
+                    raise Boundary("text_cap")
                 blocks.append(PptxBlock(f"[Slide {slide_number}] {ocr_text.strip()}", slide_number, "image_ocr", digest))
     return PptxParseResult(digest, tuple(blocks), ocr_by_sha256, len(slide_parts))
 
 
 def to_revision_records(result: PptxParseResult, *, namespace: str = "file", source: str | None = None) -> list[dict[str, Any]]:
-    source_name = source or result.source_sha256
+    source_name = source or result.path_id or result.source_sha256
     records = []
-    for index, block in enumerate(result.blocks):
-        if block.derived:
+    native_slides = {b.slide_number for b in result.blocks if not b.derived and b.block_type != "slide_header"}
+    for block in result.blocks:
+        if block.derived or block.slide_number not in native_slides:
             continue
         quote_sha256 = hashlib.sha256(block.text.encode("utf-8")).hexdigest()
-        logical = f"{source_name}#slide={block.slide_number};block={index};quote={quote_sha256}"
+        logical = source_name
         records.append({
             "namespace": namespace,
             "source": source_name,
@@ -208,11 +222,12 @@ def to_jsonl(result: PptxParseResult, *, namespace: str = "file", source: str | 
     ]
     envelope: dict[str, Any] = {
         "namespace": namespace,
-        "source": source or result.source_sha256,
+        "source": source or result.path_id or result.source_sha256,
         "version": result.source_sha256,
         "access": "local",
         "records": items,
     }
     if auto_parent:
         envelope["auto_parent"] = True
+        envelope["mode"] = "document"
     return json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"

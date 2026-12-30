@@ -17,14 +17,64 @@ pub mod sync;
 pub mod zip;
 pub use sync::{Counts, coverage};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Keyed,
+    File,
+    Vault,
+}
+pub enum Head {
+    Live(i64),
+    Revoked,
+    Absent,
+}
+pub struct Record {
+    pub mode: Mode,
+    pub key: Hash,
+    pub revision: shilu_core::SourceRevision,
+}
+impl Record {
+    fn parse(v: Value, mode: Mode) -> Result<Self> {
+        let field = |k: &str| v[k].as_str().context("record field");
+        let source = field("source")?;
+        let mut revision = shilu_core::SourceRevision::text(
+            field("namespace")?,
+            source.as_bytes(),
+            field("version")?,
+            field("text")?,
+        );
+        let u = &mut revision.units[0];
+        u.logical = v["logical"].as_str().unwrap_or(source).as_bytes().into();
+        u.family = v["family"].as_str().unwrap_or(source).as_bytes().into();
+        if let Some(meta) = v.get("private_meta") {
+            u.private = serde_json::to_vec(meta)?;
+        }
+        for w in &mut u.witnesses {
+            w.observed = v["observed_us"].as_i64().context("observation")?;
+            w.occurred.0 = v["occurred_from"].as_i64();
+        }
+        let key = shilu_core::Wire::default()
+            .bytes(b"jsonl/v1")
+            .bytes(revision.namespace.as_bytes())
+            .i(0)
+            .bytes(&revision.source)
+            .bytes(revision.version.as_bytes())
+            .digest();
+        Ok(Self { mode, key, revision })
+    }
+}
 pub trait KernelPort {
     fn open(&mut self, db: &Path, trust: &Path, init: bool) -> Result<()>;
     fn store_id(&self) -> Result<Hash>;
-    fn head(&self, ns: &str, source: &str) -> Result<Option<i64>>;
+    fn cursor_tag(&self, path_key: &str, mark: &Value) -> Result<String>;
+    fn head(&self, ns: &str, source: &str) -> Result<Head>;
     fn legacy_head(&self, ns: &str, source: &str, mark: &Value) -> Result<bool>;
-    fn submit(&mut self, rows: Vec<Value>, files: bool) -> Result<usize>;
+    fn submit(&mut self, rows: Vec<Record>) -> Result<usize>;
     fn finish(&mut self) -> Result<()>;
     fn health(&self, db: &Path, trust: &Path) -> Result<Value>;
+}
+fn array(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
 }
 fn sha(s: impl AsRef<[u8]>) -> String {
     hex::encode(hash(s))
@@ -78,14 +128,35 @@ fn load_json(p: &Path) -> Result<Value> {
     ensure!(!p.is_symlink());
     codec::unique(&fs::read_to_string(p)?)
 }
-pub fn beacon(db: &Path, version: Option<&str>) -> Result<()> {
-    let version = version.filter(|s| matches!(*s, "2024-11-05" | "2025-03-26")).unwrap_or("2025-06-18");
-    atomic(
-        &db.parent().context("parent")?.join("host_beacon.json"),
-        &serde_json::to_vec(&json!({"timestamp_utc":codec::utc(now()/1000000),"protocol_version":version}))?,
-    )
+pub struct Beacon(PathBuf);
+impl Beacon {
+    pub fn new(db: &Path, store_id: &str, client: &str, allow: &BTreeSet<String>, write: bool) -> Result<Self> {
+        let db = db.canonicalize()?;
+        let key = sha(serde_json::to_vec(&(client, &db, store_id, allow, write))?);
+        Ok(Self(db.with_added_extension(format!("host_beacon.{key}.json"))))
+    }
+    pub fn record(&self, version: &str, read: bool) -> Result<()> {
+        atomic(
+            &self.0,
+            &serde_json::to_vec(&json!({"handshake":true,"first_read":read,
+            "timestamp_utc":codec::utc(now()/1000000),"protocol_version":version}))?,
+        )
+    }
+    pub fn state(&self, config: Option<&Path>) -> Value {
+        let modified = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+        let fresh = config.is_none_or(|p| modified(&self.0).zip(modified(p)).is_some_and(|(b, c)| b >= c));
+        if fresh
+            && let Ok(v) = load_json(&self.0)
+            && v["handshake"] == true
+            && v["protocol_version"].is_string()
+        {
+            return json!({"handshake":true,"first_read":v["first_read"]==true,"protocol_version":v["protocol_version"]});
+        }
+        json!({"handshake":false,"first_read":false})
+    }
 }
 pub struct ContextPaths {
+    store_id: String,
     db_given: bool,
     trust_given: bool,
     home: PathBuf,
@@ -93,20 +164,22 @@ pub struct ContextPaths {
     db: PathBuf,
     trust: PathBuf,
 }
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 pub struct Flags {
     #[arg(long)]
     json: bool,
     #[arg(long)]
     dry_run: bool,
 }
-#[derive(clap::Args)]
+#[derive(Clone, Default, clap::Args)]
 #[group(skip)]
 pub struct Connect {
     #[arg(long, default_value = "all")]
     host: String,
     #[arg(long)]
     allow: Option<String>,
+    #[arg(skip)]
+    initial_allow: Option<String>,
     #[arg(long)]
     allow_write: bool,
     #[arg(long)]
@@ -116,7 +189,7 @@ pub struct Connect {
     #[arg(long)]
     disconnect: bool,
 }
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 #[group(skip)]
 pub struct Sync {
     #[arg(long)]
@@ -189,7 +262,7 @@ impl Command {
         let db = std::path::absolute(db.unwrap_or_else(|| default.join("canonical.db")))?;
         let dir = db.parent().context("store directory")?.to_owned();
         let trust = std::path::absolute(trust.unwrap_or_else(|| dir.join("trust")))?;
-        let ctx = ContextPaths { home, dir, db, trust, db_given, trust_given };
+        let mut ctx = ContextPaths { store_id: String::new(), home, dir, db, trust, db_given, trust_given };
         let flags = match &self {
             Self::Onboard { flags, .. }
             | Self::Connect { flags, .. }
@@ -212,14 +285,7 @@ impl Command {
                 if !dry {
                     schedule::apply(&ctx, false)?
                 }
-                let o = Connect {
-                    host: "all".into(),
-                    disconnect: true,
-                    allow: None,
-                    allow_write: false,
-                    install_rule: false,
-                    disable_competing_memory: false,
-                };
+                let o = Connect { host: "all".into(), disconnect: true, ..Default::default() };
                 report = config::hosts(&ctx, Some(&o), dry)?;
                 if !dry && *purge_data && default.exists() {
                     ensure!(
@@ -234,12 +300,15 @@ impl Command {
             }
             Self::Connect { connect, .. } => report = config::hosts(&ctx, Some(connect), dry)?,
             Self::Status(_) => {
+                let health = port.health(&ctx.db, &ctx.trust).unwrap_or_else(|_| json!({"ok":false}));
+                ctx.store_id = health["store_id"].as_str().unwrap_or_default().to_owned();
                 report = config::hosts(&ctx, None, true)?;
                 report["sync"] = sync::water(&ctx.dir).unwrap_or_else(|_| json!({"status":"failed"}));
-                report["store"] = port.health(&ctx.db, &ctx.trust).unwrap_or_else(|_| json!({"ok":false}));
+                report["store"] = health;
             }
             Self::Sync { sync, .. } | Self::Onboard { sync, .. } => {
                 let onboard = matches!(self, Self::Onboard { .. });
+                let inferred = if onboard { sync::validate_explicit(&ctx, sync)? } else { None };
                 let install = matches!(
                     self,
                     Self::Onboard { no_schedule: false, .. } | Self::Sync { install_schedule: true, .. }
@@ -260,10 +329,15 @@ impl Command {
                             sync::failed(&ctx)
                         }
                     })?;
+                    ctx.store_id = hex::encode(port.store_id()?);
                 }
                 if let Self::Onboard { connect, .. } = &self {
                     ensure!(!connect.disconnect);
-                    report = config::hosts(&ctx, Some(connect), dry)?
+                    let mut scoped = connect.clone();
+                    if scoped.allow.is_none() {
+                        scoped.initial_allow = inferred;
+                    }
+                    report = config::hosts(&ctx, Some(&scoped), dry)?
                 }
                 report["sync"] = sync::run(&ctx, sync, port, dry, onboard).inspect_err(|_| {
                     if !dry {
@@ -283,22 +357,27 @@ impl Command {
         if report["sync"]["needs_parsers_hint"] == true && report["extensions"]["parsers"] != true {
             report["parsers_hint"] = json!("uv tool install shilu-parsers")
         }
-        let hosts = report["hosts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|h| Some(format!("{}={}", h["host"].as_str()?, h["status"].as_str()?)))
-            .collect::<Vec<_>>();
         if flags.json {
             println!("{report}")
         } else {
+            let hosts = array(&report["hosts"]);
+            let labels = hosts
+                .iter()
+                .filter_map(|h| Some(format!("{}={}", h["host"].as_str()?, h["status"].as_str()?)))
+                .collect::<Vec<_>>();
             if dry {
                 println!("Preview only")
             }
-            if !hosts.is_empty() {
-                println!("{}", hosts.join(", "))
+            if !labels.is_empty() {
+                println!("{}", labels.join(", "))
             }
-            for h in report["hosts"].as_array().into_iter().flatten() {
+            for h in hosts {
+                if h["configured"] == true || h.get("snippet").is_some() {
+                    println!(
+                        "{} readable={} (may_leave_device: model locality unverified)",
+                        h["host"], h["readable_namespaces"]
+                    );
+                }
                 if let Some(s) = h.get("snippet") {
                     println!("{} {s}", h["host"])
                 }
@@ -312,25 +391,17 @@ impl Command {
             if let Some(s) = report.get("sync") {
                 if let Some(namespaces) = s["namespaces"].as_object() {
                     for (name, c) in namespaces {
-                        let gaps = c
-                            .as_object()
-                            .into_iter()
-                            .flatten()
-                            .filter(|(k, v)| {
-                                !matches!(
-                                    k.as_str(),
-                                    "status"
-                                        | "sources"
-                                        | "scanned"
-                                        | "imported"
-                                        | "unchanged"
-                                        | "needs_parsers_hint"
-                                ) && (v.as_u64().is_some_and(|n| n > 0)
-                                    || v.as_object().is_some_and(|m| !m.is_empty()))
-                            })
-                            .map(|(k, v)| format!("{k}={v}"))
-                            .collect::<Vec<_>>()
-                            .join(" ");
+                        let fixed =
+                            ["status", "sources", "scanned", "imported", "unchanged", "needs_parsers_hint"];
+                        let mut gaps = vec![];
+                        for (k, v) in c.as_object().into_iter().flatten() {
+                            if !fixed.contains(&k.as_str())
+                                && (v.as_u64().unwrap_or(0) > 0 || v.as_object().is_some_and(|m| !m.is_empty()))
+                            {
+                                gaps.push(format!("{k}={v}"))
+                            }
+                        }
+                        let gaps = gaps.join(" ");
                         println!(
                             "{name} {} sources, {} imported, {} unchanged, {} {gaps}",
                             c["sources"],
@@ -339,17 +410,20 @@ impl Command {
                             c["status"].as_str().unwrap_or("unknown")
                         );
                     }
+                    if let Some(b) = s.get("chatgpt_branch_scope") {
+                        println!(
+                            "chatgpt branch_scope={} (current_node only; omitted_nodes={} invalid={})",
+                            b["status"].as_str().unwrap_or("unknown"),
+                            b["omitted_branch_nodes"],
+                            b["invalid_selection_conversations"]
+                        );
+                    }
                 } else if s["status"] == "failed" {
                     println!("Sync report unavailable")
                 }
             }
             println!("Recommended {}", report["hardware"]["recommended_tier"].as_str().unwrap_or("light_text"));
-            for warning in report["hardware"]["warnings"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|v| *v != "competing_memory")
-            {
+            for warning in array(&report["hardware"]["warnings"]).iter().filter(|v| *v != "competing_memory") {
                 println!("Warning {warning}");
             }
             if matches!(self, Self::Status(_)) {

@@ -195,18 +195,18 @@ class Satellite:
     def _purge(self):
         while True:
             with transaction(self.path) as db:
-                after = get(db, "after_erased", [0, 0])
+                after = get(db, "after_erased_v", [0, 0])
             page = self.call("purge", after=after)
             with transaction(self.path) as db:
                 for entry in page["erased_tombstones"]:
                     purge(db, entry)
-                    set_value(db, "after_erased", [entry["committed_s"], entry["w"]])
+                    set_value(db, "after_erased_v", [entry["epoch"], entry["w"]])
                 if not page["more"]:
                     if page["epoch"] != get(db, "epoch", 0):
                         invalidate_memos(db)
                     set_value(db, "epoch", page["epoch"])
                     # Only a complete pass may skip the rest of a revocation batch.
-                    set_value(db, "after_erased", [page["epoch"], 2**63 - 1])
+                    set_value(db, "after_erased_v", [page["epoch"], 2**63 - 1])
                     return page["epoch"], page["permit"]
 
     def _cycle(self, worker):

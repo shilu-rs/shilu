@@ -45,6 +45,7 @@ impl Anchor {
         item["offset"] = json!(offset);
         item["unit_offset"] = json!(self.unit_start() + offset);
         item["length"] = json!(bytes.len());
+        progress(&mut item, offset + bytes.len());
         let raw = std::str::from_utf8(bytes)?;
         item["text"] = if self.include_injected {
             json!(raw)
@@ -88,7 +89,6 @@ impl Index {
                 && r.start < i64::MAX as usize
                 && r.before == 0
                 && r.after == 0
-                && r.vector.is_none()
                 && r.candidate_pool.is_none()
                 && r.max_per_family.is_none()
                 && r.kind != Some(3)
@@ -136,6 +136,9 @@ impl Index {
             max: p.byte_budget.min(6000),
             more: false,
         };
+        if r.ranges.is_some() {
+            delivery::intent(&mut page.body, r)
+        }
         if p.physical_domain != s.domain()?
             || scopes(p)? == ","
             || p.capability != "local"
@@ -203,6 +206,7 @@ impl Page<'_> {
         for item in group {
             self.deps.extend(item["prev_user_w"].as_i64());
             self.deps.push(item["w"].as_i64().context("witness")?);
+            delivery::stage(&mut self.body, &item);
             self.body["evidence"].as_array_mut().unwrap().push(item);
         }
         self.body["next_start"] = json!(pos + 1);
@@ -239,15 +243,10 @@ impl Page<'_> {
     }
 
     pub fn read(&mut self, a: &Anchor, offset: usize, len: usize) -> Result<Vec<u8>> {
-        let part = self.store.open_part(a.w, offset, len)?;
+        let (part, _) = self.store.disclosure_part(a.w, offset, len)?;
+        ensure!(!part.bytes.is_empty(), "quarantined span");
         ensure!(part.quote == a.meta.quote, "quote mismatch");
-        for (key, n) in [
-            ("body_bytes_decrypted", part.decrypted),
-            ("metadata_bytes_decrypted", part.metadata),
-            ("pieces", part.pieces),
-        ] {
-            self.body[key] = json!(self.body[key].as_u64().unwrap() + n as u64);
-        }
+        account_part(&mut self.body, &part);
         Ok(part.bytes)
     }
 
@@ -265,7 +264,13 @@ impl Page<'_> {
             return Ok(None);
         }
         let db = &self.index.db;
+        if r.exact() && !lexical::Filters::new(r, self.store, p)?.accepts(db, w)? {
+            return Ok(None);
+        }
         let mut m = lexical::metadata(db, w)?;
+        if r.exact() {
+            m.prev = None;
+        }
         ensure!(
             m.ns == i.ns
                 && m.source == i.source
@@ -280,8 +285,7 @@ impl Page<'_> {
             !wanted
                 .iter()
                 .any(|v| m.audience.iter().any(|a| a == v.trim()))
-        }) || (r.time_from.is_some() || r.time_to.is_some())
-            && !in_time(&m, Some((r.time_from, r.time_to)))
+        }) || (r.time_from.is_some() || r.time_to.is_some()) && !r.in_time(&m)
         {
             return Ok(None);
         }

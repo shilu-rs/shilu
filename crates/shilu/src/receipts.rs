@@ -20,55 +20,16 @@ impl Snapshot for Native<'_> {
         };
         self.store.verify_dependency_prefix(Some(&prior), &self.top)
     }
+    fn coverage(&self, scope: &CoverageScope, issued: Id) -> Result<Vec<Value>> {
+        self.store.coverage_delta(&self.plan, scope, issued)
+    }
     fn erased(&self, w: Id) -> Result<bool> {
-        self.store.witness_erased(w)
+        Ok(self.store.witness_erased(w)? || !self.store.body_visible(w)?)
     }
     fn history(&self, p: &Premise, issued: Id) -> Result<History> {
-        let mut actions = vec![];
-        let head = self.top.input_seq;
-        self.store.slot_actions(
-            &p.scope,
-            self.store.subject(&p.subject)?,
-            &p.key,
-            head,
-            |a| {
-                if a.authority > 0 {
-                    actions.push(a);
-                }
-                Ok(())
-            },
-        )?;
-        let mut clock = vec![];
+        let slot = (&*p.scope, self.store.subject(&p.subject)?, &*p.key);
         self.store
-            .visit_ordered_clock(issued, head, self.plan.valid_at, |s, t| clock.push((s, t)))?;
-        let mut denied = BTreeSet::new();
-        let mut hidden = BTreeSet::new();
-        for w in actions
-            .iter()
-            .flat_map(|a| [Some(a.policy), Some(a.basis), a.value])
-            .flatten()
-            .collect::<BTreeSet<_>>()
-        {
-            match self.store.info(w)? {
-                None => {
-                    ensure!(self.erased(w)?);
-                    denied.insert(w);
-                }
-                Some(i)
-                    if !self.plan.namespaces.contains(&i.ns)
-                        || i.access != self.plan.capability =>
-                {
-                    hidden.insert(w);
-                }
-                _ => {}
-            }
-        }
-        Ok(History {
-            actions,
-            clock,
-            denied,
-            hidden,
-        })
+            .authority_history(&self.plan, slot, issued, self.top.input_seq)
     }
     fn original(&self, w: Id) -> Result<(String, String)> {
         let info = self.store.info(w)?.context("unavailable")?;
@@ -82,7 +43,7 @@ impl Snapshot for Native<'_> {
         let mut bytes = vec![];
         let mut quote = None;
         while bytes.len() < info.len {
-            let part = self.store.open_part(w, bytes.len(), 6000)?;
+            let (part, _) = self.store.disclosure_part(w, bytes.len(), 6000)?;
             ensure!(!part.bytes.is_empty() && quote.is_none_or(|q| q == part.quote));
             quote = Some(part.quote);
             bytes.extend(part.bytes);
@@ -94,10 +55,8 @@ impl Snapshot for Native<'_> {
 impl Native<'_> {
     fn detached(&self, n: &Envelope, ws: &[Id], data: Value, open: bool) -> Result<Value> {
         let cap = self.store.capability(&self.plan)?;
-        let theta = hex::decode(&n.dependency_sha256)?
-            .try_into()
-            .ok()
-            .context("digest")?;
+        let digest = hex::decode(&n.dependency_sha256)?;
+        let theta = digest.try_into().ok().context("digest")?;
         let input = if open {
             hex::decode(data.as_str().context("sealed payload")?)?
         } else {
@@ -117,12 +76,8 @@ impl Native<'_> {
     }
     fn reveal(&self, n: &Envelope) -> Result<Value> {
         if let Some(sealed) = &n.sealed {
-            return self.detached(
-                n,
-                n.support.as_ref().context("support")?,
-                json!(sealed),
-                true,
-            );
+            let support = n.support.as_ref().context("support")?;
+            return self.detached(n, support, json!(sealed), true);
         }
         Ok(json!([n.receipt.conclusion, n.action_kind]))
     }
@@ -132,6 +87,7 @@ impl Native<'_> {
 struct Input {
     protocol: u8,
     op: String,
+    coverage_scope: Option<Value>,
     conclusion: Option<String>,
     premises: Option<Vec<Address>>,
     #[serde(default)]
@@ -186,33 +142,14 @@ fn dispatch(live: &Native, q: Input) -> Result<(Value, u8)> {
     let mut head = json!({"head_seq":ctx.head,"head_root":hex::encode(live.top.input_root),"revocation_epoch":ctx.epoch});
     let floor: Option<Mark> = q.floor.clone().map(serde_json::from_value).transpose()?;
     let op = q.op.as_str();
-    ensure!(
-        q.protocol == 1
-            && matches!(
-                op,
-                "prefix"
-                    | "issue"
-                    | "chain"
-                    | "check"
-                    | "validate"
-                    | "execute"
-                    | "affected"
-                    | "reopen"
-                    | "inspect"
-                    | "register"
-                    | "rebuild"
-            ),
-        "invalid protocol"
-    );
+    let ops = [
+        "prefix", "issue", "chain", "check", "validate", "execute", "affected", "reopen",
+        "inspect", "register", "rebuild",
+    ];
+    ensure!(q.protocol == 1 && ops.contains(&op), "invalid protocol");
     if let Some(f) = &floor {
-        ensure!(
-            q.floor
-                .as_ref()
-                .unwrap()
-                .get("pending_dependency")
-                .is_none(),
-            "receipt_hash"
-        );
+        let mark = q.floor.as_ref().unwrap();
+        ensure!(mark.get("pending_dependency").is_none(), "receipt_hash");
         ctx.floor(f)?;
     }
     ensure!(
@@ -220,7 +157,12 @@ fn dispatch(live: &Native, q: Input) -> Result<(Value, u8)> {
         "waterline_rollback"
     );
     let mut out = json!({"protocol":1,"head":head,"checked_at_us":ctx.now});
+    ensure!(q.coverage_scope.is_none() || matches!(op, "issue" | "check"));
     if op == "issue" {
+        if let Some(scope) = q.coverage_scope {
+            live.coverage(&serde_json::from_value(scope.clone())?, ctx.head)?;
+            head["coverage_scope"] = scope;
+        }
         let conclusion = q.conclusion.context("conclusion")?;
         let mut bound = vec![];
         for a in q.premises.context("premises")? {
@@ -275,7 +217,11 @@ fn dispatch(live: &Native, q: Input) -> Result<(Value, u8)> {
     let mut raw = BTreeMap::new();
     let mut registered = false;
     for v in &q.records {
-        let (n, item) = parse(v, q.stored)?;
+        let (mut n, item) = parse(v, q.stored)?;
+        if let Some(scope) = &q.coverage_scope {
+            ensure!(n.receipt.coverage_scope.is_none());
+            n.receipt.coverage_scope = Some(serde_json::from_value(scope.clone())?);
+        }
         registered |= v.get("cursor_seq").is_some();
         raw.insert(n.receipt_id.clone(), item);
         ensure!(
@@ -334,32 +280,30 @@ fn dispatch(live: &Native, q: Input) -> Result<(Value, u8)> {
     }
     if op == "register" {
         ensure!(q.stored || nodes.is_empty(), "receipt_hash");
-        if let Some(t) = &q.target {
-            let id = identify(t, &nodes)?;
+        let replacing = q.target.as_ref().map(|t| identify(t, &nodes)).transpose()?;
+        if let Some(id) = &replacing {
             let mut seen = BTreeSet::new();
-            let mut pending = vec![&id];
+            let mut pending = vec![id];
             while let Some(k) = pending.pop() {
                 if seen.insert(k) {
                     let current = nodes.get(k).context("receipt_hash")?;
-                    ensure!(
-                        current
-                            .receipt
-                            .grants
-                            .iter()
-                            .all(|g| ctx.grants.contains(g)),
-                        "unauthorized_dependency"
-                    );
+                    let allowed = current
+                        .receipt
+                        .grants
+                        .iter()
+                        .all(|g| ctx.grants.contains(g));
+                    ensure!(allowed, "unauthorized_dependency");
                     pending.extend(&current.depends_on);
                 }
             }
         }
         let receipt = q.receipt.context("receipt")?;
-        let id = match q.target.as_ref() {
-            Some(t) => identify(t, &nodes)?,
+        let id = match replacing {
+            Some(id) => id,
             None => receipt["receipt_sha256"]
                 .as_str()
                 .context("receipt_hash")?
-                .to_string(),
+                .to_owned(),
         };
         let old = nodes.get(&id);
         ensure!(q.target.is_none() || old.is_some(), "receipt_hash");
@@ -404,17 +348,8 @@ fn dispatch(live: &Native, q: Input) -> Result<(Value, u8)> {
         single: op == "check",
         reopen: op == "reopen",
     };
-    let ev = dep::verify(
-        &ctx,
-        &nodes,
-        if write || mode.single {
-            None
-        } else {
-            floor.as_ref()
-        },
-        mode,
-        target.as_deref(),
-    )?;
+    let floor = floor.as_ref().filter(|_| !write && !mode.single);
+    let ev = dep::verify(&ctx, &nodes, floor, mode, target.as_deref())?;
     let mut rows = ev.rows;
     let mut code = rows.iter().map(dep::exit).max().unwrap_or(0);
     if write {
@@ -480,6 +415,10 @@ fn process(a: Args) -> Result<ExitCode> {
     io::stdin().take(MAX + 1).read_to_end(&mut buf)?;
     ensure!(buf.len() as u64 <= MAX);
     let WireValue(v) = serde_json::from_slice(&buf).context("invalid snapshot")?;
+    ensure!(
+        !matches!(a.command, Command::Execute) || v["op"] == "execute",
+        "authorization_mismatch"
+    );
     if v["protocol"] == 1
         && v["op"] == "coverage"
         && a.db == Path::new("-")
@@ -507,16 +446,17 @@ fn process(a: Args) -> Result<ExitCode> {
     }
     let (out, code) = dispatch(&live, q)?;
     ensure!(store.manifest(0)? == top, "snapshot changed");
-    println!("{out}");
+    disclose(&store, &top, out)?;
     Ok(ExitCode::from(code))
 }
 pub fn run(a: Args) -> ExitCode {
     process(a).unwrap_or_else(|e| {
         let message = e.to_string();
         let reason = match message.as_str() {
-            "waterline rollback" | "waterline_rollback" | "checkpoint rollback or divergence" => {
-                "waterline_rollback"
-            }
+            "waterline rollback"
+            | "waterline divergence"
+            | "waterline_rollback"
+            | "checkpoint rollback or divergence" => "waterline_rollback",
             "unauthorized_dependency"
             | "receipt_hash"
             | "dependency cycle"

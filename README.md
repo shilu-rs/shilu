@@ -17,7 +17,7 @@
 
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg?style=flat-square" alt="GNU AGPL-3.0-only"></a>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.4.0-10b981.svg?style=flat-square" alt="v0.4.0"></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.4.1-10b981.svg?style=flat-square" alt="v0.4.1"></a>
     <a href="#benchmarks"><img src="https://img.shields.io/badge/LongMemEval--S-95.2%25-0284c7.svg?style=flat-square" alt="LongMemEval-S 95.2%"></a>
     <a href="#benchmarks"><img src="https://img.shields.io/badge/write%20cost-%240%20%C2%B7%200%20tokens-b45309.svg?style=flat-square" alt="$0 write cost"></a>
   </p>
@@ -37,6 +37,12 @@
 </p>
 
 ---
+
+### What changed in v0.4.1
+
+Follow exact replies and threads in `read.db` v8, distinguish when an event happened from when it was observed, and read committed changes with `changes_since`. G5 can check both premises and coverage. A seven-field receipt shows which originals reached the reader and where bytes are missing. The [local evidence v1 adapter](docs/LOCAL_EVIDENCE_PROTOCOL.md) defaults to `thin`. This patch also hardens erasure recovery and speeds up verification, indexing, repeated reads and host sync.
+
+**Upgrading from v0.4.0?** Schema 7 needs no migration. Keep your database and current trust directory. Run `shilu verify`, `shilu index`, then `shilu doctor` with the same paths. For large stores, let the one-time index rebuild finish before switching MCP clients. [Release notes](CHANGELOG.md)
 
 ## Try it on your own history
 
@@ -58,10 +64,13 @@ irm https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.ps1 | 
 
 **Homebrew:** `brew install shilu-rs/tap/shilu` · Preview every change first with `shilu onboard --dry-run` · Remove cleanly anytime with `shilu uninstall`. See [docs/SETUP.md](docs/SETUP.md) for checksum pinning and manual setup.
 
-> **Don't want to open a terminal?** Paste this into Claude Code or Codex:
-> *"Install Shilu from github.com/shilu-rs/shilu, run `shilu onboard --dry-run` for me to review first, then wire up my local history."*
+> **Least-privilege default:** Newly wired hosts start with zero readable namespaces (`--allow ""`) so cloud models cannot accidentally read private history. Explicitly grant each host only the namespaces you want — for example:
+> `shilu connect --host codex --allow file,session` *(authorized text returned via MCP may leave this machine unless you verify your host model runs locally).*
 
-> **Once installed, restart your AI tool and test it on your real history:**
+> **Don't want to open a terminal?** Paste this into Claude Code or Codex:
+> *"Install Shilu from github.com/shilu-rs/shilu, run `shilu onboard --dry-run` for me to review first, then ask me which namespaces to grant each host."*
+
+> **After granting access and restarting your AI tool, test it on your real history:**
 > *"Search Shilu for a decision we made last week and quote my exact words."*
 
 ---

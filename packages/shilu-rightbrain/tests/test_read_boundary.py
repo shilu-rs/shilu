@@ -17,7 +17,7 @@ def digest(raw):
 
 
 def line(w):
-    return 'data=' + json.dumps(f'[stamp] w={w} (speaker) item{w}')
+    return 'data=' + json.dumps(f'[2024-01-02 (Tuesday)] w={w} (unknown) item{w}')
 
 
 class Host:

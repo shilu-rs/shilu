@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shilu-rightbrain"
-version = "0.4.0"
+version = "0.4.1"
 description = "Scoped evidence reading, projection and receipt checks for Shilu"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
@@ -16,3 +16,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[project.optional-dependencies]
+pdf = ["PyMuPDF>=1.24", "Pillow>=10"]

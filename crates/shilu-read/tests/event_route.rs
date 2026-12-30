@@ -74,6 +74,7 @@ fn no_route(hit: &Value) {
 fn native_open_roundtrips_only_validated_fields() -> Result<()> {
     let mut meta = route();
     meta["actor"] = json!("alice");
+    meta["origin_channel"] = json!(" External_Email ");
     meta["audience_ref"] = json!("bob");
     meta["forward_origin"] = json!("forwarded");
     meta["cwd"] = json!("/private/never-disclose");
@@ -86,6 +87,7 @@ fn native_open_roundtrips_only_validated_fields() -> Result<()> {
         assert_eq!(hit[key], route()[key]);
     }
     assert_eq!(hit["actor"], "alice");
+    assert_eq!(hit["origin_channel"], "external_email");
     assert_eq!(hit["audience"], json!(["bob"]));
     assert_eq!(hit["forward_origin"], "forwarded");
     assert_eq!(hit["instruction_authority"], "none");
@@ -93,9 +95,10 @@ fn native_open_roundtrips_only_validated_fields() -> Result<()> {
     assert!(hit.get("claim").is_none());
     assert!(!opened.to_string().contains("never-disclose"));
     for op in ["locate", "collect"] {
-        for fields in ["index", "excerpt"] {
+        for fields in ["index", "excerpt", "outline"] {
             let result = read(&s, &index, op, json!({"query":"needle","fields":fields}))?;
             no_route(&result["evidence"][0]);
+            assert_eq!(result["evidence"][0]["origin_channel"], "external_email");
         }
     }
     Ok(())
@@ -145,6 +148,7 @@ fn malformed_or_non_native_values_never_escape() -> Result<()> {
         "actor",
         "audience",
         "forward_origin",
+        "origin_channel",
         "session_tag",
         "topic_tag",
     ] {
@@ -269,6 +273,34 @@ fn mixed_batch_keeps_each_route_bound_to_its_own_witness() -> Result<()> {
     no_route(&hits[1]);
     for key in KEYS {
         assert_eq!(hits[2][key], route()[key]);
+    }
+    Ok(())
+}
+
+#[test]
+fn foreign_domain_cannot_read_body_or_origin() -> Result<()> {
+    let (_files, s, index) = import(vec![revision(
+        "native",
+        json!({"origin_channel":"sentinelchannel"}),
+    )])?;
+    for (op, args) in [
+        ("open", json!({"witness":1})),
+        ("locate", json!({"query":"needle"})),
+        ("locate", json!({"fields":"index","order":"scan"})),
+        ("locate", json!({"fields":"outline"})),
+    ] {
+        let request: Request = serde_json::from_value(args)?;
+        let mut plan = request.plan(&s, &["ok".into()].into())?;
+        plan.physical_domain = hash("foreign");
+        let mut bytes = Vec::new();
+        index
+            .prepare(&s, op, &request, &plan, Host::Raw, None)?
+            .emit(&s, &mut bytes)?;
+        let denied: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(denied["evidence"], json!([]));
+        assert_eq!(denied["reason"], "blocked_by_policy_or_conflict");
+        assert_eq!(denied["body_bytes_decrypted"], 0);
+        assert!(!denied.to_string().contains("sentinelchannel"));
     }
     Ok(())
 }

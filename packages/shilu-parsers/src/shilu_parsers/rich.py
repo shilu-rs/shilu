@@ -93,13 +93,10 @@ def _scalars(value):
         yield str(value)
 
 
-def _paragraphs(z, name, *, table_rows=False):
+def _paragraphs(z, name):
     stack = []
     paragraph = pending = 0
-    capture = table = False
-    header, row, cell = [], None, None
-    extras = []
-    used = 0
+    capture = False
     for op, tag, value in xml(z, name):
         if tag == "p" and op == "+":
             # Emit outer text before a text box, then resume its original number.
@@ -108,37 +105,9 @@ def _paragraphs(z, name, *, table_rows=False):
                 text = "".join(parts)
                 parts.clear()
                 pending -= len(text)
-                if cell is not None:
-                    cell.append(text.strip())
                 yield number, text
             paragraph += 1
             stack.append((paragraph, []))
-        elif tag == "tbl" and table_rows:
-            table = op == "+"
-            header, row, cell = [], None, None
-        elif tag == "tr" and table:
-            if op == "+":
-                row = []
-            elif row is not None:
-                if not header:
-                    header = row
-                elif len(row) == len(header) >= 2 and all(header):
-                    text = " | ".join(
-                        f"{k}: {v}" for k, v in zip(header, row, strict=True) if v
-                    )
-                    used += len(text) + 1
-                    if used > 500000:
-                        raise Boundary("text_cap")
-                    extras.append(text)
-                row = None
-        elif tag == "tc" and row is not None:
-            if op == "+":
-                cell = []
-            elif cell is not None:
-                row.append(" ".join(cell)[:512])
-                cell = None
-                if len(row) > 4096:
-                    raise Boundary("width_limit")
         elif tag == "t":
             capture = op == "+"
         elif stack and (
@@ -153,10 +122,7 @@ def _paragraphs(z, name, *, table_rows=False):
             number, parts = stack.pop()
             text = "".join(parts)
             pending -= len(text)
-            if cell is not None:
-                cell.append(text.strip())
             yield number, text
-    yield from enumerate(extras, paragraph + 1)
 
 
 def _chart(z, name):
@@ -195,13 +161,12 @@ def _chart(z, name):
                 fields[field][idx] = (previous + text)[:512]
             if tag == field and len(stack) == depth:
                 if field == "title" and text:
-                    yield "Chart title: " + text
+                    yield text
                 field = None
             if tag == "ser" and fields is not None:
-                title, cats, vals = (
-                    ", ".join(d[i] for i in sorted(d)) for d in fields.values()
-                )
-                yield f"Series: {title or 'Unnamed'} | Categories: {cats} | Values: {vals}"
+                for values in fields.values():
+                    for index in sorted(values):
+                        yield values[index]
                 fields = field = None
 
 
@@ -210,7 +175,10 @@ def _images(z, targets, out, coord):
         if "/media/" not in path or not path.lower().endswith(tuple(IMAGES)):
             continue
         entry = z.getinfo(path)
-        if not 10240 <= entry.file_size <= 4 * MIB or entry.compress_type not in (0, 8):
+        if entry.file_size < 64:
+            continue
+        if entry.file_size > 4 * MIB or entry.compress_type not in (0, 8):
+            out.issues.add("embedded_image_limit")
             continue
         visuals(
             out,
@@ -242,9 +210,7 @@ def _slides(z, out):
     for number, path in slides:
         coord = f"[Slide {number}]"
         targets = set(relations(z, path).values())
-        if not legacy or ordered is not None or len(slides) > 1:
-            out.add("text", coord, coord)
-        for _, line in _paragraphs(z, path, table_rows=True):
+        for _, line in _paragraphs(z, path):
             out.add("text", coord, line)
         for chart in sorted(
             p for p in targets if "/charts/" in p and p.endswith(".xml")

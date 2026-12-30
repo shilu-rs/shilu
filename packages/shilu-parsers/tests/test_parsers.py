@@ -94,6 +94,11 @@ def test_pdf_and_revision_jsonl(tmp_path):
     assert all(record["quote_sha256"] == record["private_meta"]["quote_sha256"] for record in records)
     envelope = json.loads(to_jsonl(result, source="sample.pdf"))
     assert envelope["records"][0]["family"] == "revision_chain"
+    assert envelope["mode"] == "document"
+    assert {row["logical"] for row in envelope["records"]} == {"sample.pdf"}
+    implicit = json.loads(to_jsonl(result))
+    assert implicit["source"].startswith("path:")
+    assert {r["logical"] for r in implicit["records"]} == {implicit["source"]}
 
 
 def test_ocr_backends_and_cache(tmp_path):

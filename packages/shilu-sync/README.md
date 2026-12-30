@@ -1,4 +1,6 @@
-# Shilu Sync
+# Shilu Sync (Deprecated)
+
+Deprecated ahead of v0.4.1. Existing installations remain supported for migration. Avoid new deployments.
 
 Python 3.12+. The separate `shilu-sync` executable and `python -m shilu_sync` have
 the same interface. The primary uses an existing Rust store and CLI. Satellites

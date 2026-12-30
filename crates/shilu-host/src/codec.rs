@@ -128,12 +128,8 @@ pub fn micros(s: &str) -> Option<i64> {
     if !s.is_ascii() || s.len() < 20 {
         return None;
     }
-    if &s[4..5] != "-"
-        || &s[7..8] != "-"
-        || !matches!(&s[10..11], "T" | " ")
-        || &s[13..14] != ":"
-        || &s[16..17] != ":"
-    {
+    let separators = [4, 7, 10, 13, 16].map(|i| s.as_bytes()[i]);
+    if !matches!(&separators, b"--T::" | b"-- ::") {
         return None;
     }
     let num = |i, n| {
@@ -154,21 +150,15 @@ pub fn micros(s: &str) -> Option<i64> {
         if i < 19 || a >= 24 || b >= 60 || s.as_bytes()[i + 3] != b':' {
             return None;
         }
-        (
-            i,
-            (a * 60 + b)
-                * match s.as_bytes()[i] {
-                    b'+' => 1,
-                    b'-' => -1,
-                    _ => return None,
-                },
-        )
+        let minutes = a * 60 + b;
+        let zone = match s.as_bytes()[i] {
+            b'+' => minutes,
+            b'-' => -minutes,
+            _ => return None,
+        };
+        (i, zone)
     };
     let f = if i == 19 { 0 } else { fraction(s[19..i].strip_prefix('.')?, 6)? };
-    Some(
-        (((year(y) - year(1970) + ms[..m - 1].iter().sum::<i64>() + d - 1) * 1440 + h * 60 + min - zone) * 60
-            + sec)
-            * 1000000
-            + f,
-    )
+    let days = year(y) - year(1970) + ms[..m - 1].iter().sum::<i64>() + d - 1;
+    Some(((days * 1440 + h * 60 + min - zone) * 60 + sec) * 1000000 + f)
 }

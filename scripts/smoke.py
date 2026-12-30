@@ -30,7 +30,7 @@ def smoke(binary, root):
     tag = clip.split("logical=")[1].strip()
     (root / "notes.md").write_text("Harbor picnic in June.", encoding="utf-8")
     assert "committed_s=2" in run("import", "notes.md")
-    line = json.dumps({"namespace": "file", "source": "log", "text": "Snow in Oslo."})
+    line = json.dumps({"namespace": "file", "source": "log", "text": "Snow in Oslo.", "private_meta": {"event_thread": "weather"}})
     receipt = json.loads(run("import", "--jsonl", "-", data=line))
     assert receipt["inserted"] == 1
     assert json.loads(run("import", "--jsonl", "-", data=line))["skipped_idempotent"] == 1
@@ -42,13 +42,7 @@ def smoke(binary, root):
 
     w = read("locate", "Orchid")[0]["w"]
     assert read("collect", "Oslo")[0]["w"] == receipt["witness_ids"][0]
-    pending = run("index", "--pending-vectors", "--vector-profile", "sample")
-    assert w in [json.loads(row)["witness_id"] for row in pending.splitlines()]
-    vector = [0.25, -0.75]
-    feed = json.dumps({"witness_id": w, "vector": vector})
-    result = run("index", "--vectors", "-", "--vector-profile", "sample", data=feed)
-    assert json.loads(result)["inserted"] == 1
-    assert read("locate", "--json", json.dumps({"vector": vector}))[0]["w"] == w
+    assert read("locate", "--json", '{"anchor_kind":"event_thread","anchor_value":"weather"}')[0]["w"] == receipt["witness_ids"][0]
     state = {"scope": "team", "subject": "Orchid", "key": "launch", "witness": w}
     action = json.loads(run("remember", "--json", json.dumps(state)))["action"]
     resolved = read("resolve", "Orchid", "--scope", "team", "--key", "launch")
@@ -68,7 +62,7 @@ def smoke(binary, root):
     run("index", "--rebuild")
     assert run("verify") == verified
     assert not read("locate", "Orchid")
-    print("PASS CLI, JSONL replay, external vectors, state, erasure, rebuild and verify")
+    print("PASS CLI, JSONL replay, anchors, state, erasure, rebuild and verify")
 
     calls = [
         ("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -180,6 +174,8 @@ def connectors(binary, root):
             assert json.loads(room.run([binary, *args[:args.index("serve")], "waterline",
                                         "--format", "json"]))["visible_units"] == 0
             room.rpc([str(binary), *args], client=host)
+            assert report("status")["status"] == "handshaken"
+            room.rpc([str(binary), *args], ("locate", {"query": "probe"}), client=host)
             assert report("status")["status"] == "connected_verified"
 
         assert connect("--dry-run")["config_changed"] and not list(home.iterdir())
@@ -218,7 +214,7 @@ def connectors(binary, root):
             return server["args"]
         assert argv(entry) == ["--db", str(home / ".shilu/canonical.db"),
                                  "--trust", str(home / ".shilu/trust"),
-                                 "--allow", "file,clip,obsidian,session,decisions,chatgpt,claude", "serve", "--stdio", "--mcp-text-only"]
+                                 "--allow", "", "serve", "--stdio", "--mcp-text-only"]
         handshake(argv(entry))
         connect("--allow-write", "--allow", "clip")
         args = argv(parse(path.read_text(encoding="utf-8"))[key]["shilu"])
@@ -238,7 +234,11 @@ def connectors(binary, root):
         assert not parse(path.read_text(encoding="utf-8")) and (skill is None or not skill.exists())
     host = "openclaw"
     manual = connect("--dry-run")
-    assert "chatgpt,claude" in manual["snippet"]["mcp"]["servers"]["shilu"]["args"][5]
+    assert manual["readable_namespaces"] == [] and manual["egress_disclosure"]["may_leave_device"] is True
+    assert manual["snippet"]["mcp"]["servers"]["shilu"]["args"][5] == ""
+    explicit = connect("--dry-run", "--allow", "chatgpt,claude")
+    assert explicit["readable_namespaces"] == ["chatgpt", "claude"]
+    assert "chatgpt,claude" in explicit["snippet"]["mcp"]["servers"]["shilu"]["args"][5]
     assert manual["cli_command"][:4] == ["openclaw", "mcp", "add", "shilu"]
     assert report("status")["connect"] == "cli_command" and "status" not in report("status")
     print("PASS eight automatic connectors and OpenClaw manual snippet")

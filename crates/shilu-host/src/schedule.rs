@@ -7,17 +7,35 @@ fn xml(s: &str) -> String {
 
 pub(crate) fn apply(ctx: &ContextPaths, install: bool) -> Result<()> {
     let suffix = &sha(ctx.db.as_os_str().as_encoded_bytes())[..12];
-    let argv = [
-        std::env::current_exe()?,
-        PathBuf::from("--db"),
-        ctx.db.clone(),
-        PathBuf::from("--trust"),
-        ctx.trust.clone(),
-        PathBuf::from("sync"),
-    ];
-    let args = argv.iter().map(|p| p.to_str().context("invalid path")).collect::<Result<Vec<_>>>()?;
+    let exe = std::env::current_exe()?;
+    fn path(p: &Path) -> Result<&str> {
+        p.to_str().context("invalid path")
+    }
+    let args = [path(&exe)?, "--db", path(&ctx.db)?, "--trust", path(&ctx.trust)?, "sync"];
     ensure!(args.iter().all(|s| !s.contains(['\n', '\r', '"'])));
     platform(ctx, suffix, &args, install)
+}
+#[cfg(unix)]
+fn legacy(dir: &Path, ext: &str, db: &str, labels: &mut BTreeSet<String>) -> Result<()> {
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    for item in dir.read_dir()? {
+        let p = item?.path();
+        let Some(name) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+        let legacy =
+            name.starts_with("shilu-sync-sources") || ext == "plist" && name.starts_with("com.shilu.sync-sources");
+        if legacy && p.extension().is_some_and(|e| e == ext) {
+            ensure!(!p.is_symlink());
+            let unit = fs::read_to_string(&p)?;
+            let found =
+                if ext == "plist" { unit.contains(&xml(db)) } else { unit.replace("%%", "%").contains(db) };
+            if found && unit.contains("sync_sources.py") {
+                labels.insert(name.into());
+            }
+        }
+    }
+    Ok(())
 }
 #[cfg(target_os = "macos")]
 fn platform(ctx: &ContextPaths, suffix: &str, args: &[&str], install: bool) -> Result<()> {
@@ -26,23 +44,7 @@ fn platform(ctx: &ContextPaths, suffix: &str, args: &[&str], install: bool) -> R
     let ctl = |a: &[&str]| Command::new("/bin/launchctl").args(a).output();
     let label = format!("com.shilu.native-sync.{suffix}");
     let mut labels = BTreeSet::from([label.clone(), format!("com.shilu.sync-sources.{suffix}")]);
-    if dir.try_exists()? {
-        for f in dir.read_dir()? {
-            let path = f?.path();
-            if path.extension().is_none_or(|e| e != "plist") {
-                continue;
-            }
-            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            if !name.starts_with("com.shilu.sync-sources") && !name.starts_with("shilu-sync-sources") {
-                continue;
-            }
-            ensure!(!path.is_symlink());
-            let s = fs::read_to_string(&path)?;
-            if s.contains(&xml(args[2])) && s.contains("sync_sources.py") {
-                labels.insert(name.into());
-            }
-        }
-    }
+    legacy(&dir, "plist", args[2], &mut labels)?;
     let loaded = |unit: &str| -> Result<bool> {
         let out = ctl(&["print", unit])?;
         ensure!(
@@ -82,20 +84,7 @@ fn platform(ctx: &ContextPaths, suffix: &str, args: &[&str], install: bool) -> R
     let ctl = |a: &[&str]| Command::new("systemctl").arg("--user").args(a).output();
     let label = format!("shilu-native-sync-{suffix}");
     let mut names = BTreeSet::from([label.clone(), format!("shilu-sync-sources-{suffix}")]);
-    if dir.try_exists()? {
-        for item in dir.read_dir()? {
-            let p = item?.path();
-            let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if !name.starts_with("shilu-sync-sources") || p.extension().is_none_or(|e| e != "service") {
-                continue;
-            }
-            ensure!(!p.is_symlink());
-            let unit = fs::read_to_string(&p)?;
-            if unit.contains("sync_sources.py") && unit.replace("%%", "%").contains(args[2]) {
-                names.insert(name.into());
-            }
-        }
-    }
+    legacy(&dir, "service", args[2], &mut names)?;
     let mut changed = false;
     for name in names {
         let timer = format!("{name}.timer");

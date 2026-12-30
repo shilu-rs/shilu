@@ -1,15 +1,14 @@
 use super::*;
+use read::documents::{self, Visitor};
 use std::collections::BTreeMap;
-fn shape(db: &Connection) -> Result<Vec<String>> {
-    Ok(db
-        .prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
 pub(crate) fn matches_schema(db: &Connection, sql: &str) -> Result<bool> {
     let reference = Connection::open_in_memory()?;
     reference.execute_batch(sql)?;
+    let shape = |db: &Connection| {
+        db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()
+    };
     Ok(shape(db)? == shape(&reference)?)
 }
 
@@ -20,22 +19,26 @@ fn canonical_shape(db: &Connection) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 pub(crate) fn schema(db: &Connection) -> Result<bool> {
-    let reference = Connection::open_in_memory()?;
-    reference.execute_batch(SCHEMA)?;
-    let actual = canonical_shape(db)?;
-    let enhanced = actual != canonical_shape(&reference)?;
-    if enhanced {
+    static EXPECTED: std::sync::OnceLock<[Vec<String>; 2]> = std::sync::OnceLock::new();
+    if EXPECTED.get().is_none() {
+        let reference = Connection::open_in_memory()?;
+        reference.execute_batch(SCHEMA)?;
+        let basic = canonical_shape(&reference)?;
         reference.execute_batch(PERF_INDEXES_V1)?;
+        let _ = EXPECTED.set([basic, canonical_shape(&reference)?]);
     }
+    let actual = canonical_shape(db)?;
+    let expected = EXPECTED.get().unwrap();
+    let enhanced = actual != expected[0];
     ensure!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 7
             && db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == 1397247031
-            && actual == canonical_shape(&reference)?,
+            && actual == expected[usize::from(enhanced)],
         "v7 schema mismatch"
     );
     Ok(enhanced)
 }
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Verified {
     pub seq: Id,
     pub root: Hash,
@@ -199,44 +202,53 @@ impl Store {
 
     /// Read-only full inspection under one consistent snapshot.
     pub fn verify(&self) -> Result<Verified> {
+        self.verify_with(None)
+    }
+    pub fn verify_with(&self, visit: Option<&mut Visitor<'_>>) -> Result<Verified> {
         let gate = std::fs::File::open(self.trust.dir.join("journal"))?;
         gate.lock_shared()?;
-        self.verify_snapshot(true)
+        self.verify_snapshot(true, visit)
     }
 
     /// Erasure must still be able to purge damaged or restored caches.
     pub(crate) fn verify_canonical(&self) -> Result<Verified> {
-        self.verify_snapshot(false)
+        self.verify_snapshot(false, None)
     }
 
-    fn verify_snapshot(&self, caches: bool) -> Result<Verified> {
+    fn verify_snapshot(
+        &self,
+        caches: bool,
+        mut visit: Option<&mut Visitor<'_>>,
+    ) -> Result<Verified> {
         let tx = self.db.unchecked_transaction()?;
+        let phase = |a, b| timing::span(if caches { a } else { b });
+        let stage = phase("integrity_ms", "verify_integrity_ms");
         schema(&tx)?;
         ensure!(
             tx.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
             "integrity_check"
         );
-        ensure!(
-            tx.prepare("PRAGMA foreign_key_check")?
-                .query([])?
-                .next()?
-                .is_none(),
-            "foreign key"
-        );
+        foreign_keys(&tx)?;
+        drop(stage);
+        let stage = phase("delta_ms", "verify_delta_ms");
         let mut h = identity(&tx, &self.trust)?;
         use std::io::{BufReader, Read};
-        let mut journal = BufReader::new(std::fs::File::open(self.trust.dir.join("journal"))?);
-        let mut pins = BufReader::new(std::fs::File::open(self.trust.dir.join("waterline"))?);
+        let reader =
+            |name: &str| std::fs::File::open(self.trust.dir.join(name)).map(BufReader::new);
+        let mut journal = reader("journal")?;
+        let mut pins = reader("waterline")?;
         let mut pin = [0; 32];
         pins.read_exact(&mut pin)?;
         ensure!(pin == hash(h.encode()), "genesis waterline");
         let mut erased = BTreeMap::new();
+        let mut statements = delta::statements(&tx, false)?;
+        let mut batch_delta = delta::stream(&mut statements, &[])?;
         let mut st = tx.prepare("SELECT * FROM batch ORDER BY s")?;
         let mut rows = st.query([])?;
         while let Some(row) = rows.next()? {
             let s = row.get::<_, Id>(0)?;
             ensure!(s == h.s + 1);
-            let t = delta(&tx, s)?;
+            let t = batch_delta(s)?;
             let op = row.get(2)?;
             ensure!(
                 t.count > 0
@@ -286,15 +298,20 @@ impl Store {
             ensure!(pin == hash(h.encode()), "waterline {s}");
         }
         self.trust.check_head(&h)?;
+        drop(stage);
+        let _decrypt = phase("decrypt_coverage_ms", "verify_decrypt_ms");
         let mut report = Verified {
             seq: h.s,
             root: h.root,
             bindings: tx.query_row("SELECT count(*) FROM binding", [], |r| r.get(0))?,
             ..Verified::default()
         };
+        let mut docs = tx.prepare(&documents::select("INDEXED BY witnesses_s", "w.s>?"))?;
+        let mut live = docs.query([0, h.s])?;
         let mut content = Merkle::default();
         let mut decoder = zstd::bulk::Decompressor::new()?;
         let mut units=tx.prepare("SELECT u,r,algorithm,status,destroyed_s,key_bytes IS NULL FROM unit LEFT JOIN unit_key USING(u) ORDER BY u")?;
+        let mut pieces = tx.prepare("SELECT 1 FROM piece WHERE u=?")?;
         let mut current = units.query([])?;
         let mut next = current.next()?;
         let mut revisions =
@@ -320,12 +337,7 @@ impl Store {
                             && row.get::<_, bool>(5)?,
                         "revived key"
                     );
-                    ensure!(
-                        !tx.query_row("SELECT EXISTS(SELECT 1 FROM piece WHERE u=?)", [u], |r| {
-                            r.get::<_, bool>(0)
-                        })?,
-                        "revived piece"
-                    );
+                    ensure!(!pieces.exists([u])?, "revived piece");
                     report.erased += 1;
                     partial = true;
                 } else {
@@ -341,10 +353,13 @@ impl Store {
                         .bytes(&hash(&opened.bytes))
                         .bytes(&hash(&opened.private));
                     content.push(&leaf.0);
+                    if let Some(f) = visit.as_deref_mut() {
+                        documents::verify_unit(&mut live, u, &opened, f)?;
+                    }
                     spans.extend(opened.ranges);
                     report.bytes += opened.bytes.len();
                     report.private_bytes += opened.private.len();
-                    report.quotes += opened.quotes;
+                    report.quotes += opened.quotes.len();
                     report.live += 1;
                 }
                 next = current.next()?;
@@ -364,7 +379,7 @@ impl Store {
             );
             report.revisions += 1;
         }
-        ensure!(next.is_none() && erased.is_empty());
+        ensure!(next.is_none() && erased.is_empty() && (visit.is_none() || live.next()?.is_none()));
         report.content_root = content.root();
         if caches {
             let path = database_path(Path::new(self.db.path().context("database path")?))?;

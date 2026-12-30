@@ -231,6 +231,32 @@ fn stdio_tool_policy_and_frame_recovery() {
             let props = |name: &str| {
                 &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"]["properties"]
             };
+            for name in ["locate", "collect", "open", "resolve"] {
+                for key in [
+                    "origin_channel",
+                    "authority_tier",
+                    "date_precision",
+                    "budget",
+                    "valid_at",
+                ] {
+                    assert!(props(name)[key].is_object());
+                }
+                for key in ["anchor_kind", "anchor_value"] {
+                    assert_eq!(props(name)[key].is_object(), name != "resolve");
+                }
+                if !write {
+                    for key in ["observed_us", "occurred_from"] {
+                        assert_eq!(props(name)[key]["type"], "integer");
+                    }
+                }
+            }
+            assert!(
+                props("locate")["order"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == "scan")
+            );
             for name in ["locate", "collect"] {
                 for key in ["subject", "key", "scope", "offset", "witness", "ranges"] {
                     assert!(props(name).get(key).is_none());

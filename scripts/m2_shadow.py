@@ -1,7 +1,6 @@
 """Run destructive M2 checks on fresh, private APFS clones only.
 
-The shadow, vector source and output paths are supplied by the operator.
-The only v6 reader is the ignored offline test in shilu/tests/shadow.rs.
+The shadow and output paths are supplied by the operator.
 """
 import concurrent.futures
 import os
@@ -13,20 +12,19 @@ import sys
 
 os.umask(0o077)
 repo = Path(__file__).resolve().parents[1]
-shadow, vectors, parent = (Path(x).resolve(strict=True) for x in sys.argv[1:])
+shadow, parent = (Path(x).resolve(strict=True) for x in sys.argv[1:])
 mount = next(p for p in parent.parents if os.path.ismount(p))
 volume = plistlib.loads(subprocess.check_output(["diskutil", "info", "-plist", mount]))
 if (volume["VolumeUUID"] != os.environ["M2_VOLUME_UUID"]
         or shutil.disk_usage(parent).free < 32 * 1024**3
-        or parent.name != "shilu-v7-m2-gates" or shadow.name != "shilu-v7-m1-shadow"
-        or vectors.name != "search.db" or vectors.parent in parent.parents):
+        or parent.name != "shilu-v7-m2-gates" or shadow.name != "shilu-v7-m1-shadow"):
     raise SystemExit("unexpected source, storage or output")
 if any(shadow.glob("canonical.db-*")):
     raise SystemExit("unstable source")
 e = parent / "measurements"
 e.mkdir()
 (e / "tmp").mkdir()
-os.environ.update(E=str(e), M=str(shadow), V=str(vectors), TMPDIR=str(e / "tmp"))
+os.environ.update(E=str(e), M=str(shadow), TMPDIR=str(e / "tmp"))
 
 
 def run(name, args, folder=None):
@@ -59,7 +57,6 @@ def scale():
 
 
 def erase():
-    gate("vectors", "run")
     gate("register", "run")
     clone(shadow / "ERASURE_PROOF.json", e / "ERASURE_PROOF.json")
     for case in ["pack", "repeat"]:
@@ -83,11 +80,9 @@ run("verify", [Path(os.environ.get("CARGO_TARGET_DIR", repo / "target")) / "rele
                e / "run/trust", "verify", "--proof", shadow / "MIGRATION_PROOF.json"])
 gate("seed", "run")
 clone(e / "run", e / "authorized")
-clone(e / "run", e / "g4")
 gate("authorize", "authorized")
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     tasks = [pool.submit(fn) for fn in [scale, erase, rebuild]]
-    tasks.append(pool.submit(gate, "gate04", "g4"))
     for task in tasks:
         task.result()
 print("completed destructive runs", flush=True)

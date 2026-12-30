@@ -1,6 +1,5 @@
 """Exact owner controls. A prefixed payload is never itself a session control."""
 import re
-
 _ON = {"开启无痕模式", "进入无痕模式", "开启无痕", "无痕模式", "本次无痕", "接下来无痕", "别读旧偏好也别记", "incognito on", "enable incognito"}
 _OFF = {"关闭无痕模式", "退出无痕模式", "关闭无痕", "退出无痕", "恢复正常记忆", "incognito off", "disable incognito"}
 _PREFIX = re.compile(r"^(?:本轮无痕|本次无痕|incognito)\s*[:：]\s*", re.I)
@@ -15,8 +14,7 @@ def strip_incognito_prefix(msg: str) -> tuple[bool, str]:
 
 def is_incognito_active(state, *, now_ns=None) -> bool:
     """The session policy persists. Only the shared-service lease may expire."""
-    return (isinstance(state, dict) and state.get("incognito") is True
-            and (now_ns is None or _leased(state, now_ns, 86400)))
+    return (isinstance(state, dict) and state.get("incognito") is True and (now_ns is None or _leased(state, now_ns, 86400)))
 
 def _leased(state, now_ns, seconds):
     stamp=state.get("saved_at_ns")
@@ -27,12 +25,3 @@ def private_lease(state, now_ns):
 
 def is_incognito_turn(msg, state=None) -> bool:
     return is_incognito_active(state) or control(msg) is True or strip_incognito_prefix(msg)[0]
-
-def private_span(active, content):
-    """A redacted or incomplete replay never infers an exit from assistant text."""
-    if isinstance(content, list):
-        content = "".join(v.get("text", "") for v in content if isinstance(v, dict))
-    if not isinstance(content, str):
-        return active
-    toggle = control(content)
-    return toggle if toggle is not None else active or strip_incognito_prefix(content)[0]

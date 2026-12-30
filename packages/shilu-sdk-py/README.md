@@ -2,7 +2,7 @@
 
 Python 3.10+. Use a verified distribution for your platform or build from this checkout.
 Supply the matching native executable explicitly unless its bundled version has been verified.
-For 0.4.0 record both package and native SHA-256, tag, commit and platform.
+For 0.4.1 record both package and native SHA-256, tag, commit and platform.
 Check `shilu --version` and `verify --dependencies` protocol 1 with a minimal PATH.
 The native release workflow does not distribute SDKs or optional platform packages.
 
@@ -58,11 +58,15 @@ readers receive the question and original text.
 
 `locate(query, **options)`, `open(witness, **options)` and
 `resolve(subject, scope=..., key=...)` return native JSON frames. Use
-`remember("Friday", subject="orchid", scope="team", key="release")` for an
-explicit decision. To supersede it, pass `witness=new["witness"]`,
+`confirm("Friday", subject="orchid", scope="team", key="release")` for an
+explicit Owner-approved decision. To supersede it, pass `witness=new["witness"]`,
 `op="SUPERSEDE"` and `target=old["action"]` with the same slot.
 Native `remember --json` uses process arguments. For sensitive text, prefer
-`ingest` over stdin and pass a witness ID to `remember`.
+`ingest` over stdin and pass a witness ID to `confirm`.
+
+Use `remember` for ordinary agent notes. Their authority is zero and they
+cannot authorize an action. Use `confirm` only after explicit Owner approval.
+The `diagnostics` property reports the binary, version, store and capabilities.
 
 ## Erasure
 

@@ -5,7 +5,7 @@ from hashlib import sha256
 
 import pytest
 
-from shilu_rightbrain import receipt_runtime as runtime
+from shilu_rightbrain import dependency_graph as runtime
 
 A = dict(scope="team", subject="orchid", key="release")
 B = dict(A, key="budget")

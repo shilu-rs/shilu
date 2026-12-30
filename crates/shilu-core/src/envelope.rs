@@ -92,8 +92,8 @@ pub fn relative(
 
 pub fn masked(bytes: &[u8], spans: &[Injection]) -> Vec<u8> {
     let mut v = bytes.to_vec();
-    for Injection(a, b, _) in spans {
-        v[*a..*b].fill(b' ');
+    for Injection(a, b, _) in relative(spans, 0, bytes.len()) {
+        v[a..b].fill(b' ');
     }
     v
 }

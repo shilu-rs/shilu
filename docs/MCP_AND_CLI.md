@@ -1,4 +1,4 @@
-# CLI and MCP reference · 0.4.0
+# CLI and MCP reference · 0.4.1
 
 Use `shilu onboard --dry-run --json` to preview detected hosts and history.
 [Native setup](SETUP.md) covers automatic configuration, manual registration
@@ -53,22 +53,53 @@ memory verify
 | `collect [QUERY]` | Search the same candidates with longer excerpts (768 bytes by default). |
 | `open [ID]` | Read a witness byte range (default length 1024) or window. |
 | `resolve [SUBJECT] [--scope S] [--key K]` | Return bound evidence or resolve a scoped key at the requested time. |
-| `remember --json OBJECT` | Record an action with an existing local witness or atomically capture text and act. |
-| `forget --logical TAG [--expected DIGEST] [--format json]` | Preview an erasure or irreversibly commit the matching plan. |
+| `remember [--agent] --json OBJECT` | Use `--agent` for an unconfirmed text note. Direct Owner actions require explicit approval. |
+| `export` | Read one scoped projection request from stdin. |
+| `execute` | Validate a specific [approved action](recipes/G5_GATEHOOKS.md) from stdin under the shared lock. |
+| `forget (--logical TAG or --witness W) [--expected DIGEST] [--format json]` | Preview an erasure or irreversibly commit the matching plan. |
 | `verify [--proof PATH]` | Inspect canonical integrity. Optionally check a signed proof against the live content root, chain root and public key. |
 | `verify --dependencies` | Stateless [dependency protocol 1](CROSS_HOST_INVALIDATION_PROTOCOL.md). For a complete store audit use plain `verify`. |
 | `index [--rebuild] [--recover]` | Sync or rebuild indexes, or finish a recognized signed erasure or append transition. |
 | `index --optimize-canonical` | Add the seven optional Schema 7 indexes. New stores already have them. Use `index --drop-extra-indexes` to return to the original schema. Neither operation changes the signed head. |
-| `index --pending-vectors [--limit N] [--vector-profile NAME]` | Bound the list of visible witnesses missing embeddings. |
-| `index --vectors PATH [--vector-profile NAME]` | Append externally encoded vectors from a file or stdin (`-`). |
 | `serve --stdio [--allow-write] [--mcp-text-only or --mcp-structured]` | Serve MCP over standard input and output. Write authority is opt-in. |
 
-The connector defaults to `file,clip,obsidian,session,decisions,chatgpt,claude`.
-Use `shilu connect --host codex --allow file,clip` for narrower access. Writes require opt-in.
-The native global `--allow` grant defaults to `file,clip`. It limits reads, vector
-access and supporting evidence for actions. Grant each import namespace explicitly on both ingestion and read commands. For example, use
+The connector defaults to empty (`--allow ""`, zero readable namespaces) so newly wired hosts do not read prior local history until explicitly authorized. `shilu onboard` grants newly wired hosts only explicit `--dir`/`--source` non-session namespaces (`file`, `obsidian`, `chatgpt`, `claude`) and preserves existing host restrictions. Grants cover each entire namespace (including prior imports), and authorized MCP reads may leave the machine when host model locality is unverified.
+Use `shilu connect --host codex --allow file,clip` to grant access explicitly. Writes require opt-in.
+The native global `--allow` grant defaults to `file,clip`. It limits reads and supporting evidence for actions. Grant each import namespace explicitly on both ingestion and read commands. For example, use
 `shilu --db "$work/canonical.db" --trust "$work/trust" --allow notes locate Orchid`
 to search only `notes`. Treat local CLI access as privileged.
+
+### Scoped metadata export
+
+Use a trusted caller with the same global `--allow` as the reader. The command
+accepts one JSON object on stdin. Unknown fields are refused. No query can
+supply SQL, request key material or fetch evidence text. Use `open` for quotes.
+
+```sh
+memory --allow file,clip export <<'JSON'
+{"op":"visibility","witnesses":[1,2,3]}
+JSON
+```
+
+Every response contains the store identity, signed head root, latest batch
+coordinates, `epoch` (last revocation v, zero before the first), `seq` (last
+batch s), `searchable_s` (current index sequence, zero if absent or stale),
+and `projection_sha256`. The digest covers the sorted grant set and canonical
+export response before adding the local index and host diagnostics. It is a
+cache identifier. Recheck the epoch before reuse. Run `verify` for a full audit.
+
+| op | Optional fields and result |
+| --- | --- |
+| `visibility` | Supply 1–1024 `witnesses`, a hex `logical` tag, or both for intersection. Rows include authorized witness, revision, unit and destruction coordinates. Missing and denied IDs both produce no row. |
+| `authority` | Filter by `scope`, `key`, `as_of` (inclusive batch sequence) and `valid_at` (UTC microseconds, default now). Erasure is always current. Inspect `heads` for conflict, challenge and incomplete history. Never authorize an action from this diagnostic output. |
+| `erasures` | Page after `after_epoch` with `limit` of 1–256 events, default 64. Advance to `next_epoch` even for an empty authorized page. Effects associate old IDs with the terminal proof and affected actions. |
+| `diagnostics` | Select a `client_name` and `allow_write` flag. Inspect the binary path, database binding, version, capabilities, capture pause marker and exact beacon. |
+
+`status --json` distinguishes a configured host from a completed MCP
+handshake and a successful first read. Each beacon belongs to one client name,
+canonical database path, signed store ID, sorted grant set and write flag.
+A missing client name cannot verify a configured host. Beacons are diagnostic
+and grant no access.
 
 ### Coverage and partial imports
 
@@ -142,9 +173,62 @@ memory resolve --json '{"subject":"Orchid","scope":"team","key":"launch","known_
   or `blocked_by_policy_or_conflict`. Conflict groups stay together. Check
   `conflict` and `unknown_after_erasure` before using an answer.
 
+### Structured retrieval and continuation
+
+`locate` and `collect` accept structured constraints in the same JSON request.
+
+```json
+{"query":"release changes","must_terms":["Orchid"],"must_phrases":["not approved"],"should_terms":["withdrawn"],"speaker_in":["user"],"time_basis":"occurred","time_mode":"filter","time_from":1700000000000000,"fields":"index","ranking_window":80,"limit":10}
+```
+
+- Every required entry must match an adjacent token sequence. CJK scalars
+  stay adjacent, punctuation separates tokens, and the unstemmed index
+  checks alphabetic forms. Use `open` to verify byte-exact spelling.
+  Put required entities and negations in these arrays even when they also
+  appear in the question. The free-text parser still considers 64 tokens.
+  The three arrays together allow 128 clauses and 16384 normalized bytes.
+  `should_terms` contribute alternatives without relaxing required entries.
+- `actor_in` and `speaker_in` are independent exact allowlists. Empty
+  allowlists match nothing. The time interval includes `time_from` and
+  excludes `time_to`. `time_basis` selects `observed`, `occurred` or
+  `effective` (occurrence with observation fallback). Missing clocks
+  fail a hard interval. Use `time_mode=filter` for a hard cut and
+  `boost` for a second ranking channel. `strict_time=true` always enforces
+  the cut. Scans and outlines have no relevance ranking. They filter
+  by default and retain out-of-window rows with explicit `boost`.
+- `latest_matching` keeps matching chunks of the newest matching revision
+  among candidates. `matched_with_head` also reports `head_matched` and
+  the available head coordinate. `all_revisions` preserves individual
+  matches. Legacy `revision_chain` can return the authorized current head
+  with `head_matched=false`, `matched_w` and `head_w`. Cite the actual match.
+- On ranked pages, `limit` controls delivery. `ranking_window` controls
+  recent ordering or the assistant diversity pass (1–512). For each
+  continuation send the same request with `cursor`, `next_start` as
+  `start` and `next_page_token` as `page_token`. The token binds the
+  snapshot, scope, query, filters, ranking window and position. Legacy
+  cursor-only requests still work with the default window.
+
 ### Verified ranges
 
 Use `memory open --json '{"ranges":[{"w":1,"offset":0,"length":6}]}'` for explicit witness-relative UTF-8 byte ranges. A request accepts 1–32 ranges. For query-centered windows, use `query` with `witness` or `witnesses`. Keep the query and grants fixed across pages and send the returned `cursor`, `next_start` as `start`, and `next_page_token` as `page_token`. Verify each part of a split quotation against its parent.
+
+A plain `open` starts with up to 1024 bytes. Follow each item's
+`next_offset` on the same witness and snapshot until `complete` is true.
+A final slice alone does not authenticate the whole quote. In Python,
+`shilu_rightbrain.open_verified(reader, w, quote_sha256=expected)`
+reopens a UTF-8 original from byte zero, checks progress, range hashes
+and the whole commitment, and returns the assembled row. It fails closed
+on masking, exclusion or a changed snapshot. A direct reader defaults
+to a 16 MiB ceiling. An existing session retains its tighter limits.
+
+Lexical projection version 8 indexes adjacent text across chunk seams
+without changing witness boundaries. Rebuild older disposable indexes
+before use. A seam match points to the right-hand witness. Use
+`open(witness=w, query=...)` to recover both authenticated ranges.
+
+For model-free checks, compare the native `read_sigma` receipt with the
+[local adapter](LOCAL_EVIDENCE_PROTOCOL.md) ledger. Only reopened originals
+can reach the reader. Inspect `unexplained_drop` for missing coordinates.
 
 ## Recording and retiring a decision
 
@@ -262,28 +346,54 @@ output only after successful exit.
   `skipped_idempotent`, flattened `witness_ids` and one `logical_tags` entry
   per unit. The two sequence fields distinguish committed and indexed data.
 
-## External vectors
+## Exact protocol links and clocks
 
 ```sh
-memory index --pending-vectors --vector-profile sample
-memory open 1
-printf '%s\n' '{"witness_id":1,"vector":[0.25,-0.75]}' |
-  memory index --vectors - --vector-profile sample
-memory locate --json '{"query":"launch","vector":[0.25,-0.75]}'
+memory locate --json '{"anchor_kind":"mail_thread","anchor_value":"<first@example.org>","known_at":12}'
+memory collect --json '{"anchor_kind":"event_thread","anchor_value":"launch-9","origin_channel":"chat"}'
+memory open --json '{"witness":7,"anchor_kind":"oa_workflow","anchor_value":"OA-7"}'
 ```
 
-The pending JSONL contains `witness_id`, `kind`, revision `start_byte` and
-`end_byte`, witness `offset` and `length`, and `revocation_epoch`. Read the
-authorized bytes with `open`, then encode locally or through your own provider.
-The numbers above only exercise the interface.
+Pass both strings or omit both. `locate` and `collect` can omit `query`.
+Supplying text intersects the exact filter with lexical search. `open`
+requires its usual witness, batch or ranges. Every requested witness must
+qualify. A shared key never expands the caller's namespace grants. Counts
+and candidate limits apply after filtering. Explicit `valid_at` on an
+anchor read requires a known occurrence start at or before that time and
+an absent or strictly later occurrence end. `known_at` bounds the commit
+sequence. Erasure always uses the current journal.
 
-Supply distinct IDs per batch and 1–65536 finite f32 components per vector.
-The first feed fixes dimension and profile (default `default`). Omission
-thereafter reuses the profile. Existing IDs are skipped. The receipt reports
-`inserted`, `skipped_idempotent` and `searchable_s`. Feed missing witnesses
-until pending output is empty. Run `index` if the text index lags. An empty
-feed can advance a vector manifest after erasure. A query requires a current
-manifest and compatible vector. Hybrid search uses reciprocal rank fusion.
+| Query kind | Indexed aliases and values |
+| --- | --- |
+| `content_sha256` | `artifact_sha256` shares this key. Both require 64 hex digits. |
+| `reply_to` | `local_reply_to`, `parent_svrid`, `svrid`, `local_id`, and the 64-hex `reply_to_sha256` and `message_sha256`. |
+| `mail_thread` | `thread`, `Message-ID`, `message_id`, `In-Reply-To`, `in_reply_to` and `References`. Preserve angle brackets. Header lists split on ASCII whitespace. |
+| `parent_r` | Positive decimal parent revision ID. Returns children. |
+| `family` | Literal family ID. Native family tags are computed separately for each granted namespace. Queries with `anchor_kind="family"` require `trust/blind` and are unavailable on read-only deployments that omit it. |
+| `oa_workflow` | `workflow_id` |
+| `event_thread` | `event_id` |
+
+The builder reads these fields from authenticated `private_meta`, including
+nested `context_meta` and `source_reference` objects. It accepts string or
+unsigned integer IDs and lists of them. IDs are trimmed and case-sensitive
+except for SHA-256 hex. Supply local IDs with a source-specific prefix when
+they can collide. The index stores digests and witness IDs. Responses omit
+raw private link values. Rebuild the disposable v8 projection with
+`index --rebuild`. The old text embedding feed and query option are retired.
+
+All four reads accept exact `origin_channel`, `authority_tier` and
+`date_precision` string filters and integer `occurred_from` and `observed_us`
+filters. The default read-only MCP list advertises both integer fields.
+The write-enabled discovery frame omits those two fields for space.
+The runtime accepts both in either mode. `authority_tier` describes source
+metadata and grants no authority. A keyed `resolve` result stays indivisible.
+Event precision is `second`, `day` or `unknown`. Missing occurrence time
+stays absent even when observation time is available. Compact index rows
+omit unknown tiers and omit precision for undated events. For strict event
+windows use `time_basis="occurred"` with `time_mode="filter"`.
+Scan and outline may retry one transient lock or snapshot change with the
+same byte budget. The retry requires a verified prefix and unchanged
+revocation epoch. A second conflict fails closed.
 
 ## MCP over stdio
 
@@ -300,7 +410,7 @@ the newline. Notifications have no response. The server also accepts `ping`.
 
 The default tools are `locate`, `resolve`, `collect` and `open`. Their
 arguments follow the read fields above. Use `tools/list` for advertised
-schemas and CLI JSON for large vectors. Initialization guidance and tool
+schemas. Initialization guidance and tool
 schemas are static for each write mode.
 
 Use `collect` for direct context (default 768-byte excerpts). For exact wording,
@@ -345,6 +455,16 @@ memory forget --logical "$tag"
 memory forget --logical "$tag" --expected "$digest"
 memory verify
 ```
+
+For a single witness use `memory forget --witness 42 --format json`. Review
+`retired_action_ids` and repeat the same selector with `--expected` and the
+preview digest. Switching selectors, including two siblings in one unit,
+invalidates the plan. The original unit key and all its original witness IDs
+are destroyed. Disjoint siblings receive fresh keys and witness IDs in a child
+revision in the same transaction. They retain quote bytes and time coordinates.
+Private metadata, bindings and authority are discarded. An overlapping sibling
+blocks the operation. The dependency closure and managed caches are purged.
+Use logical erasure to cover the entire document history.
 
 Confirmation is irreversible. If interrupted, `memory index --recover` may
 complete a recognized signed erasure or append transition. Run `memory verify`

@@ -8,11 +8,9 @@ from copy import copy
 
 import pytest
 
-from shilu_rightbrain.memo import MemoClient
 from shilu_rightbrain.packetizer import assemble_evidence_packet
 from shilu_rightbrain.query import execute_query
-from shilu_rightbrain.signals import EventSignal, SignalEngine, live_original
-from shilu_rightbrain.turn_zero import Preference, render_prefix
+from shilu_rightbrain._primitives import live_original
 
 
 class Host:
@@ -42,9 +40,9 @@ def test_erased_head_cannot_restore_a_predecessor_directly_or_through_a_memo(sto
     store.client.seal("1a" * 32, "fact", [first, 2], "catalog estimate 100")
 
     def catalog():
-        return execute_query(host, "why catalog", memo_client=store.client, episode_mode="full")
+        return execute_query(host, "why catalog")
 
-    assert catalog()["derived_cards"]
+    assert not catalog()["derived_cards"]
     latest = ingest(store, "tariff", "revised rate 200", logical="new", version="2",
                     auto_parent=True, private_meta=chain)
     assert not live_original(store.evidence(first))
@@ -62,22 +60,8 @@ def test_erased_head_cannot_restore_a_predecessor_directly_or_through_a_memo(sto
         assert direct["unknown_after_erasure"] and not direct["witnesses"]
         indirect = catalog()
         assert indirect["left_witnesses"] and not indirect["derived_cards"]
-        assert indirect["unknown_after_erasure"] and "100" not in indirect["packet"]
+        assert "100" not in indirect["packet"]
         store.run("index", "--rebuild")
-
-
-@pytest.mark.parametrize("kind", [3, 4])
-def test_old_memo_backed_by_non_primary_open_is_ineligible(store, monkeypatch, kind):
-    # Simulate an old memo view independently of the store's current seal policy.
-    w = ingest(store, "nav", "navigation marker", kind=kind)
-    row = store.evidence(w)
-    ingest(store, "anchor", "catalog " + "context " * 300)
-    proof = [{"w": w, "quote_sha256": row["quote_sha256"]}]
-    item = dict(memo_id=42, result_kind="fact", derived=True, instruction_authority="none",
-                text="catalog obsolete note", proof=proof)
-    monkeypatch.setattr(MemoClient, "view", lambda *a, **k: {"items": [item]})
-    result = execute_query(Host(store), "why catalog", memo_client=store.client, episode_mode="full")
-    assert result["left_witnesses"] and not result["derived_cards"]
 
 
 def restored_store(store, backup, root):
@@ -92,25 +76,6 @@ def restored_store(store, backup, root):
     shutil.copy(backup, restored.db)
     restored.client = restored.scoped("public", "work")
     return restored
-
-
-def untrusted_cannot_offer_or_set_preferences(store, original):
-    w, digest, stamp = original["w"], original["quote_sha256"], original["observed_us"]
-    event = EventSignal("commitment", "owner", "work", "catalog", "external", stamp, w, digest,
-                        "owner", "self", "direct", 1, due_us=stamp + 10)
-    pref = Preference("language", "zh", "confirmed", "owner", "work", w, digest, "format")
-    calls = []
-
-    def reopen(w):
-        calls.append(w)
-        rows = Host(store).internal("open", witness=w)["evidence"]
-        return rows[0] if rows else None
-
-    engine = SignalEngine(store.db.parent / "local" / "offers")
-    assert engine.offer([event], now_us=stamp + 1, scope="work", topic="catalog", session_id="new",
-                        turn_index=0, open_witness=reopen) == []
-    assert render_prefix([pref], scope="work", open_witness=reopen) == ""
-    assert calls == [w, w]
 
 
 def decode(line):
@@ -140,7 +105,6 @@ def test_external_data_is_quoted_inert_and_erased_across_restore(store, tmp_path
     assert original["instruction_authority"] == "none" and original["action"] is None
     assert live_original(original) and original["forward_origin"] == source
     assert "direct" not in original and "authority_confirmed" not in original
-    untrusted_cannot_offer_or_set_preferences(store, original)
 
     packet = execute_query(Host(store), "language")
     selected, = packet["left_witnesses"]
@@ -164,8 +128,7 @@ def test_external_data_is_quoted_inert_and_erased_across_restore(store, tmp_path
         host = Host(current)
         assert not host.internal("open", witness=w)["evidence"]
         assert not current.client.view("language")["items"]
-        assert not execute_query(host, "why language", memo_client=current.client)["witnesses"]
-        untrusted_cannot_offer_or_set_preferences(current, original)
+        assert not execute_query(host, "why language")["witnesses"]
         assert current.evidence(1)["text"] == "synthetic source 1"
 
 
@@ -181,7 +144,6 @@ def test_invalid_neighbor_cannot_supply_a_duplicate_or_dependent_card(invalid):
     card = dict(text="dependent", supporting_ws=[1, 2])
     result = assemble_evidence_packet("anchor", [dict(anchor, neighbors=[bad]), duplicate], [card])
     assert [row["w"] for row in result["witnesses"]] == [1]
-
 
 
 def test_framing_survives_utf8_and_escape_boundaries_without_changing_evidence():
@@ -200,7 +162,7 @@ def test_framing_survives_utf8_and_escape_boundaries_without_changing_evidence()
         assert budget["left_bytes"] + budget["derived_bytes"] == sum(len(line.encode()) for line in lines)
         if lines:
             assert result["left_witnesses"][0]["text"] == text
-    assert result["derived_cards"] and row["instruction_authority"] == "explicit"
+    assert not result["derived_cards"] and row["instruction_authority"] == "explicit"
 
 
 def test_open_rejects_stale_probe_and_neighbor_even_when_index_omits_flags(store):

@@ -75,59 +75,26 @@ fn domain(store: &Store, trust: &Path, head: &ProjectionManifest, opts: &Options
     Ok(json!({"blind_checked":blind.is_some(),"pinned":opts.expected_domain.is_some()}))
 }
 
-// pending streams one JSONL record per visible, uncovered witness. Retain no coordinates.
-#[derive(Default)]
-struct Rows(usize);
-impl Write for Rows {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 += buf.iter().filter(|&&b| b == b'\n').count();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 fn projection(
     dir: &Path,
     store: &Store,
     plan: &ReadPlan,
     head: &ProjectionManifest,
-    quotes: usize,
 ) -> Result<Value> {
     if let Some(stat) = metadata(dir)? {
         ensure!(stat.is_dir());
+    }
+    // A crash may leave v8 published before legacy cache cleanup finishes.
+    for name in ["vector", ".vector.retired"] {
+        ensure!(metadata(&dir.join(name))?.is_none());
     }
     if !database(&dir.join("read.db"))? {
         ensure!(head.input_seq == 0);
         return Ok(json!("empty_store"));
     }
-    // Unlike Index::open this probe opens read.db strictly read-only, compares
-    // the complete manifest, validates registered vector metadata and reads doc.
-    let vector = dir.join("vector");
-    if let Some(stat) = metadata(&vector)? {
-        ensure!(stat.is_dir());
-    }
-    if let Some(stat) = metadata(&vector.join("manifest"))? {
-        // A vector feed suppresses covered IDs, so this is not a doc census.
-        ensure!(stat.is_file());
-        vector::pending(dir, store, plan, None, Some(1), &mut io::sink())?;
-        return Ok(json!("manifest_and_vector_metadata"));
-    }
-    let mut rows = Rows::default();
-    vector::pending(dir, store, plan, None, None, &mut rows)?;
-    if rows.0 != quotes {
-        // Missing records may simply be outside this host's grants.
-        let mut expected = 0;
-        store.documents(0, head.input_seq, |doc| {
-            if doc.access == plan.capability && plan.namespaces.contains(doc.ns) {
-                expected += 1;
-            }
-            Ok(())
-        })?;
-        ensure!(expected == rows.0);
-    }
+    let reader = Index::open_reader(dir)?;
+    ensure!(reader.current_reader(store)?);
+    reader.check_visible_counts(store, plan)?;
     Ok(json!("current"))
 }
 
@@ -237,8 +204,8 @@ fn inspect(db: &Path, trust: &Path, grants: Names, opts: Options) -> Outcome<()>
     )?;
     let projection = check(
         "projection",
-        "Check read.db and vector metadata, then run index --rebuild separately if stale",
-        projection(&location(db), &store, &plan, &head, verified.quotes),
+        "Check read.db, then run index --rebuild separately if stale",
+        projection(&location(db), &store, &plan, &head),
     )?;
     let memo = check(
         "memo",
@@ -246,7 +213,7 @@ fn inspect(db: &Path, trust: &Path, grants: Names, opts: Options) -> Outcome<()>
         memo(&sealed, &store, &plan, &opts),
     )?;
     let report = json!({
-        "ok":true,"encryption_posture":{"key_location":"same_file","backup_encryption_recommended":true},"extensions":shilu_host::profile::extensions(), "binding":"ok", "integrity":"ok", "domain":domain,
+        "ok":true,"encryption_posture":{"key_location":shilu_store::KEY_LOCATION,"backup_encryption_recommended":true},"extensions":shilu_host::profile::extensions(), "binding":"ok", "integrity":"ok", "domain":domain,
         "waterline":verified.seq, "bindings":verified.bindings, "live":verified.live,
         "erasure":{"epoch":head.revocation_epoch, "erased":erased},
         "projection":projection, "memo":memo,
@@ -269,7 +236,7 @@ const CHANGED: Failure = Failure {
 
 pub(crate) fn run(db: &Path, trust: &Path, grants: Names, opts: Options) -> Result<ExitCode> {
     if let Err(f) = inspect(db, trust, grants, opts) {
-        let report = json!({"ok":false,"encryption_posture":{"key_location":"same_file","backup_encryption_recommended":true},"extensions":shilu_host::profile::extensions(),"check":f.check,"action":f.action});
+        let report = json!({"ok":false,"encryption_posture":{"key_location":shilu_store::KEY_LOCATION,"backup_encryption_recommended":true},"extensions":shilu_host::profile::extensions(),"check":f.check,"action":f.action});
         writeln!(io::stdout().lock(), "{report}")?;
         return Ok(ExitCode::FAILURE);
     }

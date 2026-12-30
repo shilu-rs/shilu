@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shilu-sync"
-version = "0.4.0"
-description = "Single-primary encrypted Shilu synchronization"
+version = "0.4.1"
+description = "Deprecated. Single-primary encrypted Shilu synchronization"
 requires-python = ">=3.12"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]

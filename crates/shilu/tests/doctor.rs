@@ -247,24 +247,6 @@ fn read_drift_corruption_and_external_rebuild() {
 }
 
 #[test]
-fn vector_coverage_is_not_missing_evidence_but_foreign_metadata_is_rejected() {
-    let f = Fixture::seeded();
-    f.setup(
-        &["index", "--vectors", "-"],
-        r#"{"witness_id":1,"vector":[1,2]}"#,
-    );
-    assert_eq!(f.ok()["projection"], "manifest_and_vector_metadata");
-    let path = f.0.join("canonical.db.read/vector/manifest");
-    let original = fs::read(&path).unwrap();
-    let mut manifest: Value = serde_json::from_slice(&original).unwrap();
-    manifest["domain"] = json!(vec![0; 32]);
-    fs::write(&path, manifest.to_string()).unwrap();
-    f.fail("projection");
-    fs::write(&path, original).unwrap();
-    f.ok();
-}
-
-#[test]
 fn refuses_wal_and_rollback_sidecars_without_touching_them() {
     let f = Fixture::seeded();
     f.seal();

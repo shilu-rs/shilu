@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 from .streams import MIB, Boundary, Corrupt, archive, member_bytes, rewind_fd, verify
 
-IMAGES = {".png", ".jpg", ".jpeg", ".heic", ".webp", ".tiff", ".bmp"}
+IMAGES = {".png", ".jpg", ".jpeg", ".heic", ".webp", ".tiff", ".tif", ".bmp"}
 VIDEO = {".mov", ".mp4", ".mkv", ".webm", ".avi"}
 MEDIA = VIDEO | {".m4a", ".mp3", ".wav", ".flac", ".ogg", ".aac"}
 

@@ -147,6 +147,11 @@ class Service:
             )
             with self.primary.writer_gate(), readonly(self.primary.path) as db:
                 reply, current = self._respond(state, db, peer, nonce, request)
+                # Preserve the existing cleanup sequence across upgrades. Wire
+                # epochs count revocations, while cleaned_s is a batch anchor.
+                cleaned_through = db.execute(
+                    "SELECT s FROM revocation WHERE v=?", (current,)
+                ).fetchone()[0] if current else 0
             if self.post_forget is not None:
                 # Rust can commit before a timeout, crash or callback failure.
                 # Reconcile all revocations on the next request, even a purge
@@ -154,13 +159,13 @@ class Service:
                 (cleaned,) = state.execute(
                     "SELECT cleaned_s FROM binding WHERE id=1"
                 ).fetchone()
-                require(current >= cleaned)
-                if current > cleaned:
+                require(cleaned_through >= cleaned)
+                if cleaned_through > cleaned:
                     outcome = self.post_forget()
                     if outcome is False or inspect.isawaitable(outcome):
                         raise RuntimeError("post-forget cleanup incomplete")
                     state.execute(
-                        "UPDATE binding SET cleaned_s=? WHERE id=1", (current,)
+                        "UPDATE binding SET cleaned_s=? WHERE id=1", (cleaned_through,)
                     )
             return reply
 

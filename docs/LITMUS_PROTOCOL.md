@@ -4,18 +4,12 @@ Run disposable, synthetic fixtures through a persistent UTF-8 JSONL process.
 Adapters receive the same scenarios with adapter-specific IDs. An unsupported operation can stop an axis. The grader has no database access.
 
 ```sh
-shilu-cli litmus --adapter shilu --binary target/release/shilu --compare markdown --format json
-shilu-cli litmus --adapter summary-cache --compare cmd:./my-adapter
-shilu-cli litmus --adapter mem0 --adapter-cmd '["python3","bridge.py","mem0"]'
-shilu-cli litmus --adapter 'cmd:["python3","bridge.py","custom"]' --format markdown
+python3 scripts/litmus_benchmark.py target/release/shilu
+python3 scripts/litmus_10q.py --binary target/release/shilu
 ```
 
-`mem0`, `zep` and `hindsight` are labels for a bridge **you supply**.
-Map the operations to a disposable collection in your engine and report unsupported
-capabilities explicitly. One named bridge per invocation may use `--adapter-cmd`.
-Use `cmd:` for a second. Supply one executable or a JSON array of nonempty argv
-strings. The runner uses no shell. Only run trusted programs. External adapters
-inherit the environment and may use services or incur costs. Built-ins are offline.
+The following contract describes external adapters. Keep each adapter in a
+disposable collection and report unsupported capabilities explicitly.
 
 ## Wire contract
 

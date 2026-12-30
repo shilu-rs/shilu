@@ -6,7 +6,7 @@ from hashlib import sha256
 import pytest
 from shilu_rightbrain.query import EvidenceChanged
 from shilu_rightbrain.read_first import read_full
-from shilu_rightbrain.signals import live_original
+from shilu_rightbrain._primitives import live_original
 from test_agentic import NOW, Host, seed
 
 

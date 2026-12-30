@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 
 const LIMIT: u64 = 64 << 20;
-const DOCS: &str = "pdf pptx docx xlsx ppt doc xls png jpg jpeg gif webp heic tif tiff bmp svg rtf odt epub";
+const PARSERS: &str = "pdf docx pptx csv tsv xlsx jpg jpeg png webp heic tiff tif bmp";
+const DOCS: &str =
+    "pdf pptx docx xlsx csv tsv ppt doc xls png jpg jpeg gif webp heic tif tiff bmp svg rtf odt epub";
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Counts {
@@ -12,11 +14,17 @@ pub struct Counts {
     pub symlink: usize,
     pub sensitive_name: usize,
     pub unsupported_doc: BTreeMap<String, usize>,
+    pub parser_gaps: BTreeMap<String, usize>,
     pub unsupported_encoding: usize,
     pub locked_busy: usize,
     pub external_memory: usize,
     pub missing_from_disk: usize,
     pub omitted_attachments: usize,
+    pub chatgpt_omitted_branch_nodes: usize,
+    pub chatgpt_conversations_with_omitted_branches: usize,
+    pub chatgpt_single_branch_conversations: usize,
+    pub chatgpt_inferred_single_leaf_conversations: usize,
+    pub chatgpt_invalid_selection: usize,
     pub errors: usize,
     pub scanned: usize,
     pub imported: usize,
@@ -26,6 +34,17 @@ pub struct Counts {
     pub status: String,
     pub needs_parsers_hint: bool,
 }
+impl Counts {
+    fn gpt_mut(&mut self) -> [(&'static str, &mut usize); 5] {
+        [
+            ("chatgpt_omitted_branch_nodes", &mut self.chatgpt_omitted_branch_nodes),
+            ("chatgpt_conversations_with_omitted_branches", &mut self.chatgpt_conversations_with_omitted_branches),
+            ("chatgpt_single_branch_conversations", &mut self.chatgpt_single_branch_conversations),
+            ("chatgpt_inferred_single_leaf_conversations", &mut self.chatgpt_inferred_single_leaf_conversations),
+            ("chatgpt_invalid_selection", &mut self.chatgpt_invalid_selection),
+        ]
+    }
+}
 fn sensitive(s: &str) -> bool {
     ["credential", "secret", ".env", "id_rsa", "id_ed25519", "id_ecdsa", "private_key", "private-key"]
         .iter()
@@ -34,17 +53,16 @@ fn sensitive(s: &str) -> bool {
 }
 pub fn memory(p: &Path) -> bool {
     let names = p.iter().map(|s| s.to_string_lossy().to_ascii_lowercase()).collect::<Vec<_>>();
-    names.iter().any(|s| {
-        matches!(
-            s.as_str(),
-            "memory.md"
-                | "memories.json"
-                | "conversations_memory"
-                | "project_memories"
-                | "project_memories.json"
-                | "conversations_memory.json"
-        )
-    }) || names.last().is_some_and(|n| n == "user.md") && names.iter().any(|n| n == "memories")
+    let files = [
+        "memory.md",
+        "memories.json",
+        "conversations_memory",
+        "project_memories",
+        "project_memories.json",
+        "conversations_memory.json",
+    ];
+    names.iter().any(|s| files.contains(&s.as_str()))
+        || names.last().is_some_and(|n| n == "user.md") && names.iter().any(|n| n == "memories")
         || names.windows(2).any(|w| w == [".claude", "projects"]) && names.iter().any(|s| s == "memory")
 }
 fn cloud(m: &fs::Metadata) -> bool {
@@ -67,6 +85,9 @@ fn cloud(m: &fs::Metadata) -> bool {
 fn mark(m: &fs::Metadata, _f: &fs::File) -> Result<Value> {
     let mut v =
         json!({"size":m.len(),"mtime_ns":m.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64});
+    v["birth"] = json!(
+        m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_nanos() as u64)
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -81,42 +102,16 @@ fn mark(m: &fs::Metadata, _f: &fs::File) -> Result<Value> {
         use windows_sys::Win32::Storage::FileSystem::*;
         let mut i = BY_HANDLE_FILE_INFORMATION::default();
         ensure!(unsafe { GetFileInformationByHandle(_f.as_raw_handle(), &mut i) } != 0 && i.nNumberOfLinks == 1);
+        v["dev"] = json!(i.dwVolumeSerialNumber);
         v["file_index"] = json!((u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow));
     }
     Ok(v)
 }
-fn read(p: &Path, m: &fs::Metadata) -> Result<(Vec<u8>, Value)> {
-    let mut o = fs::OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        o.custom_flags(0x00200000);
-    }
-    let f = o.read(true).open(p)?;
-    let mut v = mark(m, &f)?;
-    ensure!(v == mark(&f.metadata()?, &f)?);
-    let mut bytes = vec![];
-    (&f).take(LIMIT + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 == m.len() && mark(&f.metadata()?, &f)? == v && mark(&p.symlink_metadata()?, &f)? == v
-    );
-    v["sha256"] = json!(sha(&bytes));
-    Ok((bytes, v))
-}
 pub fn decode_text(b: &[u8]) -> Result<String> {
     if b.starts_with(&[255, 254]) || b.starts_with(&[254, 255]) {
         ensure!(b.len().is_multiple_of(2));
-        let words = b[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|p| if b[0] == 255 { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) })
-            .collect::<Vec<_>>();
+        let decode = if b[0] == 255 { u16::from_le_bytes } else { u16::from_be_bytes };
+        let words = b[2..].as_chunks::<2>().0.iter().copied().map(decode).collect::<Vec<_>>();
         return Ok(String::from_utf16(&words)?);
     }
     ensure!(!b.contains(&0));
@@ -133,15 +128,12 @@ pub fn note(path: &str, s: &str, vault: bool) -> Value {
             if let Some((k, v)) = line.split_once(':')
                 && matches!(k.trim(), "tags" | "aliases" | "date")
             {
-                let v = v.trim().trim_matches(['\'', '"']);
+                fn trim(v: &str) -> &str {
+                    v.trim().trim_matches(['\'', '"'])
+                }
+                let v = trim(v);
                 meta[k.trim()] = if v.starts_with('[') && v.ends_with(']') {
-                    json!(
-                        v[1..v.len() - 1]
-                            .split(',')
-                            .map(|t| t.trim().trim_matches(['\'', '"']))
-                            .filter(|t| !t.is_empty())
-                            .collect::<Vec<_>>()
-                    )
+                    json!(v[1..v.len() - 1].split(',').map(trim).filter(|t| !t.is_empty()).collect::<Vec<_>>())
                 } else {
                     json!(v)
                 };
@@ -154,10 +146,8 @@ pub fn note(path: &str, s: &str, vault: bool) -> Value {
             let (target, label) = link.split_once('|').unwrap_or((link, ""));
             let target = target.split('#').next().unwrap();
             if !target.is_empty() {
-                meta["wikilinks"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"target":target,"label":if label.is_empty(){target}else{label}}))
+                let label = if label.is_empty() { target } else { label };
+                meta["wikilinks"].as_array_mut().unwrap().push(json!({"target":target,"label":label}))
             }
         }
     }
@@ -187,7 +177,7 @@ fn generation(p: &Path) -> Option<u32> {
 }
 fn archive(kind: &str, raw: &[u8], c: &mut Counts) -> Result<Vec<Vec<u8>>> {
     let prior = c.external_memory;
-    let (mut files, skipped) = zip::entries_matching(raw, |name| {
+    let (files, skipped) = zip::entries_matching(raw, |name| {
         if kind == "deepseek-harness" {
             !name.contains('/') && generation(Path::new(name)).is_some()
         } else {
@@ -199,13 +189,8 @@ fn archive(kind: &str, raw: &[u8], c: &mut Counts) -> Result<Vec<Vec<u8>>> {
         if memory(Path::new(&name)) { c.external_memory += 1 } else { c.ignored += 1 }
     }
     if kind == "deepseek-harness" {
-        let k = files
-            .keys()
-            .filter(|k| !k.contains('/') && generation(Path::new(k)).is_some())
-            .max_by_key(|k| generation(Path::new(k)))
-            .context("main log")?
-            .clone();
-        chunks.push(files.remove(&k).unwrap())
+        let (_, log) = files.into_iter().max_by_key(|(k, _)| generation(Path::new(k))).context("main log")?;
+        chunks.push(log)
     } else {
         for (k, bytes) in files {
             let p = Path::new(&k);
@@ -215,221 +200,154 @@ fn archive(kind: &str, raw: &[u8], c: &mut Counts) -> Result<Vec<Vec<u8>>> {
     ensure!(!chunks.is_empty() || c.external_memory != prior, "no conversations");
     Ok(chunks)
 }
-struct Scan<'a> {
-    port: &'a mut dyn KernelPort,
-    kind: &'a str,
-    scope: String,
-    store: &'a [u8],
-    cursor: &'a mut Value,
-    excluded: &'a BTreeSet<String>,
-    policy: &'a Value,
-    seen: BTreeSet<String>,
-    c: &'a mut Counts,
-    dry: bool,
-    pause: PathBuf,
-}
-fn key(store: &[u8], kind: &str, p: &Path) -> String {
-    sha([store, kind.as_bytes(), b":", p.as_os_str().as_encoded_bytes()].concat())
-}
-impl Scan<'_> {
-    fn visit(&mut self, p: &Path, depth: usize) -> Result<()> {
-        ensure!(depth < 96 && !self.pause.try_exists()?);
-        let kind = self.kind;
-        let c = &mut self.c;
-        let k = key(self.store, kind, p);
-        let name = p.file_name().context("root")?.to_string_lossy().to_ascii_lowercase();
-        if sensitive(&name) {
-            c.sensitive_name += 1;
-            return Ok(());
+fn parser(op: &str, arg: &Path, input: Vec<u8>) -> Result<Value> {
+    use std::{
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    let exe = profile::parser().context("missing_parser")?;
+    let mut cmd = Command::new(exe);
+    cmd.env_clear().env("PYTHONNOUSERSITE", "1").env("PYTHONSAFEPATH", "1");
+    for k in ["SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "HOME"] {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
         }
-        let m = p.symlink_metadata()?;
-        self.seen.insert(k.clone());
-        if cloud(&m) || name.ends_with(".icloud") {
-            c.cloud_placeholder += 1;
-            return Ok(());
-        }
-        if m.is_symlink() {
-            c.symlink += 1;
-            return Ok(());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if m.file_attributes() & 0x400 != 0 {
-                c.symlink += 1;
-                return Ok(());
-            }
-        }
-        if memory(p) {
-            c.external_memory += 1;
-            return Ok(());
-        }
-        if depth > 0
-            && (name.starts_with('.')
-                || matches!(name.as_str(), "node_modules" | "session_projcache")
-                || kind == "deepseek-harness"
-                    && matches!(
-                        name.as_str(),
-                        "subagents" | "sub-agents" | "agents" | "media" | "files" | "attachments"
-                    ))
-        {
-            c.ignored += 1;
-            return Ok(());
-        }
-        if m.is_dir() {
-            if match kind {
-                "gemini-cli" => depth > 2 || depth == 2 && name != "chats",
-                "copilot-cli" => depth > 1,
-                "openclaw-archive" => depth > 0,
-                _ => false,
-            } {
-                c.ignored += 1;
-                return Ok(());
-            }
-            let mut names = vec![];
-            for item in p.read_dir()? {
-                match item {
-                    Ok(e) => names.push(e.path()),
-                    Err(_) => c.errors += 1,
-                }
-            }
-            names.sort();
-            let newest = names.iter().filter_map(|p| generation(p)).max();
-            for child in names {
-                if kind == "deepseek-harness" && generation(&child).is_some_and(|v| Some(v) != newest) {
-                    self.c.ignored += 1;
-                    continue;
-                }
-                if let Err(e) = self.visit(&child, depth + 1) {
-                    self.error(&e)
-                }
-            }
-            return Ok(());
-        }
-        let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
-        let notes = matches!(kind, "markdown" | "obsidian");
-        if m.len() > LIMIT {
-            c.oversized += 1;
-            return Ok(());
-        }
-        if DOCS.split_whitespace().any(|t| t == ext) {
-            *c.unsupported_doc.entry(ext.into()).or_default() += 1;
-            return Ok(());
-        }
-        let valid = match kind {
-            "markdown" | "obsidian" => matches!(ext, "md" | "markdown" | "txt" | "text"),
-            "chatgpt" | "claude" => ext == "zip" || name == "conversations.json" || depth == 0 && ext == "json",
-            "deepseek-harness" => generation(p).is_some() || ext == "zip",
-            "hermes-export" => matches!(ext, "json" | "jsonl"),
-            "gemini-cli" => ext == "jsonl" || ext == "json" && (depth == 0 || name.starts_with("session-")),
-            "copilot-cli" => name == "events.jsonl" || depth <= 1 && ext == "jsonl",
-            _ => ext == "jsonl",
-        };
-        let path = p.to_str().context("path")?;
-        if !m.is_file() || !valid || self.excluded.contains(path) {
-            c.ignored += 1;
-            return Ok(());
-        }
-        c.scanned += 1;
-        let (raw, mut mark) = read(p, &m)?;
-        mark["scope"] = json!(self.scope);
-        mark["policy"] = self.policy.clone();
-        let prev = &self.cursor[&k];
-        let ns = if kind == "markdown" { "file" } else { kind };
-        let head = if notes && !self.dry { self.port.head(ns, path)? } else { None };
-        if prev["sha256"] == mark["sha256"]
-            && prev["policy"] == *self.policy
-            && (!notes
-                || head.is_some()
-                    && (prev["store_head"] == json!(head)
-                        || prev.get("store_head").is_none() && self.port.legacy_head(ns, path, prev)?))
-        {
-            c.unchanged += 1;
-            for field in ["omitted_attachments", "external_memory", "head", "revision"] {
-                mark[field] = prev[field].clone()
-            }
-            c.omitted_attachments += prev["omitted_attachments"].as_u64().unwrap_or(0) as usize;
-            c.external_memory += prev["external_memory"].as_u64().unwrap_or(0) as usize;
-            mark["store_head"] = json!(head);
-            self.cursor[k] = mark;
-            return Ok(());
-        }
-        let before = (c.omitted_attachments, c.external_memory);
-        // A previous watcher may have committed only a complete JSONL prefix. Decode
-        // both with the same ordinal rules, and submit only turns beyond that cut.
-        let mut committed = 0;
-        if matches!(kind, "codex" | "cursor" | "claude-code" | "copilot-cli")
-            && prev["policy"] == *self.policy
-            && let Some(len) = prev["size"].as_u64().map(|n| n as usize)
-            && let Some(prefix) = raw.get(..len)
-            && prefix.ends_with(b"\n")
-            && prev["sha256"] == sha(prefix)
-        {
-            committed =
-                sessions::decode(kind, path, &decode_text(prefix)?, &mut Counts::default(), self.excluded)?.len();
-        }
-        let chunks = if ext == "zip" { archive(kind, &raw, c)? } else { vec![raw] };
-        for bytes in chunks {
-            let Ok(s) = decode_text(&bytes) else {
-                c.unsupported_encoding += 1;
-                return Ok(());
-            };
-            let rows = if notes {
-                let row = note(path, &s, kind == "obsidian");
-                if row["text"].as_str().unwrap().trim().is_empty() {
-                    c.ignored += 1;
-                    return Ok(());
-                }
-                mark["head"] = row["version"].clone();
-                mark["revision"] = json!(prev["revision"].as_u64().unwrap_or(0) + 1);
-                vec![row]
-            } else {
-                let source = if kind == "deepseek-harness" && generation(p).is_some() {
-                    p.parent().unwrap().to_str().unwrap()
-                } else {
-                    path
-                };
-                let rows = sessions::decode(kind, source, &s, c, self.excluded)?;
-                rows.into_iter().skip(committed).collect()
-            };
-            if rows.is_empty() && committed == 0 {
-                c.ignored += 1
-            }
-            if !self.dry && !rows.is_empty() {
-                ensure!(!self.pause.try_exists()?);
-                c.imported += self.port.submit(rows, notes)?;
-                if notes {
-                    mark["store_head"] = json!(self.port.head(ns, path)?)
-                }
-            }
-        }
-        mark["omitted_attachments"] = json!(c.omitted_attachments - before.0);
-        mark["external_memory"] = json!(c.external_memory - before.1);
-        self.cursor[k] = mark;
-        Ok(())
     }
-    fn error(&mut self, e: &anyhow::Error) {
-        if e.to_string() == "oversized" {
-            self.c.oversized += 1
-        } else if e.chain().any(|c| {
-            c.downcast_ref::<std::io::Error>().is_some_and(|e| {
-                e.kind() == std::io::ErrorKind::WouldBlock || cfg!(windows) && e.raw_os_error() == Some(32)
-            })
-        }) {
-            self.c.locked_busy += 1
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd
+        .arg(op)
+        .arg(arg)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("parser_spawn")?;
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if stdout.take((16 << 20) + 1).read_to_end(&mut buf).is_ok() {
+            let _ = tx.send(buf);
+        }
+    });
+    let end = Instant::now() + Duration::from_secs(if op == "parse-v1" { 35 } else { 5 });
+    let mut output = None;
+    loop {
+        if output.is_none() {
+            output = rx.try_recv().ok();
+        }
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "parser_crash");
+            let bytes = output
+                .or_else(|| rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok())
+                .context("parser_timeout")?;
+            ensure!(bytes.len() <= 16 << 20, "parser_limit");
+            return serde_json::from_slice(&bytes).context("parser_protocol");
+        }
+        if Instant::now() >= end || output.as_ref().is_some_and(|b| b.len() > 16 << 20) {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.kill();
+            child.wait()?;
+            bail!("parser_timeout")
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+pub fn cache(db: &Path, store: &[u8]) -> Result<PathBuf> {
+    let dir = db.canonicalize()?.with_added_extension(format!("parsers-{}", hex::encode(store)));
+    ensure!(!dir.is_symlink());
+    Ok(dir)
+}
+pub fn purge(dir: &Path, revisions: BTreeSet<i64>) -> Result<()> {
+    let keys = revisions.iter().map(i64::to_string).collect::<Vec<_>>();
+    let reply = parser("purge", &dir.join("pages.db"), serde_json::to_vec(&revisions)?)?;
+    ensure!(reply == json!({"purged":keys}), "cache withdrawal unverified");
+    Ok(())
+}
+fn skip(count: &mut usize) -> Result<()> {
+    *count += 1;
+    Ok(())
+}
+fn gap(c: &mut Counts, ext: &str, code: &str) {
+    let code =
+        if code.len() <= 40 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit()) {
+            code
         } else {
-            self.c.errors += 1
-        }
+            "parser_error"
+        };
+    *c.parser_gaps.entry(format!("{ext}:{code}")).or_default() += 1;
+}
+mod scan;
+use scan::*;
+fn namespace(kind: &str) -> Result<&str> {
+    match kind {
+        "markdown" => Ok("file"),
+        "obsidian" | "chatgpt" | "claude" => Ok(kind),
+        "antigravity" | "pi" | "codex" | "cursor" | "claude-code" | "gemini-cli" | "copilot-cli"
+        | "hermes-export" | "openclaw-archive" | "deepseek-harness" => Ok("session"),
+        _ => bail!("unknown adapter"),
     }
 }
-fn namespace(kind: &str) -> Result<&str> {
-    Ok(match kind {
-        "markdown" => "file",
-        "obsidian" | "chatgpt" | "claude" => kind,
-        "pi" | "codex" | "cursor" | "claude-code" | "gemini-cli" | "copilot-cli" | "hermes-export"
-        | "openclaw-archive" | "deepseek-harness" => "session",
-        _ => bail!("unknown adapter"),
-    })
+fn root_skip(root: &Path) -> Option<fn(&mut Counts) -> &mut usize> {
+    if root.ancestors().any(|p| p.is_symlink()) {
+        Some(|c| &mut c.symlink)
+    } else if root.iter().any(|s| sensitive(&s.to_string_lossy().to_ascii_lowercase())) {
+        Some(|c| &mut c.sensitive_name)
+    } else if root
+        .iter()
+        .any(|p| matches!(p.to_str(), Some("session_projcache" | ".ssh" | ".gnupg" | ".git" | ".shilu")))
+    {
+        Some(|c| &mut c.ignored)
+    } else if root.file_name().is_some_and(|s| s.to_string_lossy().to_ascii_lowercase().ends_with(".icloud"))
+        || root.symlink_metadata().is_ok_and(|m| cloud(&m))
+    {
+        Some(|c| &mut c.cloud_placeholder)
+    } else {
+        None
+    }
+}
+fn normalize_spec(ctx: &ContextPaths, s: &str) -> Result<(String, String)> {
+    let (kind, p) = s.split_once(':').context("expected kind:path")?;
+    let kind = match kind {
+        "openclaw" => "openclaw-archive",
+        "hermes" => "hermes-export",
+        "text" | "notes" | "file" => "markdown",
+        _ => kind,
+    };
+    let ns = namespace(kind)?.to_string();
+    ensure!(!p.trim().is_empty());
+    let p = if let Some(rel) = p.strip_prefix("~/") { ctx.home.join(rel) } else { std::path::absolute(p)? };
+    ensure!(
+        p.is_absolute()
+            && !ctx.home.starts_with(&p)
+            && !p.components().any(|c| c == std::path::Component::ParentDir),
+        "unsafe source"
+    );
+    Ok((format!("{kind}:{}", p.display()), ns))
+}
+fn explicit(opts: &Sync) -> impl Iterator<Item = String> + '_ {
+    opts.source.iter().cloned().chain(opts.dir.iter().map(|p| format!("markdown:{}", p.display())))
+}
+pub(crate) fn validate_explicit(ctx: &ContextPaths, opts: &Sync) -> Result<Option<String>> {
+    let mut set = BTreeSet::new();
+    for s in explicit(opts) {
+        let (spec, ns) = normalize_spec(ctx, &s)?;
+        let root = Path::new(spec.split_once(':').unwrap().1);
+        ensure!(root.try_exists()? && root_skip(root).is_none(), "ineligible source");
+        if ns != "session" {
+            set.insert(ns);
+        }
+    }
+    Ok((!set.is_empty()).then(|| set.into_iter().collect::<Vec<_>>().join(",")))
 }
 pub fn run(ctx: &ContextPaths, opts: &Sync, port: &mut dyn KernelPort, dry: bool, onboard: bool) -> Result<Value> {
     let path = ctx.dir.join("sync-sources.json");
@@ -442,24 +360,9 @@ pub fn run(ctx: &ContextPaths, opts: &Sync, port: &mut dyn KernelPort, dry: bool
         json!({"sources":[]})
     };
     let mut sources: Vec<String> = serde_json::from_value(cfg["sources"].clone())?;
-    for s in opts
-        .source
-        .iter()
-        .cloned()
-        .chain(opts.dir.iter().map(|p| format!("markdown:{}", p.display())))
-        .chain(if onboard { config::discover(&ctx.home) } else { vec![] })
-    {
-        let (kind, p) = s.split_once(':').context("expected kind:path")?;
-        let kind = match kind {
-            "openclaw" => "openclaw-archive",
-            "hermes" => "hermes-export",
-            "text" | "notes" => "markdown",
-            _ => kind,
-        };
-        namespace(kind)?;
-        ensure!(!p.is_empty());
-        let p = if let Some(rel) = p.strip_prefix("~/") { ctx.home.join(rel) } else { std::path::absolute(p)? };
-        let s = format!("{kind}:{}", p.display());
+    let discovered = if onboard { config::discover(&ctx.home) } else { vec![] };
+    for s in explicit(opts).chain(discovered) {
+        let (s, _) = normalize_spec(ctx, &s)?;
         if !sources.contains(&s) {
             sources.push(s)
         }
@@ -494,40 +397,28 @@ pub fn run(ctx: &ContextPaths, opts: &Sync, port: &mut dyn KernelPort, dry: bool
     let mut counts = BTreeMap::<String, Counts>::new();
     for s in &sources {
         let (kind, root) = s.split_once(':').context("source")?;
-        let ns = namespace(kind)?;
+        let (_, ns) = normalize_spec(ctx, s)?;
         let root = if let Some(p) = root.strip_prefix("~/") { ctx.home.join(p) } else { PathBuf::from(root) };
-        ensure!(
-            root.is_absolute()
-                && !ctx.home.starts_with(&root)
-                && !root.components().any(|c| c == std::path::Component::ParentDir),
-            "unsafe source"
-        );
-        let c = counts.entry(ns.into()).or_default();
+        let c = counts.entry(ns).or_default();
         c.sources += 1;
-        if root.ancestors().any(|p| p.is_symlink()) {
-            c.symlink += 1;
-            continue;
-        }
-        if root.iter().any(|s| sensitive(&s.to_string_lossy().to_ascii_lowercase())) {
-            c.sensitive_name += 1;
-            continue;
-        }
-        if root
-            .iter()
-            .any(|p| matches!(p.to_str(), Some("session_projcache" | ".ssh" | ".gnupg" | ".git" | ".shilu")))
-        {
-            c.ignored += 1;
-            continue;
-        }
-        if root.file_name().is_some_and(|s| s.to_string_lossy().to_ascii_lowercase().ends_with(".icloud"))
-            || root.symlink_metadata().is_ok_and(|m| cloud(&m))
-        {
-            c.cloud_placeholder += 1;
+        if let Some(count) = root_skip(&root) {
+            *count(c) += 1;
             continue;
         }
         let root = root.canonicalize().unwrap_or(root);
         let scope = key(&store, kind, &root);
+        let mut prior = BTreeMap::new();
+        if matches!(kind, "markdown" | "obsidian") {
+            for (key, m) in cursor.as_object().unwrap() {
+                if let Some(id) = m["identity"].as_str() {
+                    ensure!(prior.insert(id.to_owned(), (key.clone(), m.clone())).is_none(), "ambiguous identity");
+                }
+            }
+        }
         let mut scan = Scan {
+            prior,
+            replacements: Some(vec![]),
+            db: &ctx.db,
             port,
             kind,
             scope: scope.clone(),
@@ -541,8 +432,9 @@ pub fn run(ctx: &ContextPaths, opts: &Sync, port: &mut dyn KernelPort, dry: bool
             pause: ctx.db.with_added_extension("watch.pause"),
         };
         let errors = scan.c.errors;
-        if let Err(e) = scan.visit(&root, 0) {
-            scan.error(&e)
+        scan.scan(&root, 0);
+        for path in scan.replacements.take().unwrap() {
+            scan.scan(&path, 0)
         }
         if (scan.c.errors == errors && scan.c.locked_busy == 0 && scan.c.cloud_placeholder == 0)
             || matches!(root.try_exists(), Ok(false))
@@ -591,6 +483,25 @@ fn summary(ctx: &ContextPaths, mut counts: BTreeMap<String, Counts>, dry: bool) 
  "omitted_attachments":counts.values().map(|c|c.omitted_attachments).sum::<usize>(),
  "missing_from_disk":counts.values().map(|c|c.missing_from_disk).sum::<usize>(),
  "needs_parsers_hint":counts.values().any(|c|c.needs_parsers_hint)});
+    if let Some(g) = counts.get("chatgpt") {
+        let explicit = g.chatgpt_single_branch_conversations;
+        let inferred = g.chatgpt_inferred_single_leaf_conversations;
+        let seen = g.chatgpt_conversations_with_omitted_branches + explicit + inferred;
+        let invalid = g.chatgpt_invalid_selection > 0 || g.errors + g.locked_busy > 0;
+        let status = match () {
+            _ if invalid => "incomplete_or_invalid_selection",
+            _ if seen == 0 => "uninspected_or_no_conversations",
+            _ if g.chatgpt_omitted_branch_nodes > 0 => "side_branches_omitted_in_export",
+            _ if inferred > 0 && explicit == 0 => "inferred_single_leaf_no_current_node",
+            _ if inferred > 0 => "mixed_explicit_and_inferred_single_leaf",
+            _ => "single_branch_in_export_or_upstream_omitted",
+        };
+        v["chatgpt_branch_scope"] = json!({"scope":"current_node_path_only","status":status,
+ "omitted_branch_nodes":g.chatgpt_omitted_branch_nodes,"conversations_with_omitted_branches":g.chatgpt_conversations_with_omitted_branches,
+ "single_branch_conversations":g.chatgpt_single_branch_conversations,"inferred_single_leaf_conversations":g.chatgpt_inferred_single_leaf_conversations,
+ "invalid_selection_conversations":g.chatgpt_invalid_selection,
+ "note":"Per-import scope follows current_node only (or unambiguous single-leaf recovery when current_node is absent); off-path side branches are not imported. Previously imported node records remain unless erased."});
+    }
     if !dry {
         atomic(&ctx.dir.join("sync_waterline.json"), &serde_json::to_vec(&v)?)?
     }
@@ -625,19 +536,21 @@ pub fn coverage(db: &Path, allow: &BTreeSet<String>, args: &Value) -> Option<Str
             continue;
         }
         let mut fields = vec![format!("{ns}={}", c.status)];
-        for key in [
-            "missing_from_disk",
-            "omitted_attachments",
-            "oversized",
-            "cloud_placeholder",
-            "symlink",
-            "sensitive_name",
-            "unsupported_encoding",
-            "locked_busy",
-            "external_memory",
-            "errors",
-        ] {
+        if ns == "chatgpt"
+            && let Some(st) = water["chatgpt_branch_scope"]["status"].as_str()
+            && st.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        {
+            fields.push(format!("chatgpt_branch_scope={st}"));
+        }
+        for key in "missing_from_disk omitted_attachments chatgpt_omitted_branch_nodes chatgpt_invalid_selection oversized cloud_placeholder symlink sensitive_name unsupported_encoding locked_busy external_memory errors".split_whitespace() {
             if let Some(n) = water["namespaces"][ns][key].as_u64().filter(|n| *n > 0) {
+                fields.push(format!("{key}={n}"))
+            }
+        }
+        for (key, n) in c.parser_gaps {
+            if key.len() <= 48
+                && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'_'))
+            {
                 fields.push(format!("{key}={n}"))
             }
         }

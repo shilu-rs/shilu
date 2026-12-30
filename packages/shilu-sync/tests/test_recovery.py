@@ -130,7 +130,9 @@ def test_old_primary_binding_upgrades_once_without_losing_replay_state(cluster):
     calls = []
     for _ in range(2):
         svc = Service(c.host, c.server, post_forget=lambda: calls.append(True))
-        call(svc, c, "purge", after=[0, 0])
+        page = call(svc, c, "purge", after=[0, 0])
+        assert page["epoch"] == page["erased_tombstones"][0]["epoch"] == 1
+        assert page["erased_tombstones"][0]["committed_s"] == 2
     assert calls == [True]
     with closing(sqlite3.connect(service.state)) as db:
         assert db.execute("SELECT * FROM binding").fetchone() == (*old, 2)  # put s=1, forget s=2

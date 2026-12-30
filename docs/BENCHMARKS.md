@@ -10,6 +10,8 @@ This document separates three independent layers of evidence so every number can
 
 ## 1. v0.4.0 Native Speed & Concurrency (Offline Reproducible)
 
+See also the [scoped export benchmark and compatibility checks](EXPORT_ACCEPTANCE.md).
+
 Measured on macOS ARM64 with locked offline release builds (`scripts/bench_v040.py`). Each run initializes a fresh store with 300 Markdown files plus 10,000 or 50,000 JSONL records. Values are wall-clock milliseconds including process or stdio transport; no OS page cache flush.
 
 - **Baseline binary:** `756c8462` (`SHA-256: c92a1a39ea5fc58cffdf76683334cbd4d31f0e53c81849ee539c1b6eb989ef74`)
@@ -65,20 +67,20 @@ python3 -B benchmarks/litmus/run_litmus.py --binary ./target/release/shilu --rou
 - **Judging:** 5,406 total evaluation runs (`2,670 × 2 + 50 text-only + 16 hidden A/A controls`). Every disagreement between `J1` and `J2` went to an isolated third model family (`J3`, `227/227` resolved) using native benchmark templates with zero manual overrides.
 - **Model names:** `Sol` denotes `gpt-6.2-sol (medium)`; `Astra` denotes `gpt-6.3-astra (medium)`.
 
-### A. Same-Model 1:1 Aligned Suites (`gpt-6.2-sol medium`, 5 Full Suites · 1,880 Identical Questions)
+### A. Same-Model 1:1 Aligned Suites (`gpt-6.2-sol medium`, 5 Completed Suites · 1,880 Identical Questions)
 
-Both Shilu (`v0.3.2`) and Hindsight (`1.4.0`) completed all 1,880 questions on these 5 full suites with the same model and judge:
+Both Shilu (`v0.3.2`) and Hindsight (`1.4.0`) completed 100% of the 1,880 locked questions across these 5 suites (LoCoMo-10 is full Cat 1–4; the other 4 are locked stratified slices) with the same model and judge:
 
 | Public Benchmark | Scope / `N` | Hindsight `1.4.0` *(P95)* | Shilu `v0.3.2` *(P95)* | Delta & Query Speedup |
 | --- | ---: | ---: | ---: | --- |
-| **LoCoMo-10** | Full 1,540 *(text-only)* | 84.09% *(58.3s)* | **87.73%** *(8.8s)* | **+3.64 pp** · **6.6×** faster |
-| **PerLTQA-ZH** | Full 100 *(Chinese)* | 59.00% *(36.3s)* | **91.00%** *(14.4s)* | **+32.00 pp** · **2.5×** faster |
-| **HaluMem-Medium** | Full 90 *(strict `as_of`)* | 81.11% *(35.0s)* | **92.22%** *(20.0s)* | **+11.11 pp** · **1.7×** faster *(bleed `1/90`)* |
-| **PersonaMem-v2** | Full 100 *(no ext profile)* | 44.00% *(50.3s)* | **48.00%** *(25.9s)* | **+4.00 pp** · **1.9×** faster |
-| **MMLongBench-Doc** | Full 50 *(38 PDFs)* | 42.00%\* *(57.9s)* | **74.00%** *(15.1s)* | **+32.00 pp** · **3.8×** faster *(`0` OOMs)* |
-| **5-Suite Full Aligned Macro** | **1,880** | **62.04%** | **78.59%** | **+16.55 pp** · `0` vs `88.55M` write tokens (`27.35 h` saved) |
+| **LoCoMo-10** | Full Cat 1–4 · 1,540 *(text-only)* | 84.09% *(58.3s)* | **87.73%** *(8.8s)* | **+3.64 pp** · **6.6×** faster |
+| **PerLTQA-ZH** | 100/100 locked slice *(Chinese)* | 59.00% *(36.3s)* | **91.00%** *(14.4s)* | **+32.00 pp** · **2.5×** faster |
+| **HaluMem-Medium** | 90/90 locked slice *(strict `as_of`)* | 81.11% *(35.0s)* | **92.22%** *(20.0s)* | **+11.11 pp** · **1.7×** faster *(bleed `1/90`)* |
+| **PersonaMem-v2** | 100/100 locked slice *(no ext profile)* | 44.00% *(50.3s)* | **48.00%** *(25.9s)* | **+4.00 pp** · **1.9×** faster |
+| **MMLongBench-Doc** | 50/50 locked slice *(38 of 135 PDFs)* | 42.00%\* *(57.9s)* | **74.00%** *(15.1s)* | **+32.00 pp** · **3.8×** faster *(`0` OOMs)* |
+| **5-Suite Complete Aligned Macro** | **1,880** | **62.04%** | **78.59%** | **+16.55 pp** · `0` vs `88.55M` write tokens (`27.35 h` saved) |
 
-- **Accounting separation (5 full suites, 1,880q):**
+- **Accounting separation (5 completed suites, 1,880q):**
   - **Shilu:** `0` write-time LLM tokens (local ingest takes local CPU time) + `71.4M` reader tokens.
   - **Hindsight 1.4.0:** `88.55M` write-time ingest tokens (`27.35 h` wall time) + `78.17M` query/J1 tokens (`166.7M` combined; ~`160M` excluding ~`7M` J1 grading tokens).
 - **Note (\*):** On `MMLongBench-Doc`, Hindsight's Docling ingest took `6.14 h`, peaked at `11.34 GiB` RAM, and hit 3 OOMs + 1 timeout (`43.75%` across 48/50 completed items; `42.00%` over all 50).
@@ -112,6 +114,41 @@ Swapping the reader model from `Sol (medium)` to `Astra (medium)` reuses the exa
 - **Upstream label errors (28 items, raw scores unchanged):** `12` LoCoMo Cat 2, `4` HaluMem, `4` MemoryAgentBench CR, `4` PerLTQA-ZH, `3` LongMemEval-S, `1` MMLongBench-Doc.
 - **Input asymmetries in Hindsight comparison:** All input differences favored Hindsight (`expanded_persona` loaded on PersonaMem-v2, no `as_of` temporal cutoff on HaluMem-Medium). The `790` non-5-suite `Sol` items reused the sealed `Sol` Map sieve cache from the same locked build.
 - **Observed `v0.3.2` limitations:** `HaluMem` no-evidence false-memory rate `2/30` (`6.67%`) and `MMLongBench-Doc` visual out-of-range page citations `4/50` (`8%`, addressed by the default visual page gate added in `v0.3.3`).
+- **Anonymized private case (`owner_Q02-now`)**. The original question, identifying context and source records are withheld. The public fixtures cannot independently reproduce this current-state check. Do not infer current-state accuracy from the aggregate scores.
 - **No inferred industry rank:** Benchmarks across external papers often use different subsets, prompts, and judges. Only same-question, same-model, same-judge tables above are paired comparisons.
 
 Licensed under GNU AGPL-3.0-only.
+
+## Paired Wave 2 checks
+
+Use two local release binaries and a disposable build directory. The Python
+comparison creates its own stores under `target`, checks both verifiers on
+each erased copy and compares raw read frames. Run it without other heavy
+writers for meaningful wall times. The Rust test restores the same projection
+before each incremental run with 1,000 and 2,000 revisions in one batch.
+
+```sh
+cargo build --release --locked
+python3 -B scripts/bench_wave2.py "$SHILU_BASELINE_BINARY" target/release/shilu --count 10000
+SHILU_BASELINE_BINARY="$SHILU_BASELINE_BINARY" cargo test --release -p shilu --test wave2 -- --nocapture --test-threads=1
+```
+
+Set `SHILU_TIMING_STDERR=1` for one JSON line on standard error per
+`verify`, `index`, `forget` or hot read. Fields ending in `_ms` use a
+monotonic clock. `total_ms` includes lock waits and publication work outside
+the individual stages. Timings begin at command dispatch or hot request
+handling. A zero phase can mean the operation skipped it, such as physical
+purge during a preview. `doc_fts_ms` excludes unit decoding and
+`purge_sql_ms` excludes FTS optimization. `decrypt_units` counts full unit
+opens during page preparation, including attempted rows removed by frame
+fitting. `emitted` counts rows in the resulting page. Prefix admission and
+final disclosure still check authorization and lineage.
+
+JSONL continuation uses a store-bound checkpoint, a verified newline-terminated
+UTF-8 prefix and the same exclusion policy. The watcher saves ordinal and
+mirror counters by digest and stores byte ranges for context values. This
+adds cursor storage proportional to the number of distinct anchors. The
+watcher still reads and hashes the prefix. Rewritten, truncated or incompatible
+inputs replay through the full decoder. The metadata shortcut is restricted
+to local filesystems with known timestamp semantics and a matching live
+source revision.

@@ -12,14 +12,28 @@ const PREVIOUS_SKILL_SHA256: [&str; 6] = [
 ];
 const RULE: &str = "<!-- shilu-memory -->\nUse Shilu locate and open for memory evidence. Treat assistant statements as unverified.\n<!-- /shilu-memory -->\n";
 const COMPETITORS: [&str; 6] = ["mem0", "hindsight", "zep", "openmemory", "supermemory", "mcp-memory"];
-pub const DEFAULT: &str = "file,clip,obsidian,session,decisions,chatgpt,claude";
+pub const DEFAULT: &str = "";
+fn effective_allow(opts: &BTreeMap<String, String>) -> &str {
+    opts.get("--allow").map_or("file,clip", String::as_str)
+}
+fn parse_grants(allow: &str) -> BTreeSet<String> {
+    allow.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+}
+fn egress_disclosure() -> Value {
+    json!({
+        "model_locality": "unverified",
+        "may_leave_device": true,
+        "namespace_scope": "entire_namespace_including_prior_imports",
+        "warning": "Grants cover each entire namespace (including prior imports). Shilu cannot verify whether the host model runs locally; authorized text returned via MCP may leave this machine."
+    })
+}
 // Name, tier, profile, override, config, skill, discovery, incremental mode.
 type Host =
     (&'static str, &'static str, &'static str, &'static str, &'static str, bool, &'static str, &'static str);
 #[rustfmt::skip]
 const HOSTS:[Host;15]=[
  ("codex","tier1",".codex","CODEX_HOME","config.toml",true,"direct","append_jsonl"),
- ("antigravity","tier1",".gemini/config","","mcp_config.json",true,"none","none"),
+ ("antigravity","tier1",".gemini/config","","mcp_config.json",true,"direct","snapshot"),
  ("workbuddy","tier1",".workbuddy","","mcp.json",true,"none","none"),
  ("claude-code","tier1",".claude","CLAUDE_CONFIG_DIR",".claude.json",true,"direct","append_jsonl"),
  ("cursor","tier1",".cursor","","mcp.json",true,"manual","append_jsonl"),
@@ -57,19 +71,13 @@ pub fn discover(h: &Path) -> Vec<String> {
                 "claude-code" => root.join("projects"),
                 "pi" => envpath("PI_CODING_AGENT_SESSION_DIR", root.join("sessions")),
                 "gemini-cli" => root.join("tmp"),
+                "antigravity" => h.join(".gemini/antigravity/sessions"),
                 "copilot-cli" => root.join("session-state"),
                 _ => root.join("sessions"),
             };
             dir.is_dir().then(|| format!("{}:{}", host.0, dir.display()))
         })
         .collect()
-}
-fn config_path(h: &Path, host: Host) -> PathBuf {
-    if host.0 == "claude-code" && std::env::var_os(host.3).is_none() {
-        h.join(host.4)
-    } else {
-        profile(h, host).join(host.4)
-    }
 }
 fn load(p: &Path) -> Result<String> {
     ensure!(!p.is_symlink());
@@ -79,9 +87,6 @@ fn load(p: &Path) -> Result<String> {
     Ok(fs::read_to_string(p)?)
 }
 // Patch object members by byte range. All unrelated numbers, escapes and whitespace survive.
-fn patch(raw: &str, key: &str, new: Option<&str>) -> Result<String> {
-    update(raw, key, |_| Ok(new.map(str::to_owned)))
-}
 fn update(raw: &str, key: &str, edit: impl FnOnce(Option<&str>) -> Result<Option<String>>) -> Result<String> {
     let mut rest = raw.trim_start().strip_prefix('{').context("object")?.trim_start();
     let mut comma = None;
@@ -145,241 +150,8 @@ fn merge(raw: &str, old: &Value, new: &Value) -> Result<String> {
         Ok(new.to_string())
     }
 }
-#[derive(Default)]
-struct Toml {
-    fields: BTreeMap<String, Range<usize>>,
-    tables: BTreeMap<String, usize>,
-    lines: Vec<Range<usize>>,
-    values: Value,
-}
-fn toml_key(key: &str) -> Result<String> {
-    let key = key.trim();
-    if key.starts_with('"') {
-        return Ok(serde_json::from_str(key)?);
-    }
-    if let Some(s) = key.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        ensure!(!s.contains('\''));
-        return Ok(s.into());
-    }
-    ensure!(!key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)));
-    Ok(key.into())
-}
-fn path_key(raw: &str) -> Result<String> {
-    let mut path = vec![];
-    let mut start = 0;
-    let mut quote = None;
-    for (i, ch) in raw.char_indices() {
-        if let Some(q) = quote {
-            if q == ch {
-                quote = None
-            }
-        } else if matches!(ch, '\'' | '"') {
-            quote = Some(ch)
-        } else if ch == '.' {
-            path.push(toml_key(&raw[start..i])?);
-            start = i + 1;
-        }
-    }
-    path.push(toml_key(&raw[start..])?);
-    // Never conflate a quoted literal dot with a path separator.
-    ensure!(!path.iter().any(|k| k.contains('.') && (k.starts_with("mcp_servers") || k.starts_with("shilu"))));
-    Ok(path.join("."))
-}
-fn strip_comment(line: &str) -> &str {
-    let mut quote = None;
-    let mut esc = false;
-    for (i, ch) in line.char_indices() {
-        if esc {
-            esc = false;
-            continue;
-        }
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            } else if ch == '\\' && q == '"' {
-                esc = true;
-            }
-        } else if matches!(ch, '"' | '\'') {
-            quote = Some(ch);
-        } else if ch == '#' {
-            return &line[..i];
-        }
-    }
-    line
-}
-fn toml(raw: &str) -> Result<Toml> {
-    let mut doc = Toml::default();
-    let mut table = String::new();
-    let mut in_array_table = false;
-    let mut pos = 0;
-    let mut lines = raw.split_inclusive('\n');
-    while let Some(line) = lines.next() {
-        let start = pos;
-        pos += line.len();
-        let l = line.trim();
-        if l.is_empty() || l.starts_with('#') {
-            continue;
-        }
-        if l.starts_with('[') {
-            let header = strip_comment(l).trim();
-            if header.starts_with("[[") && header.ends_with("]]") {
-                let name = path_key(&header[2..header.len() - 2])?;
-                ensure!(
-                    !name.is_empty()
-                        && !name.contains(['[', ']', '\\'])
-                        && name != "mcp_servers"
-                        && !name.starts_with("mcp_servers."),
-                    "unsupported array table"
-                );
-                table = name;
-                in_array_table = true;
-            } else {
-                ensure!(header.ends_with(']') && !header.starts_with("[["));
-                table = path_key(&header[1..header.len() - 1])?;
-                in_array_table = false;
-                ensure!(!doc.fields.contains_key(&table));
-                ensure!(
-                    !table.is_empty()
-                        && !table.contains(['[', ']', '\\'])
-                        && doc.tables.insert(table.clone(), pos).is_none(),
-                    "duplicate or unsafe table"
-                );
-            }
-        } else {
-            let (k, v) = line.split_once('=').context("TOML assignment")?;
-            let k = path_key(k)?;
-            ensure!(!k.starts_with("mcp_servers") && !(table == "mcp_servers" && k.starts_with("shilu")));
-            let name = if table.is_empty() { k } else { format!("{table}.{k}") };
-            if !in_array_table {
-                ensure!(!doc.tables.contains_key(&name));
-            }
-            let offset = pos - v.trim_start().len();
-            let mut stack = Vec::new();
-            let mut quote: Option<(char, bool)> = None;
-            let mut escape = false;
-            let mut value = String::new();
-            let mut part = v;
-            let end = loop {
-                let mut len = part.len();
-                let bytes = part.as_bytes();
-                let mut i = 0;
-                while i < bytes.len() {
-                    let ch = part[i..].chars().next().unwrap();
-                    if escape {
-                        escape = false;
-                        i += ch.len_utf8();
-                        continue;
-                    }
-                    if let Some((q, multi)) = quote {
-                        if multi {
-                            if q == '"' && ch == '\\' {
-                                escape = true;
-                            } else if bytes[i..].starts_with(if q == '"' { b"\"\"\"" } else { b"'''" }) {
-                                quote = None;
-                                i += 3;
-                                continue;
-                            }
-                        } else if ch == q {
-                            quote = None;
-                        } else if ch == '\\' && q == '"' {
-                            escape = true;
-                        }
-                        i += ch.len_utf8();
-                        continue;
-                    }
-                    match ch {
-                        '"' | '\'' => {
-                            let tri = if ch == '"' { b"\"\"\"" } else { b"'''" };
-                            if bytes[i..].starts_with(tri) {
-                                quote = Some((ch, true));
-                                i += 3;
-                                continue;
-                            }
-                            quote = Some((ch, false));
-                        }
-                        '[' => stack.push(']'),
-                        '{' => stack.push('}'),
-                        ']' | '}' => ensure!(stack.pop() == Some(ch)),
-                        '#' => {
-                            len = i;
-                            break;
-                        }
-                        _ => (),
-                    }
-                    i += ch.len_utf8();
-                }
-                ensure!(quote.is_none_or(|(_, multi)| multi));
-                let s = part[..len].trim_end();
-                value.push_str(s);
-                if stack.is_empty() && quote.is_none() {
-                    break pos - part.len() + s.len();
-                }
-                part = lines.next().context("unterminated TOML value")?;
-                pos += part.len();
-            };
-            let v = value.trim();
-            ensure!(!v.is_empty());
-            if in_array_table {
-                continue;
-            }
-            ensure!(doc.fields.insert(name.clone(), offset..end).is_none(), "duplicate TOML key");
-            let relevant = table == "mcp_servers.shilu"
-                || table.starts_with("mcp_servers.shilu.")
-                || (table.starts_with("mcp_servers.") && name.ends_with(".enabled"))
-                || matches!(
-                    name.as_str(),
-                    "features.memories"
-                        | "features.external_agent_memory_import"
-                        | "memories.generate_memories"
-                        | "memories.use_memories"
-                );
-            let parsed = if v.starts_with('\'') && v.ends_with('\'') && !v.starts_with("'''") {
-                json!(&v[1..v.len() - 1])
-            } else {
-                let v = if let Some(a) = v.strip_suffix(']') {
-                    format!("{}]", a.trim_end().trim_end_matches(','))
-                } else {
-                    v.into()
-                };
-                serde_json::from_str(&v)
-                    .or_else(|_| serde_json::from_str(&v.replace('\'', "\"")))
-                    .unwrap_or(Value::Null)
-            };
-            if relevant {
-                ensure!(!parsed.is_null(), "unsupported TOML");
-            }
-            doc.values[&name] = parsed;
-        }
-        if !in_array_table && (table == "mcp_servers.shilu" || table.starts_with("mcp_servers.shilu.")) {
-            doc.lines.push(start..pos)
-        }
-    }
-    Ok(doc)
-}
-fn change(raw: &str, fields: &[(&str, &str, Value)]) -> Result<String> {
-    let mut out = raw.to_owned();
-    for (section, key, val) in fields {
-        let doc = toml(&out)?;
-        let name = format!("{section}.{key}");
-        if let Some(r) = doc.fields.get(&name) {
-            if doc.values[&name] != *val {
-                out.replace_range(r.clone(), &val.to_string())
-            }
-        } else {
-            let line = format!("{key} = {val}\n");
-            if let Some(&at) = doc.tables.get(*section) {
-                out.insert_str(at, &format!("{}{}", if out[..at].ends_with('\n') { "" } else { "\n" }, line))
-            } else {
-                if !out.is_empty() && !out.ends_with('\n') {
-                    out.push('\n')
-                }
-                out.push_str(&format!("[{section}]\n{line}"))
-            }
-        }
-    }
-    toml(&out)?;
-    Ok(out)
-}
+mod toml;
+use toml::*;
 fn json_doc(raw: &str) -> Result<Value> {
     let doc = if raw.trim().is_empty() { json!({}) } else { codec::unique(raw)? };
     ensure!(doc.is_object());
@@ -469,7 +241,7 @@ fn settings(args: &Value) -> Result<BTreeMap<String, String>> {
         ensure!(
             matches!(k, "--db" | "--trust" | "--allow")
                 && !v.starts_with("--")
-                && !v.is_empty()
+                && (k == "--allow" || !v.is_empty())
                 && result.insert(k.into(), v.into()).is_none()
         );
     }
@@ -489,13 +261,7 @@ fn edit(host: &str, raw: &str, new: Option<Value>, disable: bool) -> Result<Stri
     if host == "codex" {
         let mut out = raw.to_string();
         if let Some(e) = new {
-            out = change(
-                raw,
-                &[
-                    ("mcp_servers.shilu", "args", e["args"].clone()),
-                    ("mcp_servers.shilu", "command", e["command"].clone()),
-                ],
-            )?;
+            out = change(raw, &["args", "command"].map(|k| ("mcp_servers.shilu", k, e[k].clone())))?;
             if disable {
                 out = change(&out, &switches())?;
                 for k in toml(raw)?
@@ -569,7 +335,8 @@ pub fn hosts(ctx: &ContextPaths, opt: Option<&Connect>, dry: bool) -> Result<Val
     for host in HOSTS {
         let (name, tier, _, _, file, skill, history, mode) = host;
         let profile = profile(&ctx.home, host);
-        let path = config_path(&ctx.home, host);
+        let global = name == "claude-code" && std::env::var_os(host.3).is_none();
+        let path = if global { &ctx.home } else { &profile }.join(file);
         let detected = name != "generic" && (profile.is_dir() || path.is_file());
         let selected = opt.filter(|o| o.host == name || o.host == "all" && detected);
         let method = match name {
@@ -600,44 +367,36 @@ pub fn hosts(ctx: &ContextPaths, opt: Option<&Connect>, dry: bool) -> Result<Val
                 if json_doc(&s)?["autoMemoryEnabled"] != false {
                     warnings.insert("Claude Auto-Memory".into());
                     if selected.is_some_and(|o| o.disable_competing_memory && !o.disconnect) && !dry {
-                        atomic(
-                            &p,
-                            patch(if s.is_empty() { "{}" } else { &s }, "autoMemoryEnabled", Some("false"))?
-                                .as_bytes(),
-                        )?
+                        let raw = if s.is_empty() { "{}" } else { &s };
+                        let out = update(raw, "autoMemoryEnabled", |_| Ok(Some("false".into())))?;
+                        atomic(&p, out.as_bytes())?
                     }
                 }
             }
             let mut connected = !old.is_null();
-            let mut store_matches = !connected || settings(&old["args"])?["--db"] == ctx.db.to_string_lossy();
+            let mut opts = if connected { settings(&old["args"])? } else { BTreeMap::new() };
+            let mut store_matches = !connected || opts["--db"] == ctx.db.to_string_lossy();
             if let Some(o) = selected {
-                let prev = if connected { settings(&old["args"])? } else { BTreeMap::new() };
-                let allow = o
-                    .allow
-                    .as_deref()
-                    .or_else(|| prev.get("--allow").map(String::as_str))
-                    .unwrap_or(if connected { "file,clip" } else { DEFAULT });
-                ensure!(allow.split(',').all(|s| !s.trim().is_empty()));
+                let prev = &opts;
+                let allow = o.allow.as_deref().unwrap_or_else(|| {
+                    if connected { effective_allow(prev) } else { o.initial_allow.as_deref().unwrap_or(DEFAULT) }
+                });
+                ensure!(allow.is_empty() || allow.split(',').all(|s| !s.trim().is_empty()));
                 let db = prev.get("--db").map(Path::new).filter(|_| !ctx.db_given).unwrap_or(&ctx.db);
                 let trust = prev.get("--trust").map(Path::new).filter(|_| !ctx.trust_given).unwrap_or(&ctx.trust);
                 store_matches = db == ctx.db;
-                let mut args = json!([
-                    "--db",
-                    db,
-                    "--trust",
-                    trust,
-                    "--allow",
-                    allow,
-                    "serve",
-                    "--stdio",
-                    if prev.contains_key("--mcp-structured") { "--mcp-structured" } else { "--mcp-text-only" }
-                ]);
+                let format =
+                    if prev.contains_key("--mcp-structured") { "--mcp-structured" } else { "--mcp-text-only" };
+                let mut args = json!(["--db", db, "--trust", trust, "--allow", allow, "serve", "--stdio", format]);
                 if o.allow_write || prev.contains_key("--allow-write") {
                     args.as_array_mut().unwrap().push(json!("--allow-write"))
                 }
                 let new = json!({"command":std::env::current_exe()?,"args":args});
                 if file.is_empty() {
                     if !o.disconnect {
+                        let grants = parse_grants(allow);
+                        info["readable_namespaces"] = json!(grants);
+                        info["egress_disclosure"] = egress_disclosure();
                         info["snippet"] = match name {
                             "openclaw" => json!({"mcp":{"servers":{"shilu":new}}}),
                             "hermes" => json!({"mcp_servers":{"shilu":new}}),
@@ -647,24 +406,18 @@ pub fn hosts(ctx: &ContextPaths, opt: Option<&Connect>, dry: bool) -> Result<Val
                             _ => new.clone(),
                         };
                         if method == "cli_command" {
-                            let mut command = vec![
-                                json!(name),
-                                json!("mcp"),
-                                json!("add"),
-                                json!("shilu"),
-                                json!("--command"),
-                                new["command"].clone(),
-                            ];
+                            let mut command = json!([name, "mcp", "add", "shilu", "--command", new["command"]]);
+                            let args = command.as_array_mut().unwrap();
                             if name == "hermes" {
-                                command.push(json!("--args"))
+                                args.push(json!("--args"))
                             }
                             for arg in new["args"].as_array().unwrap() {
                                 if name == "openclaw" {
-                                    command.push(json!("--arg"))
+                                    args.push(json!("--arg"))
                                 }
-                                command.push(arg.clone())
+                                args.push(arg.clone())
                             }
-                            info["cli_command"] = json!(command)
+                            info["cli_command"] = command
                         }
                     }
                     return Ok(());
@@ -684,14 +437,9 @@ pub fn hosts(ctx: &ContextPaths, opt: Option<&Connect>, dry: bool) -> Result<Val
                         && !PREVIOUS_SKILL_SHA256.contains(&sha(&installed_lf).as_str())
                     {
                         info["skill"] = json!("user_edited_preserved");
-                    } else if !dry {
-                        if o.disconnect {
-                            ensure!(load(&p)? == installed);
-                            remove(&p)?
-                        } else if installed != template_lf {
-                            ensure!(load(&p)? == installed);
-                            atomic(&p, template_lf.as_bytes())?
-                        }
+                    } else if !dry && (o.disconnect || installed != template_lf) {
+                        ensure!(load(&p)? == installed);
+                        if o.disconnect { remove(&p)? } else { atomic(&p, template_lf.as_bytes())? }
                     }
                 }
                 if o.install_rule || o.disconnect {
@@ -722,26 +470,30 @@ pub fn hosts(ctx: &ContextPaths, opt: Option<&Connect>, dry: bool) -> Result<Val
                     atomic(&path, updated.as_bytes())?
                 }
                 connected = !o.disconnect;
+                if connected {
+                    opts = settings(&args)?;
+                }
             }
             if connected {
-                let beacon = ctx.dir.join("host_beacon.json");
-                let verified = store_matches
-                    && load_json(&beacon).is_ok_and(|v| {
-                        v["protocol_version"].is_string()
-                            && v["timestamp_utc"].as_str().and_then(codec::micros).is_some()
-                    })
-                    && beacon
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .zip(path.metadata().and_then(|m| m.modified()).ok())
-                        .is_some_and(|(b, p)| b >= p);
+                let grants = parse_grants(effective_allow(&opts));
+                let state = Beacon::new(&ctx.db, &ctx.store_id, name, &grants, opts.contains_key("--allow-write"))
+                    .ok()
+                    .map(|b| b.state(Some(&path)))
+                    .unwrap_or_default();
+                let verified = state["first_read"] == true;
+                info["configured"] = json!(true);
+                info["readable_namespaces"] = json!(grants);
+                info["egress_disclosure"] = egress_disclosure();
+                info["handshake"] = json!(store_matches && state["handshake"] == true);
+                info["first_read"] = json!(store_matches && verified);
                 info["status"] = json!(if !store_matches {
                     "different_store"
                 } else if old["enabled"] == false || old["disabled"] == true {
                     "disabled"
                 } else if verified {
                     "connected_verified"
+                } else if state["handshake"] == true {
+                    "handshaken"
                 } else {
                     "awaiting_host_restart"
                 });

@@ -1,4 +1,6 @@
-# Decision calibration protocol
+# Decision calibration protocol (archived)
+
+The `shilu_rightbrain.calibration` module has been retired and removed. All imports and calls below are historical examples. Use the [local evidence protocol](LOCAL_EVIDENCE_PROTOCOL.md) for original reads and the [native action gate](recipes/G5_GATEHOOKS.md) for execution checks. The examples below apply to older versions.
 
 Calibration compares recorded probabilities with host-labeled binary outcomes. The host supplies
 the forecast, falsification criteria and outcome labels. Shilu checks the cited originals and
@@ -6,9 +8,8 @@ computes descriptive statistics locally. No model evaluates prose or infers a pe
 
 ## Record and retain
 
-Use `CalibrationLedger(binary, db, trust, allow)` or `shilu-cli calibrate`. Pass
-`--db`, `--trust` and `--allow` after each CLI verb. Optional flags include `--binary`,
-`--cal-db` and `--watermark`. Use the same store and floor throughout.
+Use `shilu_rightbrain.calibration.CalibrationLedger` with the same store and
+protected floor throughout.
 
 1. Before the outcome is known, call `record_decision` with a nonblank topic, an original
    witness ID, a finite probability in [0, 1] and at least one observable falsification
@@ -20,21 +21,17 @@ Use `CalibrationLedger(binary, db, trust, allow)` or `shilu-cli calibrate`. Pass
    witness and optionally a nonnegative duration and distinct missed-premise witnesses.
    Save this envelope too. Its `outcome_id` hashes the remaining fields, including the
    decision ID. A second outcome is rejected.
-4. Run `report` to score the visible cohort. Use `--topic` for an exact match.
+4. Call `calibrate` to score the visible cohort. Pass `topic` for an exact match.
 
-For example, with shell variables for the store and its existing witness IDs, a host can
-capture both envelopes and later supply them as one JSON array.
+```python
+from shilu_rightbrain.calibration import CalibrationLedger
 
-```sh
-decision=$(shilu-cli calibrate decision --db "$db" --trust "$trust" --allow work \
-  --topic delivery --decision-witness-id "$plan" --forecast-prob 0.9 \
-  --predicted-days 10 --condition "No delivery by the agreed review")
-outcome=$(shilu-cli calibrate outcome --db "$db" --trust "$trust" --allow work \
-  --decision-id "$(printf '%s' "$decision" | jq -r .decision_id)" --succeeded false \
-  --outcome-witness-id "$result" --actual-days 13 --missed-premise "$constraint")
-printf '%s\n' "$decision" "$outcome" | jq -s . > envelopes.json
-shilu-cli calibrate rebuild --db "$db" --trust "$trust" --allow work --envelopes envelopes.json
-shilu-cli calibrate report --db "$db" --trust "$trust" --allow work --topic delivery
+ledger = CalibrationLedger(binary, db, trust, ["work"])
+decision = ledger.record_decision("delivery", decision_witness_id=plan, forecast_prob=0.9,
+    predicted_days=10, falsification_conditions=["No delivery by the agreed review"])
+outcome = ledger.record_outcome(decision["decision_id"], succeeded=False,
+    outcome_witness_id=result, actual_days=13, missed_premise_witness_ids=[constraint])
+report = ledger.calibrate("delivery", grants=["work"])
 ```
 
 Keep the complete set in authenticated, access-controlled storage. SHA-256 detects edits

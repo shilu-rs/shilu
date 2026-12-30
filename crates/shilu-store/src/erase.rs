@@ -8,6 +8,71 @@ impl Prepared {
         &self.0
     }
 }
+// Reserve a domain-separated selector for witness plans. The committed plan,
+// signed intent, recovery and historical verification all bind the exact w.
+fn witness_selector(w: Id) -> Hash {
+    let mut key = hash(b"shilu/witness/v1");
+    key[24..].copy_from_slice(&w.to_be_bytes());
+    key
+}
+fn selected(key: Hash) -> Option<Id> {
+    let w = Id::from_be_bytes(key[24..].try_into().unwrap());
+    (key == witness_selector(w)).then_some(w)
+}
+
+fn siblings(db: &Connection, trust: &Trust, h: &Head, plan: &ErasurePlan) -> Result<()> {
+    let Some(w) = selected(plan.selector) else {
+        return Ok(());
+    };
+    type Parent = (Id, Id, String, Hash, String, Hash, usize, usize);
+    let (u, r, ns, source, access, logical, start, end): Parent = db.query_row(
+        "SELECT u,r,namespace,source,access_label,logical_record,start_byte,end_byte
+        FROM witness JOIN unit USING(u,r) JOIN revision USING(r) WHERE w=?",
+        [w],
+        |x| x.try_into(),
+    )?;
+    ensure!(plan.targets.contains(&u), "already erased");
+    let mut st = db.prepare(
+        "SELECT w,kind,start_byte,end_byte,observed_us,occurred_from,occurred_to
+        FROM witness WHERE u=? AND w<>? ORDER BY w",
+    )?;
+    let mut rows = st.query([u, w])?;
+    let mut rev = SourceRevision::text(&ns, &source, &hex_hash(plan.digest()), "");
+    rev.parent = Some(r);
+    rev.access = access;
+    rev.units.clear();
+    let mut decoder = zstd::bulk::Decompressor::new()?;
+    let opened = payload::decrypt(db, &h.id, u, &mut decoder)?;
+    while let Some(row) = rows.next()? {
+        let (a, b) = (row.get::<_, usize>(2)?, row.get::<_, usize>(3)?);
+        ensure!(b <= start || a >= end, "overlapping sibling");
+        let off = opened.quote(row.get(0)?)?.1;
+        let bytes = &opened.bytes[off..off + (b - a)];
+        let span = rev.raw.len()..rev.raw.len() + bytes.len();
+        let mut unit = Unit {
+            logical: logical.into(),
+            family: logical.into(),
+            kind: row.get(1)?,
+            ranges: vec![span.clone()],
+            private: vec![],
+            witnesses: vec![Witness::new(span, row.get(1)?)],
+        };
+        // Unit metadata can itself contain the forgotten text. Never copy it,
+        // or transfer authority, bindings or decisions to a new witness ID.
+        unit.private = br#"{"origin_channel":"unknown"}"#.to_vec();
+        for quote in &mut unit.witnesses {
+            quote.kind = unit.kind;
+            quote.observed = row.get(4)?;
+            quote.occurred = (row.get(5)?, row.get(6)?);
+        }
+        rev.raw.extend(bytes);
+        rev.units.push(unit);
+    }
+    if !rev.units.is_empty() {
+        Writer::new(db, trust, h.clone())?.insert_revision(&rev, Some((source, logical)))?;
+    }
+    Ok(())
+}
 pub(crate) fn targets(db: &Connection, selector: Hash, base: Id) -> Result<Vec<Id>> {
     let mut todo = vec![];
     let mut seen = BTreeSet::new();
@@ -16,8 +81,27 @@ pub(crate) fn targets(db: &Connection, selector: Hash, base: Id) -> Result<Vec<I
     let mut copies = db.prepare("SELECT u FROM unit WHERE logical_record=? AND s<=?")?;
     let mut edges=db.prepare("SELECT src_id FROM dependency WHERE dst_id=? AND relation IN (2,4) AND s<=? UNION SELECT dst_id FROM dependency WHERE src_id=? AND relation IN (1,3,4) AND s<=?")?;
     let mut record = db.prepare("SELECT logical_record FROM unit WHERE u=?")?;
-    for i in copies.query_map(params![selector, base], |r| r.get::<_, Id>(0))? {
-        todo.push(i?);
+    if let Some(w) = selected(selector) {
+        let (u, logical) = db.query_row(
+            "SELECT u,logical_record FROM witness JOIN unit USING(u) WHERE w=? AND witness.s<=?",
+            [w, base],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        expanded.insert(logical);
+        todo.push(u);
+        // Local import packs may include OCR and tag units with the
+        // same logical owner but no explicit dependency edge.
+        let mut derived = db.prepare(
+            "SELECT d.u FROM unit d JOIN unit p USING(r,logical_record)
+            WHERE p.u=? AND p.kind=1 AND d.kind IN (2,3) AND d.s<=?",
+        )?;
+        for id in derived.query_map([u, base], |row| row.get(0))? {
+            todo.push(id?);
+        }
+    } else {
+        for i in copies.query_map(params![selector, base], |r| r.get::<_, Id>(0))? {
+            todo.push(i?);
+        }
     }
     while let Some(id) = todo.pop() {
         if !seen.insert(id) {
@@ -43,9 +127,23 @@ pub(crate) fn targets(db: &Connection, selector: Hash, base: Id) -> Result<Vec<I
     }
     Ok(out)
 }
+pub(crate) fn affected_actions(db: &Connection, ids: &str) -> Result<Vec<Id>> {
+    Ok(db.prepare("WITH erased AS (SELECT value FROM json_each(?1))
+        SELECT a FROM authority_action WHERE policy_w IN erased OR basis_w IN erased OR value_w IN erased ORDER BY a")?
+        .query_map([ids],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
 impl Store {
+    pub fn prepare_witness(&self, w: Id, grants: &BTreeSet<String>) -> Result<Prepared> {
+        ensure!(w > 0 && !self.witness_erased(w)?, "invalid witness");
+        self.scoped(witness_selector(w), grants)
+    }
     pub fn prepare_scoped(&self, selector: Hash, grants: &BTreeSet<String>) -> Result<Prepared> {
-        let prepared = self.prepare(selector)?;
+        ensure!(selected(selector).is_none(), "expected logical tag");
+        self.scoped(selector, grants)
+    }
+    fn scoped(&self, selector: Hash, grants: &BTreeSet<String>) -> Result<Prepared> {
+        let prepared = self.build_plan(selector)?;
         let mut stmt = self
             .db
             .prepare("SELECT namespace FROM unit JOIN revision USING(r) WHERE u=?")?;
@@ -56,8 +154,13 @@ impl Store {
         Ok(prepared)
     }
     pub fn prepare(&self, selector: Hash) -> Result<Prepared> {
+        ensure!(selected(selector).is_none(), "expected logical tag");
+        self.build_plan(selector)
+    }
+    fn build_plan(&self, selector: Hash) -> Result<Prepared> {
         // Never derive a destructive closure from unverified indexes or altered rows.
         let verified = self.verify_canonical()?;
+        let _targets = timing::span("targets_ms");
         let tx = self.db.unchecked_transaction()?;
         let h = head(&tx, &self.trust)?;
         ensure!(verified.root == h.root, "head changed since verification");
@@ -80,7 +183,7 @@ impl Store {
             )?
             .query_map([&targets], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<Id>>>()?;
-        let actions=self.db.prepare("WITH erased AS (SELECT value FROM json_each(?1)) SELECT a FROM authority_action WHERE policy_w IN erased OR basis_w IN erased OR value_w IN erased ORDER BY a")?.query_map([serde_json::to_string(&witnesses)?],|r|r.get(0))?.collect::<rusqlite::Result<Vec<Id>>>()?;
+        let actions = affected_actions(&self.db, &serde_json::to_string(&witnesses)?)?;
         Ok((witnesses, actions))
     }
     pub fn revoke(&mut self, p: Prepared, expected: Hash) -> Result<Revocation> {
@@ -108,8 +211,13 @@ impl Store {
             (h.s, h.root, h.epoch) == (plan.base, plan.root, plan.epoch),
             "stale plan"
         );
+        let preflight = timing::span("preflight_ms");
         crate::memo::preflight(&tx)?;
         sink.preflight(&plan, h.id)?;
+        drop(preflight);
+        // Prepare children before publishing denial. A crash rolls back
+        // these writes and recovery derives them from the pinned parent.
+        siblings(&tx, &self.trust, &h, &plan)?;
         let mut intent = Wire::default();
         intent
             .bytes(&h.encode())
@@ -170,6 +278,9 @@ impl Store {
                     &hash(prior)
                 )? == 32
             );
+            crate::memo::preflight(&tx)?;
+            sink.preflight(&plan, h.id)?;
+            siblings(&tx, &trust, &h, &plan)?;
             apply(tx, &trust, h, plan, sink)?;
         } else {
             let (plan, base): (Hash, Hash) = tx.query_row(
@@ -196,6 +307,9 @@ pub enum Stage {
 }
 pub trait ErasureSink {
     fn preflight(&mut self, _plan: &ErasurePlan, _store: Hash) -> Result<()> {
+        Ok(())
+    }
+    fn withdraw(&mut self, _store: Hash, _revisions: BTreeSet<Id>) -> Result<()> {
         Ok(())
     }
     fn deny(&mut self, _plan: &ErasurePlan) -> Result<()> {
@@ -258,6 +372,12 @@ fn apply(
     }
     sink.deny(&plan)?;
     sink.stage(Stage::Denied)?;
+    // Idempotent withdrawal must replay from the signed targets after a crash.
+    let revisions = tx
+        .prepare("SELECT DISTINCT r FROM unit WHERE u IN (SELECT value FROM json_each(?))")?
+        .query_map([serde_json::to_string(&plan.targets)?], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    sink.withdraw(h.id, revisions)?;
     tx.execute(
         "INSERT INTO revocation VALUES(?,?,1,?,?,?,?,?,?)",
         params![
@@ -326,50 +446,5 @@ fn apply(
 }
 
 #[cfg(test)]
-mod append_recovery {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn signed_multi_batch_recovers_partial_waterline_without_accepting_divergence() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("shilu-append-{}", std::process::id()));
-        fs::create_dir(&root)?;
-        let (db, trust) = (root.join("canonical.db"), root.join("trust"));
-        let mut store = Store::init(&db, &trust, [0; 32])?;
-        let cp = trust.join("checkpoint");
-        let waterline = trust.join("waterline");
-        let before = fs::read(&cp)?;
-        let rows = ["a", "b", "c"].map(|k| {
-            (
-                hash(k),
-                SourceRevision::text("file", k.as_bytes(), "1", "content"),
-            )
-        });
-        store.commit_keyed_revisions(&rows)?;
-        let expected = store.verify()?;
-        let signed = fs::read(&cp)?;
-        let all = fs::read(&waterline)?;
-        let pins = all[32..96].as_chunks::<32>().0;
-        let h = stored_head(&store.db, &store.trust)?;
-        fs::write(&cp, before)?;
-        store.trust.stage_append(&h, &signed, pins)?;
-        drop(store);
-        fs::write(trust.join("next"), &signed[..5])?;
-        let mut partial = all[..73].to_vec();
-        partial[72] ^= 1;
-        fs::write(&waterline, &partial)?;
-        assert!(Store::recover(&db, &trust, &mut Empty).is_err());
-        fs::write(&waterline, &all[..73])?;
-        assert!(Store::open(&db, &trust, false).is_err());
-        assert!(Store::recover(&db, &trust, &mut Empty)?);
-        assert!(!Store::recover(&db, &trust, &mut Empty)?);
-        let verified = Store::open(&db, &trust, false)?.verify()?;
-        assert_eq!(
-            (verified.root, verified.content_root),
-            (expected.root, expected.content_root)
-        );
-        assert_eq!(fs::read(&waterline)?, all);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-}
+#[path = "../tests/unit/erase.rs"]
+mod append_recovery;

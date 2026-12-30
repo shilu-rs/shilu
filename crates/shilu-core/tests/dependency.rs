@@ -27,6 +27,7 @@ fn history(times: &[i64]) -> History {
         actions: vec![action(1, 1)],
         denied: Default::default(),
         hidden: Default::default(),
+        quarantined: Default::default(),
         clock: times
             .iter()
             .enumerate()

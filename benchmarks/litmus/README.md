@@ -56,7 +56,10 @@ at 10, 30 and 50. Later evidence includes backfills. Sixty further same-term
 proposals carry no authority. Knowledge cuts come from actual write receipts.
 At K1 the probes use effective times 29 and 30, at K2 they use 29, 30 and 50,
 and at K3 they use 49 and 50. Each resolve must match one expected witness,
-its text and SHA-256. Frozen searches must return the entire visible set, and
+its text and SHA-256. Frozen searches use an exclusive `time_to` one microsecond
+past the requested instant. At the final cut, an extra probe excludes the
+records occurring exactly at 50 by setting `time_to=50`.
+Frozen searches must return the entire visible set, and
 direct opens of later witnesses must yield no body. The controls use the same
 engine. These fixtures do not measure natural-language policy inference.
 

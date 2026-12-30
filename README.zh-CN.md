@@ -15,7 +15,7 @@
 
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GNU%20AGPL--3.0--only-161412.svg?style=flat-square" alt="GNU AGPL-3.0-only"></a>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.4.0-10b981.svg?style=flat-square" alt="v0.4.0"></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.4.1-10b981.svg?style=flat-square" alt="v0.4.1"></a>
     <a href="#实测成绩单"><img src="https://img.shields.io/badge/LongMemEval--S-95.2%25-0284c7.svg?style=flat-square" alt="LongMemEval-S 95.2%"></a>
     <a href="#实测成绩单"><img src="https://img.shields.io/badge/写入成本-%240%20%C2%B7%200%20tokens-b45309.svg?style=flat-square" alt="$0 写入成本"></a>
   </p>
@@ -35,6 +35,12 @@
 </p>
 
 ---
+
+### v0.4.1 更新
+
+`read.db` v8 可按协议标识精确追踪回复和会话，区分事件发生时间与观测时间。用 `changes_since` 可读取已提交的变化。G5 可同时核验正向依据和覆盖范围，七段交付回执标明读者实际收到的原件与缺失字节。[本地证据协议 v1 适配器](docs/LOCAL_EVIDENCE_PROTOCOL.md) 默认使用 `thin`。本版还加固了擦除恢复，加快了验库、建索引、重复读取和宿主同步。
+
+**从 v0.4.0 升级**无需迁移 Schema 7。沿用原数据库和当前信任目录，用相同路径依次运行 `shilu verify`、`shilu index`、`shilu doctor`。大库请先等一次性索引重建完成，再切换 MCP 客户端。[发版说明](CHANGELOG.md)
 
 ## 用你自己的历史，60 秒见效
 
@@ -56,10 +62,13 @@ irm https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.ps1 | 
 
 **Homebrew：** `brew install shilu-rs/tap/shilu` · 先看会改什么再动手：`shilu onboard --dry-run` · 随时可一键干净撤回：`shilu uninstall`。完整校验与手动配置见 [docs/SETUP.md](docs/SETUP.md)。
 
-> **懒得开终端？把这句话直接发给你的 Claude Code / Codex：**
-> “帮我按 github.com/shilu-rs/shilu 装好 Shilu，先用 `shilu onboard --dry-run` 预览给我确认，再接入我的历史记录。”
+> **默认最小授权与离机提示：** 新接入宿主默认零可读命名空间（`--allow ""`），防止云端模型意外读取本地私密历史。请按宿主显式放行需要的来源，例如：
+> `shilu connect --host codex --allow file,session` *（无法核验下游模型是否在本地运行时，已授权返回的原文可能离机）。*
 
-> **装好重启 AI 工具后，立刻复制这句测自己的真实历史：**
+> **懒得开终端？把这句话直接发给你的 Claude Code / Codex：**
+> “帮我按 github.com/shilu-rs/shilu 装好 Shilu，先用 `shilu onboard --dry-run` 预览给我确认，再让我逐个勾选要放行给宿主的命名空间。”
+
+> **显式放行并重启 AI 工具后，立刻复制这句测自己的真实历史：**
 > “用 Shilu 查一下我上周关于【某个项目】的决定，把当时的原话引出来。”
 
 ---

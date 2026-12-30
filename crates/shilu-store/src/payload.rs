@@ -1,5 +1,6 @@
 use super::*;
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use serde_json::{Value, json};
 use std::ops::Range;
 use zeroize::Zeroizing;
 
@@ -114,7 +115,16 @@ pub(crate) struct Opened {
     pub ranges: Vec<Range<usize>>,
     pub bytes: Vec<u8>,
     pub private: Vec<u8>,
-    pub quotes: usize,
+    pub quotes: Vec<(Id, usize, Hash)>,
+}
+impl Opened {
+    pub fn quote(&self, w: Id) -> Result<(Id, usize, Hash)> {
+        Ok(self.quotes[self
+            .quotes
+            .binary_search_by_key(&w, |q| q.0)
+            .ok()
+            .context("quote id")?])
+    }
 }
 fn decode(meta: &[u8], raw: Vec<u8>, db: &Connection, u: Id, r: Id) -> Result<Opened> {
     let mut d = Decoder(meta);
@@ -136,8 +146,9 @@ fn decode(meta: &[u8], raw: Vec<u8>, db: &Connection, u: Id, r: Id) -> Result<Op
     let quotes = usize::try_from(d.i().context("quotes")?)?;
     ensure!(quotes > 0);
     let mut st =
-        db.prepare_cached("SELECT r,start_byte,end_byte FROM witness WHERE u=? ORDER BY w")?;
+        db.prepare_cached("SELECT r,start_byte,end_byte,w FROM witness WHERE u=? ORDER BY w")?;
     let mut rows = st.query([u])?;
+    let mut checked = Vec::with_capacity(quotes.min(meta.len() / 32));
     for _ in 0..quotes {
         let row = rows.next()?.context("missing witness")?;
         ensure!(row.get::<_, Id>(0)? == r);
@@ -146,11 +157,10 @@ fn decode(meta: &[u8], raw: Vec<u8>, db: &Connection, u: Id, r: Id) -> Result<Op
         let idx = ranges.partition_point(|x| x.end <= a);
         let x = ranges.get(idx).context("missing span")?;
         ensure!(a >= x.start && a < b && b <= x.end);
-        let off = offsets[idx];
-        ensure!(
-            d.take(32) == Some(hash(&raw[off + (a - x.start)..off + (b - x.start)]).as_slice()),
-            "quote_sha256"
-        );
+        let off = offsets[idx] + (a - x.start);
+        let quote = hash(&raw[off..off + (b - a)]);
+        ensure!(d.take(32) == Some(quote.as_slice()), "quote_sha256");
+        checked.push((row.get(3)?, off, quote));
     }
     ensure!(rows.next()?.is_none());
     let private = d.bytes().context("private frame")?.to_vec();
@@ -159,8 +169,14 @@ fn decode(meta: &[u8], raw: Vec<u8>, db: &Connection, u: Id, r: Id) -> Result<Op
         ranges,
         bytes: raw,
         private,
-        quotes,
+        quotes: checked,
     })
+}
+pub(super) fn unit_dek(db: &Connection, u: Id) -> Result<Option<Zeroizing<Hash>>> {
+    Ok(db
+        .prepare_cached("SELECT key_bytes FROM unit_key WHERE u=? AND status=0")?
+        .query_row([u], |r| r.get(0).map(Zeroizing::new))
+        .optional()?)
 }
 pub(crate) fn decrypt(
     db: &Connection,
@@ -168,7 +184,9 @@ pub(crate) fn decrypt(
     u: Id,
     decoder: &mut zstd::bulk::Decompressor<'_>,
 ) -> Result<Opened> {
-    let (r,len,count,root,check,key)=db.prepare_cached("SELECT r,byte_len,piece_count,cipher_root,key_check,key_bytes FROM unit JOIN unit_key USING(u) WHERE u=? AND status=0")?.query_row([u],|x|Ok((x.get::<_,Id>(0)?,x.get::<_,usize>(1)?,x.get::<_,i64>(2)?,x.get::<_,Hash>(3)?,x.get::<_,Hash>(4)?,Zeroizing::new(x.get::<_,Hash>(5)?))))?;
+    let (r,len,count,root,check,key)=db.prepare_cached(
+        "SELECT r,byte_len,piece_count,cipher_root,key_check,key_bytes FROM unit JOIN unit_key USING(u) WHERE u=? AND status=0")?
+        .query_row([u],|x|Ok((x.get::<_,Id>(0)?,x.get::<_,usize>(1)?,x.get::<_,Id>(2)?,x.get::<_,Hash>(3)?,x.get::<_,Hash>(4)?,Zeroizing::new(x.get(5)?))))?;
     ensure!(key_check(store, u, &key) == check, "DEK commitment");
     let aead = cipher(&key)?;
     let mut tree = Merkle::default();
@@ -195,13 +213,10 @@ pub(crate) fn decrypt(
         let compressed = aead
             .open_in_place(nonce, Aad::from(ad), &mut ct)
             .map_err(|_| anyhow!("AEAD authentication"))?;
-        let plain = decoder.decompress(compressed, n as usize)?;
-        ensure!(plain.len() == n as usize);
-        if pos < 0 {
-            meta.extend(plain)
-        } else {
-            raw.extend(plain)
-        }
+        let dst = if pos < 0 { &mut meta } else { &mut raw };
+        let from = dst.len();
+        dst.resize(from + n as usize, 0);
+        ensure!(decoder.decompress_to_buffer(compressed, &mut dst[from..])? == n as usize);
     }
     ensure!(
         tree.root() == root && tree.count == count && raw.len() == len && len > 0,
@@ -210,43 +225,69 @@ pub(crate) fn decrypt(
     decode(&meta, raw, db, u, r)
 }
 
-pub(super) type Route = std::collections::BTreeMap<&'static str, String>;
+pub(super) const ERASURE: [&str; 6] = [
+    "revoked",
+    "erased",
+    "head_erased",
+    "unknown_after_erasure",
+    "parent_revoked",
+    "parent_erased",
+];
+
+pub(super) type Meta = Option<(Id, Vec<u8>)>;
+pub(super) type Route = std::collections::BTreeMap<&'static str, Value>;
 
 // Treat values as opaque identifiers. Never normalize a path or infer provenance.
-fn event_route(private: &[u8]) -> Route {
+fn event_route(private: &[u8], primary: bool) -> Route {
     let mut route = Route::new();
     let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(private) else {
         return route;
     };
+    // Never accept a caller's assertion of verification. The only effects of
+    // sealed parent coordinates are a live dependency and denial on uncertainty.
+    for name in ["parent_wid", "parent_source"] {
+        if let Some(value) = fields.get(name) {
+            route.insert(name, value.clone());
+        }
+    }
+    for name in ERASURE {
+        if fields.get(name).is_some_and(|v| v != false) {
+            route.insert(name, Value::Bool(true));
+        }
+    }
+    if !primary {
+        return route;
+    }
     for (name, len) in [("cwd_root", 20), ("session_tag", 64), ("topic_tag", 64)] {
         if let Some(tag) = fields.get(name).and_then(serde_json::Value::as_str)
             && tag.len() == len
             && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         {
-            route.insert(name, tag.to_owned());
+            route.insert(name, json!(tag));
         }
     }
     if let Some(scope @ ("work" | "personal")) =
         fields.get("scope").and_then(serde_json::Value::as_str)
     {
-        route.insert("scope", scope.to_owned());
+        route.insert("scope", json!(scope));
     }
     route
 }
 
 /// Negative pieces contain layout, quote commitments and then private data.
-/// Only native evidence opens need the authenticated private tail.
+/// Every body disclosure needs the authenticated private tail for lineage.
 pub(super) fn part(
     db: &Connection,
     store: Hash,
     info: &Info,
     w: Id,
     (offset, len): (usize, usize),
-    route: Option<&mut Route>,
+    mut route: Option<(&mut Route, &mut Meta)>,
     decoder: &mut zstd::bulk::Decompressor<'_>,
 ) -> Result<Part> {
     let u = info.u;
-    let (kind,key,check,first,first_w)=db.prepare_cached("SELECT kind,key_bytes,key_check,(SELECT min(pos) FROM piece WHERE u=?),(SELECT min(w) FROM witness WHERE u=?) FROM unit JOIN unit_key USING(u) WHERE u=? AND status=0")?.query_row([u,u,u],|r|Ok((r.get::<_,Id>(0)?,Zeroizing::new(r.get::<_,Hash>(1)?),r.get::<_,Hash>(2)?,r.get::<_,Id>(3)?,r.get::<_,Id>(4)?)))?;
+    let key = unit_dek(db, u)?.context("erased")?;
+    let (kind,check,first,first_w)=db.prepare_cached("SELECT kind,key_check,(SELECT min(pos) FROM piece WHERE u=?),(SELECT min(w) FROM witness WHERE u=?) FROM unit JOIN unit_key USING(u) WHERE u=? AND status=0")?.query_row([u,u,u],|r|Ok((r.get::<_,Id>(0)?,r.get::<_,Hash>(1)?,r.get::<_,Id>(2)?,r.get::<_,Id>(3)?)))?;
     ensure!(first < 0 && key_check(&store, u, &key) == check);
     let cipher = cipher(&key)?;
     let mut get = db
@@ -263,7 +304,15 @@ pub(super) fn part(
         ensure!(plain.len() == n as usize);
         Ok(plain)
     };
-    let mut meta = read(first)?;
+    let cached = route
+        .as_mut()
+        .and_then(|(_, m)| m.take())
+        .filter(|(id, _)| *id == u);
+    let mut next = if cached.is_some() { 0 } else { first + 1 };
+    let mut meta = match cached {
+        Some((_, b)) => b,
+        None => read(first)?,
+    };
     let mut header = Decoder(&meta);
     ensure!(header.i() == Some(7));
     let count = usize::try_from(header.i().context("layout")?)?;
@@ -271,8 +320,7 @@ pub(super) fn part(
         .checked_mul(16)
         .and_then(|n| n.checked_add(24))
         .context("overflow")?;
-    let route = route.filter(|_| kind == 1 && info.kind == 1);
-    let mut next = first + 1;
+    let primary = kind == 1 && info.kind == 1;
     while meta.len() < prefix || (route.is_some() && next < 0) {
         ensure!(next < 0);
         meta.extend(read(next)?);
@@ -293,16 +341,16 @@ pub(super) fn part(
     let index = w - first_w;
     let quotes = d.i().context("count")?;
     ensure!(index >= 0 && index < quotes);
-    if let Some(out) = route {
+    if let Some((out, _)) = &mut route {
         let size = usize::try_from(quotes)?
             .checked_mul(32)
             .context("quote size")?;
         d.take(size).context("quote commitments")?;
         let private = d.bytes().context("private frame")?;
         ensure!(d.0.is_empty(), "trailing metadata");
-        *out = event_route(private);
-        if quotes > 1 {
-            out.insert("capture", format!("{first_w}:{quotes}"));
+        **out = event_route(private, primary);
+        if primary && quotes > 1 {
+            out.insert("capture", json!(format!("{first_w}:{quotes}")));
         }
     }
     let addr = prefix + index as usize * 32;
@@ -336,6 +384,13 @@ pub(super) fn part(
         metadata,
         quote,
     };
+    // Metadata-only dependency verification.
+    if len == 0 {
+        if let Some((_, cache)) = route {
+            *cache = Some((u, meta));
+        }
+        return Ok(res);
+    }
     for i in lo / chunk..=(hi - 1) / chunk {
         let b = read(i as Id)?;
         res.decrypted += b.len();
@@ -360,44 +415,19 @@ pub(super) fn quote(db: &Connection, store: Hash, w: Id) -> Result<Hash> {
     )?;
     let info = Info {
         u,
-        r: 0,
-        ns: String::new(),
-        access: String::new(),
-        seq: 0,
-        kind: 0,
         start,
         len,
-        source: [0; 32],
-        parent_r: None,
-        family: [0; 32],
-        observed_us: 0,
-        occurred_from: None,
-        occurred_to: None,
-        family_kind: String::new(),
-        source_order: None,
-        native_key: None,
-        actor: None,
-        audience: vec![],
-        forward_origin: None,
+        ..Info::default()
     };
-    Ok(part(
-        db,
-        store,
-        &info,
-        w,
-        (0, len),
-        None,
-        &mut zstd::bulk::Decompressor::new()?,
-    )?
-    .quote)
+    let mut dec = zstd::bulk::Decompressor::new()?;
+    Ok(part(db, store, &info, w, (0, len), None, &mut dec)?.quote)
 }
 
 impl Store {
     /// Open a bounded evidence range and align partial UTF-8 code points when possible.
     /// Read routing data once, even if the requested range needs realignment.
     pub fn open_evidence(&self, w: Id, offset: usize, len: usize) -> Result<(usize, Part, Route)> {
-        let mut route = Route::new();
-        let mut part = self.read_part(w, offset, len, Some(&mut route))?;
+        let (mut part, route) = self.disclosure_part(w, offset, len)?;
         if std::str::from_utf8(&part.bytes).is_ok() {
             return Ok((offset, part, route));
         }
@@ -412,12 +442,8 @@ impl Store {
             start -= 1;
         }
         let candidate = &inspect.bytes[start..];
-        let text = match std::str::from_utf8(candidate) {
-            Ok(text) => text,
-            Err(e) if e.error_len().is_none() => {
-                std::str::from_utf8(&candidate[..e.valid_up_to()])?
-            }
-            Err(_) => return Ok((offset, part, route)),
+        let Ok(text) = text::utf8_prefix(candidate) else {
+            return Ok((offset, part, route));
         };
         let Some(first) = text.chars().next() else {
             return Ok((offset, part, route));

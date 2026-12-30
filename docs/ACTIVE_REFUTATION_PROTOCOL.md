@@ -1,14 +1,14 @@
-# Active refutation protocol
+# Active refutation protocol (archived)
+
+The `shilu_rightbrain.refutation` module has been retired and removed. All imports and calls below are historical examples. Use the [local evidence protocol](LOCAL_EVIDENCE_PROTOCOL.md) for original reads and the [native action gate](recipes/G5_GATEHOOKS.md) for execution checks. The examples below apply to older versions.
 
 A host can check a premise before it acts. The check answers a narrow
 question. Does a specific, active record contradict this claim about a
 single-valued field at the requested time? Originals prove what was recorded.
 They cannot establish unrecorded external reality.
 
-Run `shilu-cli demo --refute` with a native binary and Python 3.11+.
-The disposable demo registers **Premise A → Plan B → Action Deploy**, checks
-an incorrect recollection, simulates an Owner-approved change, validates the
-blocked action and erases A. Shilu does not intercept SQL. The host must inspect `should_block_execution`, obtain separate authorization and check fresh receipts before acting. Setup or argument errors may exit 2. The demo never contacts a model or deploys anything.
+The host checks `should_block_execution` before acting. Obtain separate
+authorization and check fresh receipts with the [native action gate](recipes/G5_GATEHOOKS.md).
 
 ## Decision table
 
@@ -69,25 +69,21 @@ synthetic stores. They set no latency guarantee for production workloads.
 
 ## Read-only wire contract
 
-The CLI accepts inline JSON, a path or `-` for stdin. For a store with an
-explicit `day=Friday` record dated before the claim, try the following.
+Use the Python package with an explicit authority slot and trusted store paths.
 
-```sh
-shilu-cli refute --db canonical.db --trust trust --allow file --claim - <<'JSON'
-{
-  "scope": "team", "subject": "release", "key": "day", "namespace": "file",
-  "claimed_state": "Monday", "time_ref": 1735776000000000,
-  "utterance_kind": "action", "confidence": 0.97,
-  "explicit_update_signal": false, "explicit_reversal_signal": false
-}
-JSON
+```python
+from shilu_rightbrain.refutation import PremiseClaim, refute_store
+
+claim = PremiseClaim(scope="team", subject="release", key="day", namespace="file",
+                     claimed_state="Monday", time_ref=1735776000000000,
+                     utterance_kind="action", confidence=0.97)
+result = refute_store(binary, db, trust, ["file"], claim)
 ```
 
 Times are UTC microseconds. Supply `statement`, `decision`, `action`, `question`,
 `reported_speech` or `sarcasm_or_hypothetical`. Defaults are namespace `file`, confidence 1,
-both signals false and threshold 0.85. Use `--threshold` to choose a confidence
-floor in [0, 1] and `--silent` to suppress interruptions. Duplicate keys are
-rejected. Success emits one JSON `RefutationResult` on stdout. Check
+both signals false and threshold 0.85. Use `threshold` to choose a confidence
+floor in [0, 1] and `silent_mode=True` to suppress interruptions. Check
 `should_block_execution` independently of the process exit code.
 
 The Python entry point is `shilu_rightbrain.refutation.refute_store`.

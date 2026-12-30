@@ -21,7 +21,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python3 scripts/release.py "$GITHUB_REF_NAME"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/release.py "$GITHUB_REF_NAME"
   verify:
     needs: preflight
     uses: ./.github/workflows/v7.yml
@@ -62,7 +65,10 @@ jobs:
       - name: Build with remapped source paths
         shell: bash
         run: |
-          export RUSTFLAGS="--remap-path-prefix=$(python3 -c 'from pathlib import Path; print(Path.home())')=build --remap-path-prefix=$GITHUB_WORKSPACE=source"
+          # Native paths, no CRLF in substitutions, and no splitting on spaces.
+          home_dir=$(python -c 'from pathlib import Path; print(Path.home(), end="")')
+          workspace=$(python -c 'from pathlib import Path; print(Path.cwd(), end="")')
+          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$home_dir=build"$'\x1f'"--remap-path-prefix=$workspace=source"
           if [[ "$RUNNER_OS" != Windows ]]; then export CFLAGS="-ffile-prefix-map=$HOME=build"; fi
           cargo build --release --locked -p shilu --target "$TARGET"
       - name: Build and test the unpacked native release
@@ -70,8 +76,8 @@ jobs:
         run: |
           exe="target/$TARGET/release/shilu"
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
-          python3 scripts/release.py "$GITHUB_REF_NAME" --target "$TARGET" --binary "$exe" --unpack-to target/unpacked
-          python3 scripts/bare_mcp_acceptance.py --binary "target/unpacked/shilu-$GITHUB_REF_NAME-$TARGET/${exe##*/}"
+          python scripts/release.py "$GITHUB_REF_NAME" --target "$TARGET" --binary "$exe" --unpack-to target/unpacked
+          python scripts/bare_mcp_acceptance.py --binary "target/unpacked/shilu-$GITHUB_REF_NAME-$TARGET/${exe##*/}"
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.target }}
@@ -90,6 +96,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           pattern: archive-*
@@ -98,16 +107,16 @@ jobs:
       - name: Check archives and prepare optional assets
         run: |
           set -euo pipefail
-          python3 scripts/release.py "$GITHUB_REF_NAME" > release-notes.md
+          python scripts/release.py "$GITHUB_REF_NAME" > release-notes.md
           if [[ -f scripts/package_cli.py ]]; then
-            python3 scripts/package_cli.py dist/shilu-cli.pyz
+            python scripts/package_cli.py dist/shilu-cli.pyz
           fi
           cd dist
           shopt -s nullglob
           archives=(*.tar.gz *.zip)
           test "${#archives[@]}" = 6
           sha256sum "${archives[@]}" *.pyz > SHA256SUMS.txt
-          python3 ../scripts/render_homebrew_formula.py --tag "$GITHUB_REF_NAME" --sums SHA256SUMS.txt --output shilu.rb
+          python ../scripts/render_homebrew_formula.py --tag "$GITHUB_REF_NAME" --sums SHA256SUMS.txt --output shilu.rb
           sha256sum shilu.rb >> SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
       - uses: actions/attest-build-provenance@v2

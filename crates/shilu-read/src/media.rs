@@ -29,17 +29,21 @@ fn connect(path: &Path) -> Result<Connection> {
       CREATE INDEX IF NOT EXISTS media_unit ON media(u);")?;
     Ok(db)
 }
-pub(super) fn preflight(dir: &Path, p: &ErasurePlan, store: Hash) -> Result<()> {
+pub(super) fn purge_all(dir: &Path, p: &ErasurePlan, check: Option<Hash>) -> Result<()> {
     let media = dir.join("media");
-    if media.try_exists()? {
-        ensure!(media.symlink_metadata()?.is_dir());
-        for entry in media.read_dir()? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "db") {
-                ensure!(path.symlink_metadata()?.is_file());
-                let mut db =
-                    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-                let tx = db.transaction()?;
+    if !media.try_exists()? {
+        return Ok(());
+    }
+    ensure!(media.symlink_metadata()?.is_dir());
+    for entry in media.read_dir()? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "db") {
+            ensure!(path.symlink_metadata()?.is_file());
+            let mut db =
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            db.execute_batch("PRAGMA secure_delete=ON")?;
+            let tx = db.transaction()?;
+            if let Some(store) = check {
                 let stamp = manifest(&tx)?;
                 ensure!(
                     stamp == ProjectionManifest::default()
@@ -51,23 +55,10 @@ pub(super) fn preflight(dir: &Path, p: &ErasurePlan, store: Hash) -> Result<()> 
                 );
                 purge(&tx, p)?;
                 tx.rollback()?;
+            } else {
+                purge(&tx, p)?;
+                tx.commit()?;
             }
-        }
-    }
-    Ok(())
-}
-pub(super) fn purge_all(dir: &Path, p: &ErasurePlan) -> Result<()> {
-    let media = dir.join("media");
-    if !media.try_exists()? {
-        return Ok(());
-    }
-    for entry in media.read_dir()? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "db") {
-            let db =
-                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            db.execute_batch("PRAGMA secure_delete=ON")?;
-            purge(&db, p)?;
         }
     }
     Ok(())
@@ -124,17 +115,7 @@ impl<X: Extractor> Media<X> {
             )?;
             drop(insert);
             ensure!(src.manifest(MEDIA_VERSION)? == top);
-            tx.execute("DELETE FROM manifest", [])?;
-            tx.execute(
-                "INSERT INTO manifest VALUES(?,?,?,?,?)",
-                params![
-                    top.store_id,
-                    top.input_seq,
-                    top.input_root,
-                    top.revocation_epoch,
-                    top.builder_version
-                ],
-            )?;
+            write_manifest(&tx, top)?;
             tx.commit()?;
         }
         self.stamp = top;

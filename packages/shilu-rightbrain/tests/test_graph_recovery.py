@@ -8,9 +8,8 @@ import time
 
 import pytest
 
-from shilu_rightbrain import _projection
 from shilu_rightbrain.dependency_graph import DependencyGraph
-from shilu_rightbrain.receipt_runtime import issue_premise_receipt
+from shilu_rightbrain.dependency_graph import issue_premise_receipt
 from test_dependency_graph import ALL, chain, cross_check
 from test_projection_erasure import setup
 from test_receipt_runtime import A, B, args, check, issue, remember
@@ -98,7 +97,7 @@ def test_genesis_prefix(binary, tmp_path, count):
 
 
 def test_bad_outer_shapes_and_missing_projections(store):
-    graph, records, ledger, pair, _ = setup(store)
+    graph, records, _ = setup(store)
     paths = graph.path, graph.watermark
     before = [p.read_bytes() for p in paths]
     for bad in ({}, "", b""):
@@ -106,14 +105,10 @@ def test_bad_outer_shapes_and_missing_projections(store):
             graph.rebuild(bad, grants=ALL)
         assert before == [p.read_bytes() for p in paths]
     graph.path.unlink()
-    ledger.path.unlink()
     with pytest.raises(ValueError, match="rebuild"):
         graph.register(issue(store, B))
-    with pytest.raises(ValueError, match="rebuild"):
-        ledger.record_decision("Other", decision_witness_id=2, forecast_prob=.6)
-    assert not ledger.path.exists() and not graph.path.exists()
+    assert not graph.path.exists()
     graph.rebuild(iter(records), grants=ALL)
-    ledger.rebuild(pair, grants=ALL)
 
 
 @pytest.mark.parametrize("explicit_default", [False, True])
@@ -145,19 +140,20 @@ def test_foreign_database_is_never_replaced(store, explicit_default):
 
 
 def test_custom_cache_paths_remain_independent_of_legacy_files(store, tmp_path):
-    from shilu_rightbrain.calibration import CalibrationLedger
     remember(store, A, 1)
-    for cls, name, arg in [(DependencyGraph, "dependency", "dep_db"),
-                           (CalibrationLedger, "calibration", "cal_db")]:
-        cache = cls(*args(store), **{arg: tmp_path / f"shilu-{name}.db"})
-        record = issue(store, A, watermark_path=cache.watermark)
-        legacy = cls(*args(store)).path.with_name(f"{name}.db")
-        legacy.write_bytes(b"foreign")
-        if name == "dependency":
-            cache.register(record)
-        else:
-            cache.record_decision("Other", decision_witness_id=1, forecast_prob=.5, falsification_conditions=["miss"])
-        assert cache.path.exists() and legacy.read_bytes() == b"foreign"
+    cache = DependencyGraph(*args(store), dep_db=tmp_path / "custom.json")
+    legacy = DependencyGraph(*args(store)).path.with_name("dependency.db")
+    legacy.write_bytes(b"foreign")
+    cache.register(issue(store, A, watermark_path=cache.watermark))
+    assert cache.path.exists() and legacy.read_bytes() == b"foreign"
+
+    from shilu_rightbrain._projection import _lstat_same
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link_dir"
+    link_dir.symlink_to(real_dir)
+    assert not _lstat_same(real_dir, link_dir)
+    assert not _lstat_same(real_dir, tmp_path / "absent")
 
 
 def test_missing_version_table_requires_full_rebuild(store):
@@ -214,39 +210,6 @@ def test_publication_has_only_one_commit_point(store, monkeypatch, mode, point):
     assert mark["dependency_versions"] == {n["receipt_id"]: n["dependency_sha256"] for n in nodes}
 
 
-@pytest.mark.parametrize("mode", ["implicit", "explicit", "dir_alias", "name_alias"])
-def test_unsigned_old_calibration_requires_rebuild(store, mode):
-    from shilu_rightbrain.calibration import CalibrationLedger
-    _, _, ledger, records, markers = setup(store)
-    old = ledger.path.with_name("calibration.db")
-    ledger.path.rename(old)
-    _projection.anchor(ledger.path, ledger.watermark).unlink()
-    with closing(sqlite3.connect(old)) as db, db:
-        db.execute("PRAGMA user_version=0")
-    before = old.read_bytes(), ledger.watermark.read_bytes()
-    auths_before = sorted(ledger.watermark.parent.glob(f"{ledger.watermark.name}.*.auth"))
-    case_insensitive = _projection._case_insensitive(ledger.path.parent)
-    if mode == "implicit":
-        target = None
-    elif mode == "explicit":
-        target = ledger.path
-    elif mode == "dir_alias":
-        target = ledger.path.parent.with_name(ledger.path.parent.name.swapcase()) / ledger.path.name
-    else:
-        target = ledger.path.with_name(ledger.path.name.swapcase())
-    if mode in ("dir_alias", "name_alias") and not case_insensitive:
-        pytest.skip("volume is case-sensitive")
-    fresh = CalibrationLedger(*args(store), cal_db=target)
-    assert fresh.path == ledger.path
-    with pytest.raises(ValueError, match="rebuild"):
-        fresh.record_decision("Other", decision_witness_id=1, forecast_prob=.5, falsification_conditions=["miss"])
-    assert (old.read_bytes(), ledger.watermark.read_bytes()) == before and not fresh.path.exists()
-    assert sorted(ledger.watermark.parent.glob(f"{ledger.watermark.name}.*.auth")) == auths_before
-    fresh.rebuild(records, grants=ALL)
-    assert fresh.calibrate(markers[3], grants=ALL, min_samples=1)["resolved_count"] == 1
-    assert old.read_bytes() == before[0]
-
-
 def test_case_alias_explicit_default_dependency_blocks_unsigned_old(store, tmp_path):
     remember(store, A, 1)
     first = DependencyGraph(*args(store))
@@ -277,32 +240,6 @@ def test_case_alias_explicit_default_dependency_blocks_unsigned_old(store, tmp_p
         assert sorted(first.watermark.parent.glob(f"{first.watermark.name}.*.auth")) == auths_before
 
 
-def test_numeric_db_missing_read_dir_and_symlink_safety(tmp_path):
-    from shilu_rightbrain._projection import _lstat_same, cache_path, anchor
-    parent = tmp_path / "case_alpha"
-    parent.mkdir()
-    db = parent / "123"
-    db.write_bytes(b"")
-    floor = parent / "123.calibration.floor"
-    old_dir = parent / "123.read"
-    old = (old_dir / "calibration.db").resolve()
-    current = (old_dir / "shilu-calibration.db").resolve()
-    anchor(old, floor).write_text("{}")
-    probe_dir = tmp_path / "case_probe_num"
-    probe_dir.mkdir()
-    if os.path.exists(probe_dir.with_name("CASE_PROBE_NUM")) and os.path.samefile(
-        probe_dir, probe_dir.with_name("CASE_PROBE_NUM")
-    ):
-        resolved, legacy = cache_path(db, floor, "calibration", old_dir / "SHILU-CALIBRATION.DB")
-        assert resolved == current and legacy == old
-    real_dir = tmp_path / "real_dir"
-    real_dir.mkdir()
-    link_dir = tmp_path / "link_dir"
-    link_dir.symlink_to(real_dir)
-    assert not _lstat_same(real_dir, link_dir)
-    assert not _lstat_same(real_dir, tmp_path / "missing_dir")
-
-
 def test_old_or_missing_generation_requires_full_pinned_set(store):
     graph, _, records = chain(store)
     old = graph.path.read_bytes()
@@ -327,7 +264,7 @@ def test_first_empty_rebuild_binds_explicit_floor_before_publication(store, tmp_
     graph = DependencyGraph(*args(store))
     default, floor = graph.watermark, tmp_path / "separate" / "head"
     assert graph.rebuild([], grants=ALL, watermark_path=floor)["registered"] == 0
-    assert not default.exists() and not _projection.anchor(graph.path, default).exists()
+    assert not default.exists()
     assert json.loads(floor.read_bytes())["dependency_versions"] == {}
     assert json.loads(floor.read_bytes())["collection_sha256"] in json.loads(graph.path.read_bytes())
     assert graph.affected(grants=ALL, watermark_path=floor)["head_seq"] == 3

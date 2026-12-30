@@ -1,11 +1,26 @@
 use super::*;
-fn installed(command: &str) -> bool {
+fn executable(command: &str) -> Option<PathBuf> {
     let file = format!("{command}{}", std::env::consts::EXE_SUFFIX);
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(&file).is_file()))
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path).map(|d| d.join(&file)).find(|p| {
+            #[cfg(unix)]
+            use std::os::unix::fs::PermissionsExt;
+            #[cfg(unix)]
+            if !p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
+                return false;
+            }
+            p.is_absolute() && p.is_file()
+        })
+    })
+}
+pub fn parser() -> Option<PathBuf> {
+    executable("shilu-parsers")
+}
+fn installed(command: &str) -> bool {
+    executable(command).is_some()
 }
 pub fn extensions() -> Value {
-    json!({"parsers":installed("shilu-parsers"),"rightbrain":installed("shilu-rightbrain"),"vision":installed("wemm-omni-embed")})
+    json!({"parsers":parser().is_some(),"rightbrain":installed("shilu-rightbrain"),"vision":installed("wemm-omni-embed")})
 }
 #[cfg(unix)]
 fn disk(p: &Path) -> Option<u64> {

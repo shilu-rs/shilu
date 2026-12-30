@@ -402,7 +402,7 @@ fn tail_cap_lifts_when_only_weak_alternatives_exist() -> Result<()> {
 
 #[test]
 fn erase_preceding_user_removes_links_and_echo_without_touching_other_indexes() -> Result<()> {
-    assert_eq!((LEXICAL_VERSION, VECTOR_VERSION, MEDIA_VERSION), (5, 4, 4));
+    assert_eq!((LEXICAL_VERSION, MEDIA_VERSION), (8, 4));
     let (_f, mut s, mut i) = Files::create()?;
     turns(
         &mut s,

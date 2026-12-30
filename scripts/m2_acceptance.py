@@ -61,7 +61,7 @@ g2 = [read(case + "/gate-02-erasure-extension.json") for case in ["pack", "repea
 pack, repeat = read("ERASURE_PROOF.json")["experiments"]
 require(pack["direct_copies"] == 1 and pack["pack_size"] > 1 and repeat["direct_copies"] > 1, "fixture")
 for item, copies in zip(g2, [1, repeat["direct_copies"]]):
-    require(item["units"] == copies == item["initial_vector_owners"]
+    require(item["units"] == copies
             and len(item["crash_exit_71"]) == 7 and item["collateral_loss"] == item["revivals"] == 0
             and item["synthetic_before"] >= min_media, "erasure")
 require(g2[0]["pack_neighbors"] == pack["pack_size"] - 1, "neighbors")
@@ -75,11 +75,6 @@ for key in ["baseline", "scaled"]:
     require(all("SCAN " not in x for x in g3[key]["plans"])
             and all(x["p95_us"] < 100000 for x in g3[key]["readers"].values()), "read plan")
 require(g3["expansion"]["extra_witnesses"] == 1200 * int(os.getenv("M2_BATCHES", "3000")), "scale")
-g4 = read("g4/gate-04-vector-delta.json")
-require(g4["real_f32_rows"] >= int(os.getenv("M2_MIN_VECTORS", "200000")) and g4["delta_rows"] == 100
-        and g4["cache_arc_reused"] == g4["base_segments"] == len(g4["unchanged_base_hashes"])
-        and g4["bytes_reloaded_on_append"] == g4["full_matrix_reloads"] == g4["invalid_bytes"]
-        == g4["residual_target_owners"] == 0 and g4["purged_rows"] > 0, "vector")
 g5 = read("g5/gate-05-host-parity.json")
 require(g5["identical_triples"] == g5["cases"] and g5["dir_hits_each"] == g5["dir_notes"]
         and g5["peak_mcp_frame"] <= 6000 and g5["illegal_disclosures"] == 0, "parity")
@@ -88,7 +83,6 @@ for name, data, logs in [
     ("gate-01-rebuild", g1, ["verify", "authorize", "gate01", "tamper"]),
     ("gate-02-erasure-extension", g2, ["register", "pack", "repeat"]),
     ("gate-03-resolve", g3, ["expand", "baseline", "scaled"]),
-    ("gate-04-vector-delta", g4, ["vectors", "gate04"]),
     ("gate-05-host-parity", g5, ["gate05"]),
 ]:
     report = {"commit": commit, "status": "PASS", "measurements": data,
@@ -107,9 +101,8 @@ write("M2_ACCEPTANCE.json", {
     "test_scope": [
         "The host SQL check covers the v7 CLI and MCP; external host adapters are outside M2.",
         "Cold samples reopen the store, trust and index. OS caches were not evicted.",
-        "Gate 04 uses real f32 values. Rendered memory digests are load-only fixtures, never mapped to unverified v7 owners. The 100 new delta vectors are synthetic.",
         "Gate 02 injects process exit at stage boundaries. External backups, hardware faults and filesystem history are outside this experiment."
     ],
     "sha256": {str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest() for f in files},
 })
-print(commit, "5/5 PASS")
+print(commit, "4/4 PASS")

@@ -89,33 +89,8 @@ pub(super) fn history(
     let mut rows = st.query(params![k.0, k.1, k.2, known])?;
     let mut actions = vec![];
     while let Some(r) = rows.next()? {
-        let op = match r.get::<_, Id>(5)? {
-            1 => Op::Assert,
-            2 => Op::Retire,
-            3 => Op::Challenge,
-            4 => Op::Reinstate,
-            _ => bail!("invalid action"),
-        };
-        let a = AuthorityAction {
-            id: r.get(0)?,
-            known: r.get(1)?,
-            scope: k.0.clone(),
-            subject: k.1,
-            key: k.2.clone(),
-            op,
-            actor: r.get(6)?,
-            authority: r.get(7)?,
-            policy: r.get(8)?,
-            basis: r.get(9)?,
-            value: r.get(10)?,
-            target: r.get(11)?,
-            from: r.get(12)?,
-            to: r.get(13)?,
-        };
-        for w in [Some(a.policy), Some(a.basis), a.value]
-            .into_iter()
-            .flatten()
-        {
+        let a = Store::authority_row(r)?;
+        for w in a.witnesses() {
             if !db
                 .prepare_cached("SELECT EXISTS(SELECT 1 FROM doc WHERE w=?)")?
                 .query_row([w], |r| r.get::<_, bool>(0))?

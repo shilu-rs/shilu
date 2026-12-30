@@ -16,7 +16,7 @@ class Host:
         return json.loads(self.store.run(op, "--json", json.dumps(kwargs)))
 
 
-def test_early_stop_precedes_even_memo_lookup(store, monkeypatch):
+def test_early_stop_precedes_expansion(store, monkeypatch):
     h = Host(store)
 
     def fail(*args, **kw):
@@ -24,10 +24,7 @@ def test_early_stop_precedes_even_memo_lookup(store, monkeypatch):
 
     monkeypatch.setattr(query, "_variants", fail)
 
-    class NoCall:
-        view = fail
-
-    p = query.execute_query(h, "synthetic source", memo_client=NoCall())
+    p = query.execute_query(h, "synthetic source")
     assert p["trace"]["early_stop"] and h.events.count("locate") == 1
     assert not p["derived_cards"] and p["left_witnesses"]
     for row in p["left_witnesses"]:
@@ -127,38 +124,9 @@ def test_original_png_and_crop_have_distinct_geometry_and_content():
             render_region(data, 1, box)
 
 
-def test_verified_memos_are_optional_and_never_change_the_originals(store):
-    from shilu_rightbrain.memo import MemoClient
-
-    h = Host(store)
-    store.run("clip", "meeting " + "trace " * 300, "--namespace", "work", "--source", "long")
-    receipt = store.client.seal("cc" * 32, "summary", [2], "meeting outcome approved")
-    base = query.execute_query(h, "what happened at the meeting?")
-    richer = query.execute_query(h, "what happened at the meeting?", memo_client=store.client, episode_mode="full")
-    assert base["left_witnesses"] == richer["left_witnesses"]
-    assert richer["derived_cards"][0]["memo_id"] == receipt["memo_id"]
-    assert "observed_at=" in richer["packet"] and "scope=work" in richer["packet"]
-    assert "动作前须以当下实测" in richer["packet"]
-    assert richer["explain"]["budget"]["actual_derived_ratio"] <= 0.2
-    with pytest.raises(query.EvidenceChanged):
-        query.execute_query(
-            h,
-            "what happened at the meeting?",
-            namespaces=["work"],
-            memo_client=store.client,
-        )
-    forged = MemoClient(store.binary, store.db, store.db.parent, ["work"])
-    with pytest.raises(query.EvidenceChanged):
-        query.execute_query(h, "what happened at the meeting?", memo_client=forged)
-    store.forget(2)
-    assert not query.execute_query(h, "what happened at the meeting?", memo_client=store.client, episode_mode="full")[
-        "derived_cards"
-    ]
-
-
 def test_empty_memo_only_results_never_make_a_packet(store):
     store.client.seal("dd" * 32, "summary", [1], "unmatched signal")
-    assert not query.execute_query(Host(store), "unmatched signal", memo_client=store.client)[
+    assert not query.execute_query(Host(store), "unmatched signal")[
         "packet"
     ]
 
@@ -189,7 +157,7 @@ def test_fixed_offset_and_missing_event_time(store):
     assert anchor["anchor"].endswith("+08:00") and anchor["w"] == 4
 
 
-def test_reserve_only_preselection_bytes_and_release_duplicates():
+def test_only_originals_consume_the_packet_budget():
     from shilu_rightbrain.packetizer import assemble_evidence_packet
 
     originals = [
@@ -204,8 +172,8 @@ def test_reserve_only_preselection_bytes_and_release_duplicates():
     plan = assemble_evidence_packet(
         "topic", originals, [card], 16000, plan_derived=True, explain=True
     )
-    assert len(plan["derived_cards"]) == 1
-    assert plan["explain"]["budget"]["left_ratio"] >= 0.8
+    assert not plan["derived_cards"]
+    assert plan["explain"]["budget"]["left_ratio"] == 1
     assert len(plan["packet"].encode()) <= 16000
     base = assemble_evidence_packet("topic", originals, [], 16000)
     duplicate = dict(card, supporting_ws=[1])
@@ -223,78 +191,6 @@ def test_typographic_apostrophe_retains_english_expansion():
         "design" in candidate and "ways" not in candidate for candidate in variants
     )
     assert not query._variants("ERR-184")
-
-
-def test_observation_labels_do_not_merge_independent_notes(store):
-    from shilu_rightbrain.history_hint import NOTICE
-
-    store.run("clip", "roadmap " + "project " * 450, "--namespace", "work", "--source", "plan")
-    notes = [
-        "roadmap alpha phase approved for Q1",
-        "roadmap beta budget cap is fifty thousand",
-    ]
-    for w, text in zip((1, 3), notes):
-        store.client.seal(f"{w:064x}", "summary", [w], text)
-    result = query.execute_query(
-        Host(store), "what are the roadmap updates?", memo_client=store.client, episode_mode="full"
-    )
-    assert len(result["derived_cards"]) == 2
-    assert {c["text"] for c in result["derived_cards"]} == set(notes)
-    assert result["packet"].count(NOTICE) == result["packet"].count("scope=public") == 2
-    assert result["explain"]["budget"]["actual_derived_ratio"] <= 0.2
-    assert 2 * len(NOTICE.encode()) < result["explain"]["budget"]["derived_bytes"]
-
-
-def test_habit_is_not_an_absolute_rule():
-    from shilu_rightbrain.history_hint import navigation_only
-
-    assert navigation_only("User always works from home on Fridays")
-    for rule in (
-        "This rule always works",
-        "This command will never fail",
-        "Always use this tool",
-        "This policy is permanently valid",
-        "这个命令永远有效",
-    ):
-        assert not navigation_only(rule)
-
-
-@pytest.mark.parametrize(
-    ("question", "topic"),
-    [
-        ("上次部署会议的决定是什么？", "部署"),
-        ("Can you recommend something regarding the budget?", "budget"),
-    ],
-)
-def test_old_summaries_behind_a_full_page_of_negative_decisions(
-    store, monkeypatch, question, topic
-):
-    from shilu_rightbrain.memo import MemoClient
-
-    store.client.seal("da" * 32, "summary", [2], f"{topic} alpha")
-    original = MemoClient.view
-    probes = []
-
-    def crowded(self, **kwargs):
-        if "query" not in kwargs:
-            return {
-                "items": [
-                    dict(
-                        memo_id=100 + i,
-                        derived=True,
-                        instruction_authority="none",
-                        result_kind="navigation",
-                    )
-                    for i in range(100)
-                ]
-            }
-        probes.append(kwargs["query"])
-        return original(self, **kwargs)
-
-    monkeypatch.setattr(MemoClient, "view", crowded)
-    session = query._Session(Host(store), None, None)
-    assert query._cards(session, store.client, question)[0]["text"] == f"{topic} alpha"
-    assert topic in probes and len(probes) <= 4
 
 
 def test_explicit_month_is_a_soft_civil_time_anchor():
@@ -393,56 +289,3 @@ def test_advice_prioritizes_active_user_context_without_authority_upgrade():
     ):
         assert query._advice_prior(recall, row) == 1
     assert row["forward_origin"] == row["audience_ref"] == "unknown"
-
-
-def test_zero_overlap_timeline_verifies_and_delivers_rollups_in_time_order(store):
-    from shilu_rightbrain.history_hint import NOTICE
-
-    for i, (stamp, label) in enumerate(
-        [(1790000000000000, "Orchid kickoff"), (1790100000000000, "Cedar shipped")]
-    ):
-        store.run(
-            "clip",
-            f"source {i} " + chr(65 + i) * 2400,
-            "--namespace",
-            "work",
-            "--source",
-            str(i),
-        )
-        store.client.seal(
-            f"{i + 11:064x}",
-            "episode_rollup",
-            [4 + i],
-            json.dumps(dict(occurred_from=stamp, occurred_to=stamp, summary=label)),
-        )
-    store.client.seal("fa" * 32, "summary", [2], "exclude unrelated preference")
-    for prompt in ("Give a chronological overview", "按时间顺序复盘"):
-        result = query.execute_query(Host(store), prompt, memo_client=store.client, episode_mode="full")
-        assert result["packet"].index("Orchid") < result["packet"].index("Cedar")
-        assert result["packet"].count(NOTICE) == 2
-        assert {r["w"] for r in result["left_witnesses"]} == {4, 5}
-        assert result["explain"]["budget"]["actual_derived_ratio"] <= 0.20
-    for prompt in ("What is the salary?", "What is my middle name?"):
-        assert not query.execute_query(Host(store), prompt, memo_client=store.client)[
-            "derived_cards"
-        ]
-
-
-def test_scoped_recap_never_brings_back_unrelated_old_rollups(store):
-    for i in range(5):
-        body = ("garden evergreen" if i < 4 else "Orchid budget") + f" milestone {i}"
-        store.run(
-            "clip", body + " " + chr(65 + i) * 1900, "--namespace", "work", "--source", str(i)
-        )
-        store.client.seal(
-            f"{i + 21:064x}",
-            "episode_rollup",
-            [4 + i],
-            json.dumps(
-                dict(occurred_from=1790000000000000 + i * 1000000, summary=body + " forecast")
-            ),
-        )
-    for prompt in ("Summarize the Orchid budget evolution", "复盘 Orchid 预算"):
-        result = query.execute_query(Host(store), prompt, memo_client=store.client, episode_mode="full")
-        assert "garden" not in result["packet"] and "Orchid" in result["packet"]
-        assert all("garden" not in c["text"] for c in result["derived_cards"])

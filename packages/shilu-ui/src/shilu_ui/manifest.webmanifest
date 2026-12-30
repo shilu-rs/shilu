@@ -1,0 +1,10 @@
+{
+  "name":"Shilu","short_name":"Shilu","start_url":"/","scope":"/","display":"standalone",
+  "background_color":"#f5f4f0","theme_color":"#f5f4f0",
+  "icons":[
+    {"src":"logo.svg","sizes":"any","type":"image/svg+xml"},
+    {"src":"logo-dark.svg","sizes":"any","type":"image/svg+xml"},
+    {"src":"192.png","sizes":"192x192","type":"image/png","purpose":"any maskable"},
+    {"src":"512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}
+  ]
+}

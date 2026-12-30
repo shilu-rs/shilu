@@ -118,13 +118,18 @@ class VisualPageSlot:
         return struct.unpack("<" + "f" * dimensions, blob)
 
     def add_page(self, doc_source: str, page_num: int, image_bytes: bytes, embedding: Sequence[float], image_ref: str, *, revocation_epoch: int | None = None) -> str:
+        digest = __import__("hashlib").sha256(image_bytes).hexdigest()
+        return self.add_digest(doc_source, page_num, digest, embedding, image_ref, revocation_epoch=revocation_epoch)
+
+    def add_digest(self, doc_source, page_num, digest, embedding, image_ref, *, revocation_epoch=None):
+        if not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("invalid image digest")
         epoch = self._epoch if revocation_epoch is None else int(revocation_epoch)
         if epoch != self._epoch:
             raise PermissionError("revocation epoch is stale")
         if not doc_source or page_num < 1:
             raise ValueError("doc_source and positive page_num are required")
         blob = self._pack(embedding)
-        digest = __import__("hashlib").sha256(image_bytes).hexdigest()
         with self._connect() as db:
             if epoch != _stored_epoch(db) or withdrawn(db, "visual", doc_source):
                 raise PermissionError("stale or withdrawn visual page")

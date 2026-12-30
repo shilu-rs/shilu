@@ -245,8 +245,8 @@ def test_rich_package_content_and_legacy_revision_filter(tmp_path):
     path.write_bytes(_pptx_bytes())
     result = parse(path, engines=Engines(Ocr()))
     text = "\n".join(b.text for b in result.native)
-    assert ("Name: Ada | Score: 10" in text and "Speaker note" in text and "Series: North" in text)
-    assert "Categories: Q1" in text and "Values: 42" in text
+    assert {"Name", "Score", "Ada", "10", "Speaker note", "North", "Q1", "42"} <= set(text.splitlines())
+    assert "Series:" not in text and "Name: Ada" not in text
     assert not result.derived
     legacy = parse_pptx(path, ocr_backend=Ocr())
     assert any(b.derived for b in legacy.blocks)

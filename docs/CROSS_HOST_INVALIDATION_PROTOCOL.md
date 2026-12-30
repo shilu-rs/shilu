@@ -2,10 +2,8 @@
 
 A plan can go stale while its own evidence stays unchanged. Suppose an approval
 supports a plan and that plan gates a deployment. Revoking approval must block
-the deployment even if capacity is still available. Run `shilu-cli demo --cascade`
-for a disposable, offline example with receipts and local erasure. The graph rejects an
-old database and trust copy using the retained floor. Direct native reads and
-rollback of all anchors are outside this demo.
+the deployment even if capacity is still available. The [action gate](recipes/G5_GATEHOOKS.md)
+shows how to enforce a retained floor and exact execution binding.
 
 ## Authority and persistence
 
@@ -37,15 +35,10 @@ host's retention and erasure policy to them too.
 
 ## Wire contract
 
-The reference adapter is `shilu-cli dep` with Python 3.11+ and
-`shilu-rightbrain`, also bundled in the zipapp. These are local host operations.
-There is no new native command, HTTP mutation endpoint or push delivery service.
-JSON shapes below use TypeScript notation. `?` marks an omitted argument.
-The request objects map to Python method arguments or CLI flags, with one JSON
-value on stdout. The CLI accepts a filename, inline JSON or `-` for JSON input.
-Reject duplicate keys. Supply `--db`, `--trust`, `--allow` and any path overrides
-on each subcommand. `--allow` is a comma-separated grant list. Python takes
-`grants` as a list or comma-separated string bounded by constructor `allow`.
+Use `shilu_rightbrain.dependency_graph.DependencyGraph` for protected local
+persistence. The native JSON interface below performs verification. JSON
+shapes use TypeScript notation. `?` marks an omitted argument.
+
 Use the same grants for registration and issuance or an authorized superset.
 
 ```ts
@@ -94,16 +87,16 @@ Earlier envelopes keep their original hashes. During rebuild, a stale legacy
 edge with no recoverable support keeps its invalidation and discards the
 conclusion until explicit reissue.
 
-| Operation | CLI under `shilu-cli dep` | Semantics |
+| Operation | Python method | Semantics |
 | --- | --- | --- |
-| Register | `register --receipt R [--depends-on ID] [--action-kind KIND]` | Repeat the parent flag per edge. First ID equals the receipt hash. Defaults to no parents and null kind. Requires a reusable closure. An identical registration is idempotent while valid. |
-| Reissue | `register --reissue ID --receipt R [--depends-on ID] [--action-kind KIND]` | Keep ID, replace receipt and repin parents. Omitted parents retain their previous IDs. Supply action_kind explicitly when the previous conclusion is unavailable. Python can pass an empty parent list. A changed version invalidates old pins until descendants are reissued in order. |
-| Rebuild | `rebuild --receipts ARRAY` | Atomically replace the entire local set from unordered records. Bare receipts become roots. Reject duplicates, missing parents, cycles, malformed hashes and unauthorized replacement. Preserve invalidated nodes. |
-| Affected | `affected [--cursor-seq N]` | Default 0. Return every currently blocked node, even at the same cursor. Sort by longest distance from a root, then ID. Persist the returned cursor only after handling all rows. |
-| Validate | `validate --id ID` or `validate --receipt JSON` | Evaluate the target and all ancestors at one verified root. An ID selects the current version. An envelope must match exactly. A bare receipt must match exactly one registered version. |
-| Reopen | `reopen --id ID` or `reopen --receipt JSON` | Validate and return current evidence for distinct slots in the closure. Reconsider the decision before reissuing. Reopening never authorizes execution. |
+| Register | `register(receipt, depends_on=parents, binding=binding)` | Pin the exact parent versions and action. |
+| Reissue | `reissue(id, receipt)` | Keep ID and invalidate old descendant pins. |
+| Rebuild | `rebuild(records, grants=allow)` | Replace the entire set after validation. |
+| Affected | `affected(cursor, grants=allow)` | Return blocked nodes. Advance the cursor after handling all rows. |
+| Validate | `validate(id, grants=allow)` | Check the target and ancestors. |
+| Reopen | `reopen(id, grants=allow)` | Return evidence for review. Execution requires separate approval. |
 
-### Results and refusal
+## Results and refusal
 
 ```ts
 type Origin = Slot & {namespace: string}
@@ -325,18 +318,7 @@ whether to use a conclusion. Use the same protected store configuration in each.
 | OpenClaw | Put a protected envelope reference in each queued job. Validate on dequeue and on every retry. Quarantine denied jobs and reissue reviewed changes from roots to leaves. |
 | Local documents / CLI | Keep document-to-envelope mappings outside document text. Poll before rendering current decisions, mark affected sections stale and reopen only under the reader's grants. |
 
-Example with an existing store and a protected floor location in Bash. Save
-each returned envelope securely before distributing its ID.
-
-```bash
-set -eu
-opts=(--db memory/canonical.db --trust memory/trust --allow file --watermark "$FLOOR")
-shilu-cli dep register "${opts[@]}" --receipt issued.json
-shilu-cli dep affected "${opts[@]}" --cursor-seq 0
-shilu-cli dep validate "${opts[@]}" --receipt approved-envelope.json
-shilu-cli dep reopen "${opts[@]}" --id "$ID"
-shilu-cli dep rebuild "${opts[@]}" --receipts current-envelopes.json
-```
+Use the native `execute` check with the protected floor at dispatch.
 
 The Python and TypeScript SDKs can also check an authenticated set of envelopes
 in memory. Supply the full current ancestor closure and compare the requested
@@ -371,11 +353,37 @@ function blocked(envelopes: DependencyReceipt[], floor: string) {
 }
 ```
 
-For inspection, run `shilu-cli ui` with the same store, grants and optional
-`--dep-db` and `--watermark` overrides. **Dependencies → Invalidation Cascade**
-links each visible receipt to its parents. The loopback GET
-`/api/dependencies` returns `{"available":false}` without a local set. It
-checks the existing floor without advancing it, hides denied rows behind a
-single warning and omits all premise text and conclusions. A missing or stale
-native read index blocks inspection until repaired separately. The panel is
-diagnostic only. Use `validate` for every execution decision.
+For read-only diagnostics, use the native `inspect` operation with a pinned collection.
+
+## Optional native coverage basis
+
+The native `verify --dependencies` protocol accepts `coverage_scope` at issue
+time. It is covered by the receipt digest and propagates through the dependency
+graph. A legacy unscoped receipt can also supply the scope on a single
+`check`. An already bound scope cannot be replaced at check time.
+
+```json
+{"protocol":1,"op":"issue","conclusion":"Ship","premises":[{"scope":"team","subject":"orchid","key":"release"}],"coverage_scope":{"namespaces":["file"],"sources":[],"after_seq":0,"waterline":4}}
+```
+
+Here the authenticated head must be sequence 4. The declared covered interval
+is (0, 4]. The caller attests what it inspected. The kernel verifies the
+snapshot and detects later changes. A nonempty source list contains canonical
+source hashes from the directory. Each must already exist under an authorized
+namespace at the snapshot. An empty list covers all sources in the named
+namespaces, including newly created sources. The waterline is a local committed
+sequence. It conveys no guarantee of external connector freshness.
+
+```python
+scope = dict(namespaces=["file"], after_seq=0, waterline=4)
+receipt = memory.issue_receipt("Ship", [slot], coverage_scope=scope)
+result = memory.check_receipt(receipt)
+```
+
+A changed positive premise invalidates reuse. An unverifiable scope or
+waterline yields `UNVERIFIABLE`. New in-scope coordinates yield
+`MUST_REREAD` with a `coverage_changed` reason and up to 32 coordinates.
+Use the original waterline and the current epoch to enumerate the full delta.
+Only `VALID` releases the conclusion. Existing epoch invalidation takes
+precedence. The steady-state coverage check depends on the bounded scope.
+After commits, replay work depends on the intervening batches and witnesses.

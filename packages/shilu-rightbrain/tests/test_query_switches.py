@@ -120,7 +120,7 @@ def test_native_recent_orders_candidates_and_projects_only_search_leads(store):
         ctx = state(system, content)
         if ctx["step"] == 1:
             return json.dumps(RECENT)
-        assert [row["occurred_us"] for row in ctx["evidence"]] == [
+        assert [row["occurred_from"] for row in ctx["evidence"]] == [
             event["occurred_from"] for event in reversed(history[2:])
         ]
         return Direct("history decision 9")
@@ -152,7 +152,7 @@ def test_native_fourth_turn_and_topic_barrier(store):
     base = query()
     assert "ablations" not in base["trace"] and "missing detail" not in base["packet"]
     snap = base["trace"]["snapshot"]
-    initial = seed(8, text='data="[undated] w=8 (user) launch"')
+    initial = seed(8, text='data="[undated] w=8 (user ?) launch"')
     initial["snapshot"] = [snap["cursor"], snap["revocation_epoch"], snap["searchable_s"]]
 
     def follow(system, content):
@@ -248,7 +248,7 @@ def test_gap_never_bridged_even_when_farther_row_has_matching_topic():
     trace = execute_query(Gap({}), "launch", namespaces=["work"])["trace"]
     assert trace["candidate_ws"] == [2, 1]
     action = {"op": "neighbors", "id": "w2"}
-    result = read(Gap({}), script(action, STOP), initial=seed(2, text='data="[undated] w=2 (user) launch"'))
+    result = read(Gap({}), script(action, STOP), initial=seed(2, text='data="[undated] w=2 (user ?) launch"'))
     assert set(result["witnesses"]) == {1, 2} and "after gap" not in result["text"]
 
 
@@ -290,7 +290,7 @@ def test_later_anchors_keep_their_verified_native_links(store):
                                     {"topic_id": "other"}, {"session_tag": "f" * 64}])
 def test_neighbors_action_stops_at_first_wall(change):
     host = Window(change)
-    initial = seed(2, text='data="[undated] w=2 (user) launch"')
+    initial = seed(2, text='data="[undated] w=2 (user ?) launch"')
 
     def decide(system, content):
         ctx = state(system, content)
@@ -314,7 +314,7 @@ def test_neighbors_action_stops_at_first_wall(change):
 def test_no_neighbor_action_when_seed_and_first_read_cover_window(first):
     host = Window({})
     def framed(*ids):
-        return "\n".join(f'data="[undated] w={i} (user) {host.rows[i]}"' for i in ids)
+        return "\n".join(f'data="[undated] w={i} (user ?) {host.rows[i]}"' for i in ids)
     initial = (seed(1, 2, 3, 4, text=framed(1,2,3,4)) if first is None
                else seed(1, 3, 4, text=framed(1,3,4), browse_ids=[2]))
 
@@ -355,7 +355,7 @@ def test_broken_neighbor_proof_blocks_second_decision(change):
         return '{"op":"neighbors","id":"w2"}'
 
     with pytest.raises(EvidenceChanged):
-        read(Window(change), choose, initial=seed(2, text='data="[undated] w=2 (user) launch"'))
+        read(Window(change), choose, initial=seed(2, text='data="[undated] w=2 (user ?) launch"'))
 
 
 def test_neighbor_open_must_match_the_preflighted_original():
@@ -373,7 +373,7 @@ def test_neighbor_open_must_match_the_preflighted_original():
         return '{"op":"neighbors","id":"w2"}'
 
     with pytest.raises(EvidenceChanged):
-        read(host, choose, initial=seed(2, text='data="[undated] w=2 (user) launch"'))
+        read(host, choose, initial=seed(2, text='data="[undated] w=2 (user ?) launch"'))
     assert calls == [1]
 
 

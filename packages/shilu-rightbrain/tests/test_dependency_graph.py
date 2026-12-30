@@ -9,8 +9,13 @@ from pathlib import Path
 import pytest
 
 from shilu_rightbrain.dependency_graph import DependencyGraph
-from shilu_rightbrain.receipt_runtime import _hash, issue_premise_receipt
+from shilu_rightbrain.dependency_graph import issue_premise_receipt
+from shilu_rightbrain._primitives import sha, encode
 from test_receipt_runtime import A, B, args, issue, remember
+
+
+def _hash(body):
+    return sha(encode(body))
 
 ALL = ["public", "work"]
 

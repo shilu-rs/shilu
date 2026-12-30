@@ -72,9 +72,9 @@ def test_forget_after_reopen_and_multi_witness(memory, tmp_path):
 
 
 def test_supersede_then_erase_does_not_resurrect(memory):
-    a = memory.remember("Friday", **SLOT)
+    a = memory.confirm("Friday", **SLOT)
     b = memory.ingest("Monday", source="plan-b")
-    memory.remember(witness=b["witness"], op="SUPERSEDE", target=a["action"], **SLOT)
+    memory.confirm(witness=b["witness"], op="SUPERSEDE", target=a["action"], **SLOT)
     assert [e["text"] for e in memory.resolve(**SLOT)["evidence"]] == ["Monday"]
     p = memory.forget_preview(b["logical"])
     memory.forget_confirm(b["logical"], p["plan"])
@@ -83,7 +83,7 @@ def test_supersede_then_erase_does_not_resurrect(memory):
 
 
 def test_scope(memory, tmp_path):
-    r = memory.remember("Orchid", **SLOT)
+    r = memory.confirm("Orchid", **SLOT)
     assert memory.resolve(**{**SLOT, "scope": "other"})["evidence"] == []
     narrow = Memory(tmp_path, allow=["file"])
     assert narrow.open(r["witness"])["evidence"] == []
@@ -159,7 +159,7 @@ def test_incomplete_post_erasure_proof_is_not_success(memory, monkeypatch):
 
 @pytest.mark.parametrize("change", ["superseded", "conflict", "erased"])
 def test_receipt_lifecycle(memory, tmp_path, change):
-    first = memory.remember("Approved", **SLOT)
+    first = memory.confirm("Approved", **SLOT)
     receipt = memory.issue_receipt("Ship", premises=[SLOT])
     assert memory.check_receipt(dict(receipt, conclusion="altered"))["status"] == "UNVERIFIABLE"
     assert Memory(tmp_path, allow=["file"]).check_receipt(receipt)["status"] == "UNVERIFIABLE"
@@ -170,9 +170,9 @@ def test_receipt_lifecycle(memory, tmp_path, change):
         tag = first["logical"]
         memory.forget_confirm(tag, memory.forget_preview(tag)["plan"])
     elif change == "conflict":
-        memory.remember("Paused", **SLOT)
+        memory.confirm("Paused", **SLOT)
     else:
-        memory.remember(witness=other["witness"], op="SUPERSEDE", target=first["action"], **SLOT)
+        memory.confirm(witness=other["witness"], op="SUPERSEDE", target=first["action"], **SLOT)
     result = memory.check_receipt(receipt)
     assert result["status"] == "INVALIDATED" and not result["reusable"] and result["conclusion"] is None
     reason, = result["reasons"]
@@ -182,10 +182,10 @@ def test_receipt_lifecycle(memory, tmp_path, change):
 
 
 def test_withdrawn_conflict_requires_new_receipt(memory):
-    memory.remember("Approved", **SLOT)
+    memory.confirm("Approved", **SLOT)
     issued = memory.issue_receipt("Ship", [SLOT])
-    conflict = memory.remember("Hold", **SLOT)
-    memory.remember(witness=conflict["witness"], op="RETIRE", target=conflict["action"], **SLOT)
+    conflict = memory.confirm("Hold", **SLOT)
+    memory.confirm(witness=conflict["witness"], op="RETIRE", target=conflict["action"], **SLOT)
     result = memory.check_receipt(issued)
     assert result["status"] == "INVALIDATED" and result["conclusion"] is None
     assert result["reasons"][0]["kind"] == "premise_changed"
@@ -204,8 +204,8 @@ def test_chain(memory, tmp_path):
         return dict(data, dependency_sha256=hashlib.sha256(wire.encode()).hexdigest())
 
     other = dict(SLOT, key="other")
-    memory.remember("Approved", **SLOT)
-    memory.remember("OK", **other)
+    memory.confirm("Approved", **SLOT)
+    memory.confirm("OK", **other)
     root = bind(memory.issue_receipt("Ship", [SLOT]), [])
     leaf = bind(memory.issue_receipt("Execute", [other]), [root])
     records = [leaf, root]
@@ -224,7 +224,7 @@ def test_chain(memory, tmp_path):
     parent, child = memory.validate_chain(records, watermark_path=floor)
     assert parent["status"] == "UNVERIFIABLE" and parent["conclusion"] is None
     assert child["status"] == "INVALIDATED" and child["reasons"] == [dict(kind="dependency_reissued")]
-    memory.remember("Paused", **SLOT)
+    memory.confirm("Paused", **SLOT)
     assert memory.check_receipt(leaf["receipt"])["reusable"]
     blocked = memory.affected_receipts(records)
     assert all(r["reasons"] == [dict(kind="premise_conflict")] for r in blocked)
@@ -235,7 +235,7 @@ def test_chain(memory, tmp_path):
 
 
 def test_exact_prefix_and_exit_contract(memory, tmp_path, monkeypatch):
-    memory.remember("Approved", **SLOT)
+    memory.confirm("Approved", **SLOT)
     receipt = memory.issue_receipt("Ship", [SLOT])
     memory.ingest("unrelated")
     floor = tmp_path / "floor"
@@ -252,7 +252,7 @@ def test_exact_prefix_and_exit_contract(memory, tmp_path, monkeypatch):
 
 
 def test_malformed_verify_never_releases_conclusion(memory, monkeypatch):
-    memory.remember("Approved", **SLOT)
+    memory.confirm("Approved", **SLOT)
     receipt = memory.issue_receipt("Ship", [SLOT])
     run = memory._run
     for key in ("protocol", "head", "status", "reusable", "conclusion", "receipt_id",
@@ -276,7 +276,7 @@ def test_genesis_prefix(memory, tmp_path):
     mark = dict(head_seq=0, head_root=memory._store()["root"], revocation_epoch=0)
     floor.write_text(json.dumps(mark))
     assert memory._chain_head(floor)[0] == 0
-    memory.remember("Approved", **SLOT)
+    memory.confirm("Approved", **SLOT)
     receipt = memory.issue_receipt("Ship", [SLOT])
     for n in range(3):
         assert memory.validate_chain([receipt], watermark_path=floor)[0]["reusable"]
@@ -307,7 +307,7 @@ def test_raw_wire_integer_tokens_and_evidence_types(memory, monkeypatch):
 @pytest.mark.parametrize("command,field,value", [("verify", "protocol", "true"), ("verify", "protocol", "1.0"),
                                                    ("verify", "revocation_epoch", "false")])
 def test_raw_wire_failures_block_receipt_reuse(memory, monkeypatch, command, field, value):
-    memory.remember("Approved", **SLOT)
+    memory.confirm("Approved", **SLOT)
     receipt = memory.issue_receipt("Ship", [SLOT])
     run = memory._run
 
@@ -327,7 +327,7 @@ def test_raw_wire_failures_block_receipt_reuse(memory, monkeypatch, command, fie
 
 @pytest.mark.parametrize("target,token,replacement,code", json.loads((ROOT.parent / "sdk-wire-cases.json").read_bytes()))
 def test_shared_raw_json(memory, tmp_path, monkeypatch, target, token, replacement, code):
-    memory.remember("1.0", **SLOT)
+    memory.confirm("1.0", **SLOT)
     receipt = memory.issue_receipt("Ship", [SLOT])
     floor = tmp_path / "floor"
     mark = {k: receipt[k] for k in ("head_seq", "head_root", "revocation_epoch")}
@@ -394,7 +394,7 @@ def test_persistent_reader_and_crash_recovery(memory):
         assert m.open(w)["evidence"]
         replacement = m._child
         assert replacement is not child
-        m.remember("Monday", **SLOT)
+        m.confirm("Monday", **SLOT)
         assert m.resolve(**SLOT)["evidence"][0]["text"] == "Monday"
         assert m._child is replacement
     assert replacement.poll() is not None
@@ -423,7 +423,7 @@ def test_compact_conflict_wire(memory, monkeypatch):
 def test_four_way_compact_conflict(memory):
     values = [str(i) + "x" * 300 for i in range(4)]
     for value in values:
-        memory.remember(value, valid_at=1, **SLOT)
+        memory.confirm(value, valid_at=1, **SLOT)
     frame = memory.resolve(**SLOT, valid_at=1, budget=1200)
     assert frame["conflict"] and frame["reason"] == "blocked_by_policy_or_conflict"
     assert len(frame["evidence"]) == 4
@@ -450,7 +450,7 @@ def test_forget_only_opens_targets(memory, monkeypatch):
 
 
 @pytest.mark.parametrize("patch", [
-    {"key_location": "external"}, {"prior_copies": "erased"}, {"erased_witness_ids": [True]},
+    {"key_location": {"kind": ""}}, {"prior_copies": "erased"}, {"erased_witness_ids": [True]},
     {"seq": 42}, {"epoch": 99}, {"journal": "bad"}, {"erased_units": 0},
 ])
 def test_reject_inconsistent_erasure_receipts(memory, monkeypatch, patch):
@@ -477,3 +477,102 @@ def test_reader_reaped_on_collection(tmp_path):
     del m
     gc.collect()
     assert child.wait(timeout=3) == 0
+
+
+def test_agent_default(memory):
+    note = memory.remember("unconfirmed", **SLOT)
+    assert (note["actor"], note["authority"], note["basis"]) == ("agent", 0, "agent_asserted")
+    assert memory.confirm("confirmed", **SLOT)["authority"] == 1
+    assert "agent_notes" in memory.diagnostics["capabilities"]
+
+
+def test_external_key_receipt(memory, monkeypatch):
+    tag = memory.ingest("target")["logical"]
+    native = memory._run
+    def future(command, *args, **kwargs):
+        raw = native(command, *args, **kwargs)
+        if command == "forget" and "--expected" in args:
+            return json.dumps(dict(json.loads(raw), key_location={"kind": "external"}))
+        return raw
+    monkeypatch.setattr(memory, "_run", future)
+    proof = memory.forget_confirm(tag, memory.forget_preview(tag)["plan"])
+    assert proof["key_location"]["kind"] == "external"
+
+
+def test_hot_directory_without_projection(memory, tmp_path):
+    first = memory.ingest("v1 private text", source="same", observed_us=9)
+    memory.ingest("v2", source="same", observed_us=11)
+    memory.ingest("excluded", namespace="clip")
+    memory.close()
+    projection = tmp_path / "canonical.db.read"
+    projection.rename(tmp_path / "held")
+    opts = dict(revocation_epoch=0, namespaces=["file"])
+    first_page = memory.changes_since(**opts, limit=1)
+    row, = first_page["evidence"]
+    assert row["w"] == first["witness"] and row["event"] == "added"
+    assert row["byte_len"] == 15 and row["observed_us"] == 9 and "text" not in row
+    second = memory.changes_since(**opts, start=first_page["next_start"], cursor=first_page["cursor"])
+    latest, = second["evidence"]
+    assert latest["event"] == "revised" and latest["revision"] == 2 and latest["anchor_links"]
+    assert memory.changes_since(**opts, after_ts=2**53-1)["evidence"] == []
+    assert memory.open(latest["w"], changes_since={"revocation_epoch": 0}, cursor=second["cursor"])["evidence"][0]["text"] == "v2"
+    assert not projection.exists()
+    with pytest.raises(ShiluError):
+        memory.open(3, changes_since={"revocation_epoch": 0}, namespaces=["file"])
+    memory.close()
+    (tmp_path / "held").rename(projection)
+    memory.forget_confirm(first["logical"], memory.forget_preview(first["logical"])["plan"])
+    with pytest.raises(ShiluError):
+        memory.changes_since(**opts)
+    tombstones = memory.changes_since(revocation_epoch=1, after_seq=3)["evidence"]
+    assert tombstones == [dict(event="revoked", seq=4, w=w) for w in [1, 2]]
+
+
+def test_double_basis_scope(memory):
+    memory.confirm("Friday", **SLOT)
+    legacy = memory.issue_receipt("Go", [SLOT])
+    scope = dict(namespaces=["file"], after_seq=0, waterline=legacy["head_seq"])
+    receipt = memory.issue_receipt("Go", [SLOT], coverage_scope=scope)
+    assert memory.check_receipt(receipt)["status"] == "VALID"
+    for bad in [dict(scope, waterline=0), dict(scope, sources=["0"*64]), dict(scope, namespaces=["outside"])]:
+        assert memory.check_receipt(legacy, coverage_scope=bad)["status"] == "UNVERIFIABLE"
+    memory.ingest("out of scope", namespace="clip")
+    assert memory.check_receipt(receipt)["status"] == "VALID"
+    change = memory.ingest("unrelated words", namespace="file")
+    assert memory.check_receipt(legacy)["status"] == "VALID"
+    for result in [memory.check_receipt(receipt), memory.check_receipt(legacy, coverage_scope=scope)]:
+        assert result["status"] == "MUST_REREAD" and result["conclusion"] is None
+        assert result["reasons"][0]["coordinates"] == [dict(w=change["witness"], seq=change["committed_s"])]
+    memory.confirm("Thursday", **SLOT)
+    assert memory.check_receipt(receipt)["status"] == "INVALIDATED"
+
+
+def test_delivery_exact_gap_and_denial(memory):
+    ids = [memory.ingest("item " + str(i), source=str(i))["witness"] for i in range(10)]
+    frame = memory._frame("open", witnesses=ids)
+    sigma = frame["read_sigma"]
+    assert sigma["requested"] == sigma["selected"] == ids
+    assert sigma["delivered"] and set(ids) - set(sigma["delivered"]) == {r[0] for r in sigma["missing_ranges"]}
+    assert sigma["missing_ranges"]
+    denied = memory.open(1, namespaces=["clip"])["read_sigma"]
+    assert denied["authorized"] == denied["delivered"] == []
+    assert denied["missing_ranges"] == [[1, 0, None]]
+    frame["evidence"].pop()
+    with pytest.raises(ShiluError):
+        shilu._delivery(frame)
+
+
+def test_source_coverage_and_partial_range(memory):
+    memory.confirm("Friday", **SLOT)
+    memory.ingest("start", source="A")
+    first = memory.changes_since(revocation_epoch=0, namespaces=["file"])
+    scope = dict(namespaces=["file"], sources=[first["evidence"][0]["source"]], waterline=first["committed_s"])
+    receipt = memory.issue_receipt("Go", [SLOT], coverage_scope=scope)
+    memory.ingest("unrelated", source="B")
+    assert memory.check_receipt(receipt)["status"] == "VALID"
+    item = memory.ingest("x" * 4000, source="A")
+    assert memory.check_receipt(receipt)["status"] == "MUST_REREAD"
+    w = item["witness"]
+    page = memory.open(w, length=4000, budget=2000)
+    n = page["evidence"][0]["length"]
+    assert 0 < n < 4000 and page["read_sigma"]["missing_ranges"] == [[w, n, 4000 - n]]

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shilu-ui"
+# Versioned independently from the native workspace.
+version = "0.1.0"
+description = "Local Shilu evidence viewer and review interface"
+requires-python = ">=3.10"
+dependencies = []
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+
+[project.scripts]
+shilu-ui = "shilu_ui.server:main"
+
+[tool.setuptools.package-data]
+shilu_ui = ["*.js","*.html","*.css","*.svg","*.webmanifest"]

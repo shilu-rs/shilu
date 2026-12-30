@@ -16,7 +16,7 @@ PNG = b"\x89PNG\r\n\x1a\nsynthetic"
 
 def seed(*ids, text=None, images=(), **kwargs):
     if text is None:
-        text = 'data="[undated] w=1 (user) launch"' if ids else ""
+        text = 'data="[undated] w=1 (user ?) launch"' if ids else ""
     return dict(text=text, images=images, ids=list(ids), direct=list(ids), snapshot=["root", 2, 99], **kwargs)
 
 def read(host, reader, question="launch", *, initial=None, namespaces=("work",), **kwargs):
@@ -76,7 +76,8 @@ def state(system, content):
         for rank, row in enumerate(evidence):
             fields = {"id", "text"}
             if row["id"].startswith("w"):
-                fields.update(("actor", "occurred_us"))
+                fields.add("actor")
+                fields.update(row.keys() & {"occurred_from","observed_us","speaker","origin_channel","forward_origin","relay"})
             assert row.keys() == fields and row["text"]
             op = ctx["previous"][0]["op"]
             limit = 16384 if op == "search" else 8192
@@ -215,7 +216,7 @@ def test_search_returns_centered_sanitized_evidence_and_open_delivers_once():
     assert result["witnesses"] == [1, 2, 3, 5]
 
 def test_no_action_passes_through_seed_without_reframing_or_rendering():
-    text = 'data="[undated] w=1 (user) line one"\nphysical page 2'
+    text = 'data="[undated] w=1 (user ?) line one"\nphysical page 2'
     initial = seed(1, text=text, images=(PNG,), pages=[2])
 
     def inspect(system, content):
@@ -260,7 +261,7 @@ def test_no_action_passes_through_seed_without_reframing_or_rendering():
     ],
 )
 def test_bad_action_aborts_before_delivery(raw):
-    initial = seed(1, text='data="[undated] w=1 (user) seed"\nphysical page 1', images=(PNG,), pages=[1])
+    initial = seed(1, text='data="[undated] w=1 (user ?) seed"\nphysical page 1', images=(PNG,), pages=[1])
     with pytest.raises(ValueError, match="invalid native action sequence"):
         read(Host("seed"), lambda *_: raw, initial=initial)
 
@@ -372,7 +373,7 @@ def test_short_authority_probe_must_match_original_before_preview(change):
 ])
 def test_reader_can_answer_from_verified_seed_on_first_call(question, extra):
     body = "Juniper runway is in Lisbon"
-    result = read(Host(body), script(Direct("Lisbon")), question, initial=seed(1, text='data="[undated] w=1 (user) '+body+'"', **extra))
+    result = read(Host(body), script(Direct("Lisbon")), question, initial=seed(1, text='data="[undated] w=1 (user ?) '+body+'"', **extra))
     assert result["answer"] == "Lisbon"
     assert body in result["text"] and result["witnesses"] == [1]
     trace = result["trace"]
@@ -470,12 +471,12 @@ def test_pdf_only_sends_the_newly_requested_page_to_the_second_call():
         prefix, encoded = image["image_url"]["url"].split(",", 1)
         assert prefix == "data:image/png;base64"
         received.append(base64.b64decode(encoded, validate=True))
-        return Direct("launch 2")
+        return Direct("launch 2 [Page 3]", [{"page": 3}])
 
     result = read(Host(), decide, initial=initial, pdf=pdf, page_count=3, render=render)
     assert log == [3] and result["pages"] == [1, 3]
     first, other = result["images"]
-    assert received == [other] and result["answer"] == "launch 2"
+    assert received == [other] and result["answer"] == "launch 2 [Page 3]"
     assert result["trace"]["images"][1]["sha256"] == sha256(other).hexdigest()
     assert first == png and other != png and other.startswith(b"\x89PNG")
     assert result["text"].count("physical page 3") == 1
@@ -491,9 +492,9 @@ def test_page_with_identical_png_does_not_replay_seed_image():
         if ctx["step"] == 1:
             return '{"op":"page","page":2}'
         assert ctx["pages"] == [1] and ctx["previous"][0]["diagnostic"] == "duplicate visual"
-        return Direct("same image")
+        return Direct("same image [Page 1]")
 
     result = read(Host(), decide, initial=initial, pdf=b"doc", page_count=2, render=lambda *a, **kw: PNG)
-    assert result["answer"] == "same image" and result["pages"] == [1]
+    assert result["answer"] == "Not answerable." and result["pages"] == [1]
     assert result["images"] == (PNG,) and result["text"] == initial["text"]
     assert result["trace"]["image_bytes"] == len(PNG)

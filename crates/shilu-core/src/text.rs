@@ -1,6 +1,14 @@
 //! Unicode search forms paired with original evidence byte coordinates.
 use std::ops::Range;
 
+/// Only an unfinished final scalar may be discarded from a bounded read.
+pub fn utf8_prefix(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    match std::str::from_utf8(bytes) {
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]),
+        other => other,
+    }
+}
+
 pub struct Folded {
     pub text: String,
     // Every output byte points to its original scalar. Expansions share a start.

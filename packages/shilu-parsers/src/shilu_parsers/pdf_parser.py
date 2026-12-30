@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,7 @@ class PdfParseResult:
     blocks: tuple[PdfBlock, ...]
     headings: tuple[PdfHeading, ...] = ()
     page_count: int = 0
+    path_id: str | None = None
 
     @property
     def heading_tree(self) -> tuple[PdfHeading, ...]:
@@ -166,7 +167,11 @@ def _tables(page, page_number: int, source_sha256: str, heading_path: tuple[str,
 def parse_pdf(source: str | Path | bytes | bytearray) -> PdfParseResult:
     with (io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else Path(source).open("rb")) as handle:
         digest, _ = fingerprint(handle)
-        return _parse(handle, digest)
+        parsed = _parse(handle, digest)
+    if isinstance(source, (bytes, bytearray)):
+        return parsed
+    path_id = "path:" + hashlib.sha256(bytes(Path(source).resolve())).hexdigest()
+    return replace(parsed, path_id=path_id)
 
 
 def _parse(raw, digest):
@@ -237,11 +242,11 @@ def _parse(raw, digest):
 
 
 def to_revision_records(result: PdfParseResult, *, namespace: str = "file", source: str | None = None) -> list[dict[str, Any]]:
-    source_name = source or result.source_sha256
+    source_name = source or result.path_id or result.source_sha256
     records = []
     for index, block in enumerate(result.blocks):
         quote_sha256 = hashlib.sha256(block.text.encode("utf-8")).hexdigest()
-        logical = f"{source_name}#page={block.page_number};block={index};quote={quote_sha256}"
+        logical = source_name
         records.append({"namespace": namespace, "source": source_name, "version": result.source_sha256,
                         "access": "local", "logical": logical, "family": "revision_chain", "family_kind": "revision_chain",
                         "text": block.text, "quote_sha256": quote_sha256,
@@ -258,8 +263,9 @@ def to_jsonl(result: PdfParseResult, *, namespace: str = "file", source: str | N
     items = []
     for record in records:
         items.append({"logical": record["logical"], "family": record["family"], "text": record["text"], "private_meta": record["private_meta"]})
-    envelope: dict[str, Any] = {"namespace": namespace, "source": source or result.source_sha256, "version": result.source_sha256,
+    envelope: dict[str, Any] = {"namespace": namespace, "source": source or result.path_id or result.source_sha256, "version": result.source_sha256,
                 "access": "local", "records": items}
     if auto_parent:
         envelope["auto_parent"] = True
+        envelope["mode"] = "document"
     return json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"

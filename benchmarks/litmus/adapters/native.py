@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "packages/shilu-rightbrain/src"))
 from shilu_rightbrain.dependency_graph import DependencyGraph
-from shilu_rightbrain.receipt_runtime import issue_premise_receipt
+from shilu_rightbrain.dependency_graph import issue_premise_receipt
 
 NS = "work"
 
@@ -102,7 +102,7 @@ class Store:
     @contextmanager
     def session(self):
         # Use one inherited, sandboxed stdio process per immutable read phase.
-        with subprocess.Popen([*self.cmd, "serve", "--stdio"], stdin=subprocess.PIPE,
+        with subprocess.Popen([*self.cmd, "serve", "--stdio", "--mcp-structured"], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
             serial = 0
 

@@ -20,9 +20,14 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
+# Independently versioned wheels still ship through the same artifact checks.
+INDEPENDENT = {"shilu-adapter": "0.1.0", "shilu-ui": "0.1.0"}
+
+
 def python_packages():
     names = {"shilu-sdk-py": "shilu", "shilu-parsers": "shilu-parsers",
              "shilu-rightbrain": "shilu-rightbrain", "shilu-sync": "shilu-sync"}
+    names.update({name: name for name in INDEPENDENT})
     if (ROOT / "packages/shilu-cli").exists():
         names["shilu-cli"] = "shilu-cli"
     if ("shilu-cli" in names) != (ROOT / "scripts/package_cli.py").is_file():
@@ -45,8 +50,10 @@ def preflight(tag):
     projects = [tomllib.loads(p.read_text())["project"] for p in manifests]
     if any(project["name"] != names[p.parent.name] for p, project in zip(manifests, projects)):
         raise SystemExit("Unexpected Python component")
-    for project in [workspace, *projects, npm]:
-        if project["version"] != version or project["license"] != "AGPL-3.0-only":
+    components = [(workspace, version), (npm, version)]
+    components.extend((p, INDEPENDENT.get(p["name"], version)) for p in projects)
+    for project, expected in components:
+        if project["version"] != expected or project["license"] != "AGPL-3.0-only":
             raise SystemExit("Mismatched component")
     for path in [*(p.parent for p in manifests), ROOT / "packages/shilu-sdk-ts"]:
         if digest(path / "LICENSE") != LICENSE_SHA:

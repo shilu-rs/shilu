@@ -271,3 +271,26 @@ fn decision_chain_preserves_historical_valid_at_slices() {
         assert_eq!(state.challenged, expected_challenged, "valid_at={at}");
     }
 }
+
+#[test]
+fn long_shared_prompt_keeps_distinct_question_endpoints() {
+    let prefix = (0..199)
+        .map(|i| format!("hint{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for tail in ["suspect", "witness"] {
+        let parsed = search::Query::parse(&format!("{prefix} {tail}")).unwrap();
+        assert_eq!(parsed.terms.len(), 128);
+        for term in ["hint0", "hint63", "hint136", "hint198", tail] {
+            assert!(
+                parsed
+                    .terms
+                    .iter()
+                    .any(|t| t.contains(&format!("\"{term}\"")))
+            );
+        }
+        assert!(!parsed.terms.contains("\"hint64\""));
+    }
+    let query = format!("{}{}evidence", "the ".repeat(150), "alibi ".repeat(180));
+    assert_eq!(search::Query::parse(&query).unwrap().terms.len(), 2);
+}

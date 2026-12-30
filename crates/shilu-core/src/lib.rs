@@ -1,5 +1,6 @@
 //! Format 7. No clock, filesystem, database or model access.
 pub mod envelope;
+pub mod search;
 pub mod text;
 use sha2::{Digest, Sha256};
 use std::{
@@ -160,6 +161,8 @@ impl Unit {
         let mut witnesses = vec![];
         let mut start = 0;
         while start < text.len() {
+            // Keep authenticated coordinates stable. The lexical projection
+            // carries boundary tokens across these disjoint byte ranges.
             let end = text.floor_char_boundary((start + 4096).min(text.len()));
             witnesses.push(Witness::new(offset + start..offset + end, 1));
             start = end
@@ -212,6 +215,11 @@ pub struct AuthorityAction {
     pub target: Option<Id>,
     pub from: i64,
     pub to: Option<i64>,
+}
+impl AuthorityAction {
+    pub fn witnesses(&self) -> impl Iterator<Item = Id> {
+        [self.policy, self.basis].into_iter().chain(self.value)
+    }
 }
 #[repr(i64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,10 +295,7 @@ pub fn resolve_state(actions: &[AuthorityAction], q: &StateQuery<'_>) -> State {
     let mut assertions = BTreeMap::new();
     let mut erased = false;
     for a in ordered {
-        let denied = [Some(a.policy), Some(a.basis), a.value]
-            .into_iter()
-            .flatten()
-            .any(|w| q.denied_witnesses.contains(&w));
+        let denied = a.witnesses().any(|w| q.denied_witnesses.contains(&w));
         // Authority was checked at commit. A termination is structural and
         // survives loss of its evidence, never returning that evidence.
         if denied && a.op != Op::Retire {

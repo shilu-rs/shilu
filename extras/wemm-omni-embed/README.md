@@ -5,7 +5,7 @@ This example uses Tencent's Apache-2.0
 or the [FP8 checkpoint](https://huggingface.co/tencent/WeMM-Embedding-Omni-3B-FP8).
 The checkpoint license covers the upstream model. Shilu ships no weights.
 The server returns 2,048-dimensional embeddings for text or inline images.
-The CLI bridge indexes stored text only.
+The native index has no text embedding feed.
 
 ## Prepare the encoder
 
@@ -34,49 +34,3 @@ weights. Changing the flag alone cannot quantize a BF16 snapshot.
 The service binds to `127.0.0.1:8765` without authentication. Use it on a
 trusted single-user machine. Do not expose or forward the port. Stop it
 with Ctrl+C when finished.
-
-## Index and query
-
-With a populated store at the connector defaults, use another terminal.
-
-```sh
-python shilu_embed.py --vector-profile wemm-omni-3b-bf16 --batch-size 1
-```
-
-Override `--db`, `--trust`, `--shilu`, `--allow` or `--port` as needed.
-For FP8 use `--dtype fp8 --vector-profile wemm-omni-3b-fp8` on a fresh vector
-index. Choose a distinct profile for each checkpoint revision and precision.
-Shilu fixes the profile and dimension on first feed. Never mix encoders.
-Each batch commits separately. Rerun after interruption or new imports.
-The client keeps pending coordinates in memory and reads text in small ranges.
-
-For a hybrid query, save this example in the same directory and run it
-with Python. The vector goes through stdin to avoid shell argument limits.
-
-```python
-import json
-from pathlib import Path
-import subprocess
-from shilu_embed import request_vectors
-
-store = Path.home() / ".shilu"
-query = "When do we ship?"
-vector, = request_vectors([query], "wemm-omni-3b-bf16", 8765)
-subprocess.run(
-    ["shilu", "--db", store / "canonical.db", "--trust", store / "trust",
-     "locate", "--json", "-"],
-    input=json.dumps({"query": query, "vector": vector}), text=True, check=True,
-)
-```
-
-## Protocol
-
-Send `POST /v1/embeddings` with `Content-Type: application/json` and a body
-like `{"model":"wemm-omni-3b-bf16","input":["one","二"]}`. Input accepts a
-string or up to 16 items. Each item is a string or an object with one
-`image_base64` field containing raw base64 PNG or JPEG data. Maximum request
-size is 4 MiB, with up to 4 million pixels per image. Clients cannot specify
-media URLs or file paths. Responses expose `data[].index` and
-`data[].embedding`. The bridge connects directly to loopback with no proxy
-or redirects. Use `python test_protocol.py` for mocked checks, or append a
-Shilu executable path for a full disposable-store round trip.

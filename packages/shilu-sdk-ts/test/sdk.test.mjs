@@ -77,9 +77,9 @@ test("erase multi-witness UTF-8 after restart, reject stale plan and prior answe
 
 test("supersede A with B then forget B leaves unknown", t => {
   const m = new Memory(temp(t), { binary });
-  const a = m.remember({ ...slot, text: "Friday" });
+  const a = m.confirm({ ...slot, text: "Friday" });
   const b = m.ingest("Monday", { source: "plan-b" });
-  m.remember({ ...slot, witness: b.witness, op: "SUPERSEDE", target: a.action });
+  m.confirm({ ...slot, witness: b.witness, op: "SUPERSEDE", target: a.action });
   assert.deepEqual(m.resolve(slot.subject, slot).evidence.map(e => e.text), ["Monday"]);
   const preview = m.forgetPreview(b.logical);
   m.forgetConfirm(b.logical, preview.plan);
@@ -91,7 +91,7 @@ test("supersede A with B then forget B leaves unknown", t => {
 test("namespace grants and decision scope", async t => {
   const dir = temp(t);
   const m = new Memory(dir, { binary });
-  const r = m.remember({ ...slot, text: "Orchid" });
+  const r = m.confirm({ ...slot, text: "Orchid" });
   assert.deepEqual(m.resolve(slot.subject, { ...slot, scope: "other" }).evidence, []);
   const narrow = new Memory(dir, { binary, allow: ["file"] });
   assert.deepEqual(narrow.open(r.witness).evidence, []);
@@ -169,7 +169,7 @@ for (const change of ["superseded", "conflict", "erased"]) {
   test(`decision receipt invalidated when premise is ${change}`, t => {
     const dir = temp(t);
     const m = new Memory(dir, { binary });
-    const first = m.remember({ ...slot, text: "Approved" });
+    const first = m.confirm({ ...slot, text: "Approved" });
     const receipt = m.issueReceipt("Ship", [slot]);
     assert.equal(m.checkReceipt({ ...receipt, conclusion: "altered" }).status, "UNVERIFIABLE");
     assert.equal(new Memory(dir, { binary, allow: ["file"] }).checkReceipt(receipt).status, "UNVERIFIABLE");
@@ -177,8 +177,8 @@ for (const change of ["superseded", "conflict", "erased"]) {
     assert.deepEqual(m.checkReceipt(JSON.parse(JSON.stringify(receipt))),
                      { status: "VALID", reusable: true, conclusion: "Ship", reasons: [] });
     if (change === "erased") m.forgetConfirm(first.logical, m.forgetPreview(first.logical).plan);
-    else if (change === "conflict") m.remember({ ...slot, text: "Paused" });
-    else m.remember({ ...slot, witness: other.witness, op: "SUPERSEDE", target: first.action });
+    else if (change === "conflict") m.confirm({ ...slot, text: "Paused" });
+    else m.confirm({ ...slot, witness: other.witness, op: "SUPERSEDE", target: first.action });
     const result = m.checkReceipt(receipt);
     assert.equal(result.status, "INVALIDATED");
     assert.equal(result.reusable, false);
@@ -191,10 +191,10 @@ for (const change of ["superseded", "conflict", "erased"]) {
 
 test("withdrawing a temporary conflict cannot revive a prior receipt", t => {
   const m = new Memory(temp(t), { binary });
-  m.remember({ ...slot, text: "Approved" });
+  m.confirm({ ...slot, text: "Approved" });
   const receipt = m.issueReceipt("Ship", [slot]);
-  const conflict = m.remember({ ...slot, text: "Hold" });
-  m.remember({ ...slot, witness: conflict.witness, op: "RETIRE", target: conflict.action });
+  const conflict = m.confirm({ ...slot, text: "Hold" });
+  m.confirm({ ...slot, witness: conflict.witness, op: "RETIRE", target: conflict.action });
   const result = m.checkReceipt(receipt);
   assert.equal(result.status, "INVALIDATED");
   assert.equal(result.conclusion, null);
@@ -215,8 +215,8 @@ test("dependency envelopes block transitive reuse and reject altered or incomple
   const dir = temp(t);
   const m = new Memory(dir, { binary });
   const other = { ...slot, key: "other" };
-  m.remember({ ...slot, text: "Approved" });
-  m.remember({ ...other, text: "OK" });
+  m.confirm({ ...slot, text: "Approved" });
+  m.confirm({ ...other, text: "OK" });
   const root = bind(m.issueReceipt("Ship", [slot]), []);
   const leaf = bind(m.issueReceipt("Execute", [other]), [root]);
   const records = [leaf, root];
@@ -233,7 +233,7 @@ test("dependency envelopes block transitive reuse and reject altered or incomple
   assert.equal(parent.conclusion, null);
   assert.equal(child.status, "INVALIDATED");
   assert.deepEqual(child.reasons, [{ kind: "dependency_reissued" }]);
-  m.remember({ ...slot, text: "Paused" });
+  m.confirm({ ...slot, text: "Paused" });
   assert.equal(m.checkReceipt(leaf.receipt).reusable, true);
   const blocked = m.affectedReceipts(records);
   assert.equal(blocked.length, 2);
@@ -248,7 +248,7 @@ test("verified historical prefix, exit codes and missing replay proof", async t 
   const { checkExit } = await import("../dist/index.js");
   const dir = temp(t);
   const m = new Memory(dir, { binary });
-  m.remember({ ...slot, text: "Approved" });
+  m.confirm({ ...slot, text: "Approved" });
   const receipt = m.issueReceipt("Ship", [slot]);
   m.ingest("unrelated");
   const floor = join(dir, "floor");
@@ -266,7 +266,7 @@ test("verified historical prefix, exit codes and missing replay proof", async t 
 
 test("malformed verify never releases a conclusion", t => {
   const m = new Memory(temp(t), { binary });
-  m.remember({ ...slot, text: "Approved" });
+  m.confirm({ ...slot, text: "Approved" });
   const receipt = m.issueReceipt("Ship", [slot]);
   const run = m.run.bind(m);
   for (const key of ["protocol","head","status","reusable","conclusion","receipt_id","root_causes","reasons","topological_depth"]) {
@@ -292,7 +292,7 @@ test("genesis prefix", t => {
   const mark = {head_seq: 0, head_root: m.store().root, revocation_epoch: 0};
   writeFileSync(floor, JSON.stringify(mark));
   assert.equal(m.chainHead(floor).seq, 0);
-  m.remember({ ...slot, text: "Approved" });
+  m.confirm({ ...slot, text: "Approved" });
   const receipt = m.issueReceipt("Ship", [slot]);
   for (let n=0; n<3; n++) {
     assert.ok(m.validateChain([receipt], floor)[0].reusable);
@@ -326,7 +326,7 @@ for (const [command, field, value] of [["verify", "protocol", "true"], ["verify"
   test(`raw wire ${command} errors block receipt reuse`, async t => {
     const { checkExit } = await import("../dist/index.js");
     const m = new Memory(temp(t), { binary });
-    m.remember({ ...slot, text: "Approved" });
+    m.confirm({ ...slot, text: "Approved" });
     const receipt = m.issueReceipt("Ship", [slot]);
     const run = m.run.bind(m);
     m.run = (args, ...rest) => {
@@ -348,7 +348,7 @@ for (const [target, token, replacement, code] of cases) {
     const { checkExit } = await import("../dist/index.js");
     const dir = temp(t), floor = join(dir, "floor");
     const m = new Memory(dir, { binary });
-    m.remember({ ...slot, text: "1.0" });
+    m.confirm({ ...slot, text: "1.0" });
     const receipt = m.issueReceipt("Ship", [slot]);
     const { head_seq, head_root, revocation_epoch } = receipt;
     const run = m.run.bind(m);
@@ -381,7 +381,7 @@ test("persistent session serializes reads, survives crash and observes writes", 
     await exit;
     assert.equal((await session.open(w)).evidence[0].text, "Orchid");
     assert.notEqual(session.connection.child, child);
-    m.remember({ ...slot, text: "Monday" });
+    m.confirm({ ...slot, text: "Monday" });
     assert.equal((await session.resolve(slot.subject, slot)).evidence[0].text, "Monday");
   } finally { await session.close(); }
   await assert.rejects(session.open(w), /closed/);
@@ -409,7 +409,7 @@ test("compact conflict wire and rejected mutations", t => {
 test("live four-way compact conflict has only coordinates until opened", async t => {
   const m = new Memory(temp(t), { binary });
   const values = [1, 2, 3, 4].map(i => i + "x".repeat(300));
-  for (const text of values) m.remember({ ...slot, text, valid_at: 1 });
+  for (const text of values) m.confirm({ ...slot, text, valid_at: 1 });
   const opts = { ...slot, valid_at: 1, budget: 1200 };
   const session = m.openSession();
   try {
@@ -439,7 +439,7 @@ test("forget opens only erased witnesses", t => {
 });
 
 for (const patch of [
-  { key_location: "external" }, { prior_copies: "erased" }, { erased_witness_ids: [true] },
+  { key_location: {kind:""} }, { prior_copies: "erased" }, { erased_witness_ids: [true] },
   { seq: 42 }, { epoch: 99 }, { journal: "bad" }, { erased_units: 0 }
 ]) {
   test(`reject inconsistent erasure receipt field ${Object.keys(patch)[0]}`, t => {
@@ -455,3 +455,23 @@ for (const patch of [
     assert.throws(() => m.forgetConfirm(logical, plan), /committed but proof incomplete/);
   });
 }
+
+test("agent default", t => {
+  const m = new Memory(temp(t), { binary });
+  const r = m.remember({ ...slot, text: "unconfirmed" });
+  assert.deepEqual([r.actor, r.authority, r.basis], ["agent", 0, "agent_asserted"]);
+  assert.equal(m.confirm({ ...slot, text: "confirmed" }).authority, 1);
+  assert.ok(m.diagnostics.capabilities.includes("agent_notes"));
+});
+
+test("external key receipt", t => {
+  const m = new Memory(temp(t), { binary });
+  const { logical } = m.ingest("target");
+  const native = m.run.bind(m);
+  m.run = (args, input) => {
+    const raw = native(args, input);
+    return args[0] === "forget" && args.includes("--expected")
+      ? JSON.stringify({ ...JSON.parse(raw), key_location: {kind:"external"} }) : raw;
+  };
+  assert.equal(m.forgetConfirm(logical, m.forgetPreview(logical).plan).key_location.kind, "external");
+});

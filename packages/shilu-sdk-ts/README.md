@@ -2,7 +2,7 @@
 
 ESM with Node 22.18+. Use a verified distribution for your platform or build from this checkout.
 Install the matching native executable separately.
-For 0.4.0 record both package and native SHA-256, tag, commit and platform.
+For 0.4.1 record both package and native SHA-256, tag, commit and platform.
 Check `shilu --version` and `verify --dependencies` protocol 1 with a minimal PATH.
 The native release workflow does not distribute SDKs or optional platform packages.
 
@@ -65,10 +65,14 @@ contents and the question.
 
 `locate(query, options)`, `open(witness, options)` and
 `resolve(subject, { scope, key })` return native JSON frames. To record a
-decision, call `remember({ subject, scope, key, text })`. To supersede it,
+decision with explicit Owner approval, call `confirm({ subject, scope, key, text })`. To supersede it,
 use the same slot and `{ witness: next.witness, op: "SUPERSEDE", target: old.action }`.
 Native `remember --json` uses process arguments. For sensitive content use
-`ingest` over stdin and pass only the witness ID to `remember`.
+`ingest` over stdin and pass only the witness ID to `confirm`.
+
+Use `remember` for ordinary agent notes. Their authority is zero and they
+cannot authorize an action. Use `confirm` only after explicit Owner approval.
+The `diagnostics` property reports the binary, version, store and capabilities.
 
 ## Erasure
 

@@ -1,6 +1,21 @@
 # Changelog
 
-## [0.4.0] · Unreleased
+## [0.4.1] · 2026-12-30
+
+**Upgrade from v0.4.0.** Schema 7 requires no migration. Keep the existing database and current trust directory. Run `shilu verify`, `shilu index` and `shilu doctor` with those paths. On large stores, finish the one-time rebuild of the disposable `read.db` v8 before switching MCP clients.
+
+- Follow exact [protocol links](docs/MCP_AND_CLI.md#exact-protocol-links-and-clocks) through the native `anchor_link` index, including replies, mail threads and content digests. Keep occurrence and observation times separate. Retire the text embedding feed and query option.
+- Use [`changes_since`](docs/M2_READ.md#committed-changes-and-delivery-receipts) on `locate` and `open` to follow committed changes even when the search index lags. Recheck the current revocation epoch and withhold erased bodies.
+- Bind G5 `verify --dependencies` receipts to positive premises and an optional [coverage scope](docs/CROSS_HOST_INVALIDATION_PROTOCOL.md#optional-native-coverage-basis). New evidence in scope can require a reread even if every premise still holds.
+- Record seven fields in `read_sigma` to distinguish requested, located, authorized, opened, selected and delivered witnesses and identify missing byte ranges.
+- Add an independent local evidence protocol v1 client. Keep `shilu-adapter` and `shilu-ui` independently versioned at 0.1.0.
+- Default the [local adapter](docs/LOCAL_EVIDENCE_PROTOCOL.md) to `thin`. Empty reads return an explicit abstention policy. Chapter delivery and counter-search require separate opt-ins.
+- Retire background synthesis, episode navigation, card planning, Stop hooks, precedents, calibration and the legacy refutation API. Use `multi_round_read` for explicit follow-ups. Hosts supply repository grants and retain their existing exclusion roots.
+- Import Python premise receipt helpers from `shilu_rightbrain.dependency_graph`. The native verifier remains responsible for decisions and invalidation. The local client retains sealed generations and the independent floor.
+- Harden erasure recovery by rechecking ownership before replay and keeping withdrawn parser revisions inaccessible. Bound link previews, account for overlapping ranges and check delivery after fitting frames.
+- Stream canonical verification, accelerate incremental indexing and hot directory reads, and reuse host sync checkpoints tied to the store and source. Full verification still audits canonical history.
+
+## [0.4.0] · 2026-12-29
 
 - Move host discovery, MCP configuration, onboarding, sync, status and disconnect into the Rust binary. The 15 host profiles include manual configurations. Nine session adapters differ in discovery, export requirements and refresh behavior. Inspect coverage gaps before relying on a result.
 - Import local notes, Obsidian vaults and ChatGPT or Claude exports. Report sync health through `external_coverage`, warn about competing memory and recommend hardware profiles. Document parsing, synthesis and visual models remain optional.

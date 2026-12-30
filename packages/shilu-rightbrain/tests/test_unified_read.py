@@ -54,7 +54,7 @@ def read(host, **kw):
         kw.pop("question", "launch"),
         now=NOW,
         namespaces=["work"],
-        seed=kw.pop("initial", seed(1)),
+        seed=kw.pop("initial", seed(1, text='data="[2023-11-14 (Tuesday)] w=1 (user ?) launch"')),
         binding=lambda: "grant",
         reader=kw.pop("reader", lambda *_: dict(answer="confirmed")),
         sieve=kw.pop("sieve", empty),
@@ -96,7 +96,7 @@ def test_fail_closed(value):
 def test_real_byte_thresholds_and_paginated_utf8(size, route):
     n, last = divmod(size - 6, 6000)
     host = Track("launch", *(["你" * 2000] * n), "a" * last)
-    out = read(host, mode="deep")
+    out = read(host, mode="deep", whole_max_bytes=450_000, full_scan_max_bytes=1_050_000)
     assert out["route"] == route
     assert any(kw.get("fields") == "outline" for _, kw in host.log) == (
         route == "neighborhood"
@@ -167,7 +167,7 @@ def test_both_passes_concurrent_seed_and_overflow_tools(decision, cap):
         return dict(answer=json.dumps(dict(ids=re.findall(r"^\[(w\d+)\]", text, re.M))))
 
     lines = {f"w{i}": "字" * 1000 for i in range(101)}
-    keep, counts = select("q", lines, {"w51"}, set(lines) - {"w51"}, decision, all_ids)
+    keep, counts = select("q", lines, {"w51"}, set(lines) - {"w51"}, decision, all_ids, delivery_max_bytes=cap)
     assert len(counts) == 2 and min(counts) > 1
     assert {"w51", "w0", "w100"} <= keep
     assert cap - 3010 < len("\n".join(lines[k] for k in keep).encode()) <= cap
@@ -175,7 +175,7 @@ def test_both_passes_concurrent_seed_and_overflow_tools(decision, cap):
 
 def test_40kb_exact_and_multibyte_window_split():
     lines = {"w1": "a" * 19999, "w2": "b" * 20000}
-    assert select("q", lines, {"w1"}, {"w2"}, False, empty) == ({"w1"}, [1])
+    assert select("q", lines, {"w1"}, {"w2"}, False, empty, delivery_max_bytes=36_000) == ({"w1"}, [1, 1])
     blocks = list(windows({"w1": "汉" * 30000}, 65000))
     assert len(blocks) == 2 and "".join(b["w1"][5:] for b in blocks) == "汉" * 30000
 
@@ -293,7 +293,7 @@ def test_clipped_seed_retains_all_coordinates_and_prefix(audience, cap):
         Track("yes.", "汉" * 19500),
         initial=seed(1, 2),
         mode="deep",
-        audience=audience,
+        audience=audience, delivery_max_bytes=cap,
         whole_max_bytes=1,
     )
     assert out["binding"]["delivered_ws"] == [1, 2]
@@ -336,7 +336,7 @@ def test_visual_pages_are_rendered_once_at_110_dpi(monkeypatch):
     monkeypatch.setattr(engine, "render_region", render)
     pages = list(range(1, 9))
     out = read(
-        Track("launch"), pdf=b"frozen", pages=pages, sieve=lambda *_: pytest.fail()
+        Track("launch"), pdf=b"frozen", pages=pages, reader=lambda *_: dict(answer="launch [Page 1]", evidence=[dict(page=1)]), sieve=lambda *_: pytest.fail()
     )
     assert out["route"] == "visual" and pages == rendered
     assert "launch" in out["text"] and "physical page 8" not in out["text"]
@@ -372,7 +372,7 @@ def test_second_round_rejects_coordinates_from_other_windows():
         return dict(answer='{"ids":["w1","w2"]}')
 
     with pytest.raises(ValueError, match="coordinates"):
-        select("q", lines, set(), set(), False, forged)
+        select("q", lines, set(), set(), False, forged, delivery_max_bytes=36_000)
 
 
 def test_reduce_never_restores_same_source_neighbors():
@@ -389,7 +389,7 @@ def test_reduce_never_restores_same_source_neighbors():
             )
         )
 
-    out = read(host, mode="deep", whole_max_bytes=1, sieve=vote)
+    out = read(host, mode="deep", whole_max_bytes=1, sieve=vote, delivery_max_bytes=36_000)
     assert out["binding"]["window_counts"] == [1, 1]
     assert out["binding"]["delivered_ws"] == [1, 3]
 
@@ -432,18 +432,17 @@ def test_final_fill_exact_or_one_over(decision, cap, overflow):
     def vote(*_):
         return dict(answer='{"ids":["w1"]}')
 
-    keep, counts = select("q", lines, {"w2"}, set(), decision, vote)
+    keep, counts = select("q", lines, {"w2"}, set(), decision, vote, delivery_max_bytes=cap)
     assert keep == ({"w2"} if overflow else set(lines))
-    assert counts == ([1, 1] if decision and overflow else [1])
+    assert counts == ([1, 1] if overflow else [1])
 
 
-def test_single_pass_overflow_still_fills_in_vote_order():
+def test_second_pass_overflow_still_fills_in_vote_order():
     lines = {"w1": "a" * 35_000, "w2": "b" * 2000, "w3": "seed"}
-    keep, counts = select("q", lines, {"w3"}, set(), False,
-                          lambda *_: dict(answer='{"ids":["w1","w2"]}'))
-    assert counts == [1] and keep == {"w1", "w3"}
+    keep, counts = select("q", lines, {"w3"}, set(), False, delivery_max_bytes=36_000, call=lambda *_: dict(answer='{"ids":["w1","w2"]}'))
+    assert counts == [1, 1] and keep == {"w1", "w3"}
     lines["w2"] = "b" * 5000
-    assert select("q", lines, {"w3"}, {"w1", "w2"}, False, empty)[1] == [1, 1]
+    assert select("q", lines, {"w3"}, {"w1", "w2"}, False, empty, delivery_max_bytes=36_000)[1] == [1, 1]
 
 
 @pytest.mark.parametrize("route", ["sieve", "neighborhood"])
@@ -454,7 +453,7 @@ def test_final_guard_rejects_oversize_before_reader(monkeypatch, route, audience
     monkeypatch.setattr(engine, "select", lambda q, lines, *a, **kw: (set(lines), [1]))
     with pytest.raises(ValueError, match="exceeds budget"):
         read(Track("launch", "字" * 13_000), audience=audience, mode="deep",
-             whole_max_bytes=1, full_scan_max_bytes=2 if route == "neighborhood" else 50_000,
+             whole_max_bytes=1, delivery_max_bytes=36_000, full_scan_max_bytes=2 if route == "neighborhood" else 50_000,
              reader=lambda *_: pytest.fail("oversize delivery"))
 
 
@@ -471,7 +470,7 @@ def test_visual_budget_page_binding_and_visible_proof(monkeypatch, mapped):
     def final(phase, messages, options, images):
         sent.extend(messages[1]["content"])
         assert images == (b"\x12", b"\x0b")
-        return dict(answer="ok")
+        return dict(answer="ok [Page 18]", evidence=[dict(page=18)])
 
     out = read(Track(*rows), initial=seed(20), pdf=b"pdf", pages=pages, whole_max_bytes=36_000, reader=final)
     receipt = out["binding"]
@@ -508,7 +507,8 @@ def test_visual_page_source_retains_split_continuations(monkeypatch):
 
     monkeypatch.setattr(engine, "render_region", lambda *_a, **_kw: b"png")
     host = Split("launch", "a" * 40_000, "[Physical page 7, printed page x]\nstart", "tail")
-    out = read(host, pdf=b"pdf", pages=[7], whole_max_bytes=36_000)
+    out = read(host, pdf=b"pdf", pages=[7], whole_max_bytes=36_000,
+               reader=lambda *_: dict(answer="start [Page 7]", evidence=[dict(page=7)]))
     assert out["binding"]["delivered_ws"] == [1, 2, 3, 4]
     assert "start" in out["text"] and "tail" in out["text"]
     assert out["binding"]["packet_bytes"] <= 36_000

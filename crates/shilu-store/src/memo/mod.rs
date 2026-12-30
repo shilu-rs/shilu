@@ -186,16 +186,7 @@ impl Store {
                 return Ok(None);
             }
             let u = info.u;
-            let Some(dek) = self
-                .db
-                .query_row(
-                    "SELECT key_bytes FROM unit_key WHERE u=? AND status=0",
-                    [u],
-                    |r| r.get::<_, Hash>(0),
-                )
-                .optional()?
-                .map(Zeroizing::new)
-            else {
+            let Some(dek) = payload::unit_dek(&self.db, u)? else {
                 return Ok(None);
             };
             units.insert(u, dek);
@@ -208,6 +199,15 @@ impl Store {
         proof.sort_by_key(|p| (p.u, p.w));
         let root = proof_root(&proof);
         Ok(Some(Material { proof, units, root }))
+    }
+
+    fn visible_proof(&self, proof: &[Proof]) -> Result<bool> {
+        for p in proof {
+            if !self.body_visible(p.w)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Detached, host-owned projection payloads never enter memo.db, view or
@@ -227,6 +227,7 @@ impl Store {
         let m = self
             .material_for(cap, ws, 65536)?
             .context("memo dependency unavailable")?;
+        ensure!(self.visible_proof(&m.proof)?, "memo dependency unavailable");
         let (cipher, aad) = m.cipher(cap, theta, 0)?;
         if open {
             ensure!(data.len() >= 28, "short detached memo");
@@ -274,6 +275,7 @@ impl Store {
         let m = self
             .material(cap, ws)?
             .context("memo dependency unavailable")?;
+        ensure!(self.visible_proof(&m.proof)?, "memo dependency unavailable");
         let (cipher, aad) = m.cipher(cap, theta, code)?;
         let mut nonce = [0u8; 12];
         SystemRandom::new()
@@ -374,6 +376,20 @@ impl Store {
         }))
     }
 
+    // An integrity audit can still authenticate sealed historical bytes.
+    // Recheck lineage under the journal gate before any display or indexing.
+    fn visible_memo(
+        &self,
+        cap: &CapabilityToken,
+        db: &Connection,
+        id: Id,
+    ) -> Result<Option<MemoView>> {
+        let Some(view) = self.decode_memo(cap, db, id)? else {
+            return Ok(None);
+        };
+        Ok(self.visible_proof(&view.proof)?.then_some(view))
+    }
+
     pub fn unseal<T>(
         &self,
         cap: &CapabilityToken,
@@ -383,7 +399,7 @@ impl Store {
         let _gate = self.memo_gate(cap)?;
         let db = storage::connect(&self.db, cap, false)?.context("no memo store")?;
         let view = self
-            .decode_memo(cap, &db, id)?
+            .visible_memo(cap, &db, id)?
             .context("memo unavailable")?;
         consume(&view)
     }
@@ -413,7 +429,7 @@ impl Store {
             let mut rows = st.query([])?;
             let mut count = 0;
             while let Some(row) = rows.next()? {
-                let Some(v) = self.decode_memo(cap, &db, row.get(0)?)? else {
+                let Some(v) = self.visible_memo(cap, &db, row.get(0)?)? else {
                     continue;
                 };
                 if !needle.is_empty() && !v.text.to_lowercase().contains(&needle) {
@@ -450,7 +466,7 @@ impl Store {
                 let mut rows = st.query([])?;
                 while let Some(row) = rows.next()? {
                     let id = row.get(0)?;
-                    let Some(v) = self.decode_memo(cap, &db, id)? else {
+                    let Some(v) = self.visible_memo(cap, &db, id)? else {
                         continue;
                     };
                     tx.execute(

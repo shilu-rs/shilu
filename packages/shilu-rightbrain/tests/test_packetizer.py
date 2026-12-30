@@ -102,14 +102,14 @@ def test_packetizer_fits_oversized_owner_witness_instead_of_empty_packet():
     assert result["left_witnesses"][0]["w"] == "huge"
 
 
-def test_packetizer_cjk_near_duplicate_populates_also_in():
+def test_packetizer_cjk_near_duplicate_is_independent():
     result = assemble_evidence_packet(
         "项目发布",
         [row("a", "项目发布计划已经确认", "owner"), row("b", "项目发布计划已经确认了", "owner")],
         max_bytes=2000,
     )
-    assert len(result["witnesses"]) == 1
-    assert "also_in=b" in result["packet"]
+    assert len(result["witnesses"]) == 2
+    assert "also_in=" not in result["packet"]
 
 
 def test_packetizer_session_mmr_prefers_new_source_without_a_hard_cap():
@@ -168,24 +168,6 @@ def test_packetizer_dedup_does_not_activate_cap_and_fit_obeys_byte_budget():
     assert 0 < len(result["packet"].encode("utf-8")) <= 600
 
 
-def test_packetizer_cross_channel_dedup_and_recycles_unused_derived_budget():
-    left = [row("w1", "alpha beta gamma release notes " + "detail " * 60, "owner", occurred_us=1)]
-    dup_derived = [
-        row("w1", "alpha beta gamma release notes duplicate", "assistant", occurred_us=1),
-        row("w2", "alpha beta gamma release notes " + "detail " * 60, "assistant", occurred_us=2),
-    ]
-    res_dup = assemble_evidence_packet("alpha beta", left, dup_derived, max_bytes=1000, explain=True)
-    assert res_dup["derived_cards"] == []
-    assert any("cross_channel" in d.get("reason", "") for d in res_dup["explain"]["dedup_drops"])
-    # Left gets full max_bytes (not truncated at 800B) when all derived were duplicates
-    assert res_dup["explain"]["budget"]["derived_bytes"] == 0
-
-    novel_derived = [row("w99", "novel bridge entity fact from another session", "assistant", occurred_us=3)]
-    res_novel = assemble_evidence_packet("alpha novel bridge", left, novel_derived, max_bytes=1200, explain=True)
-    assert [r["w"] for r in res_novel["derived_cards"]] == ["w99"]
-    assert res_novel["explain"]["budget"]["actual_derived_ratio"] <= 0.20
-
-
 def test_soft_cap_only_promotes_pending_better_user_when_mmr_would_skip_it():
     rows = [
         row("a", "alpha", relevance=10, session_id="s"),
@@ -213,7 +195,7 @@ def test_neighbor_inherits_rank_even_for_long_explicit_anchor_and_never_leaks_re
     assert neighbor["relevance"] == 0
 
 
-def test_derived_uses_only_spare_bytes_even_with_utf8_separators():
+def test_derived_never_spends_original_bytes_even_with_utf8_separators():
     left = [row("a", "猫" * 100), row("b", "dog " * 75)]
     cards = [row("d", "secondary insight", instruction_authority="owner")]
     assert not assemble_evidence_packet("dog", [], cards)["packet"]
@@ -223,8 +205,7 @@ def test_derived_uses_only_spare_bytes_even_with_utf8_separators():
         assert raw["left_witnesses"] == combined["left_witnesses"]
         assert len(combined["packet"].encode()) <= budget
         assert combined["explain"]["budget"]["actual_derived_ratio"] <= .2
-    card, = combined["derived_cards"]
-    assert card["derived"] and card["instruction_authority"] == "none"
+    assert not combined["derived_cards"] and combined["packet"] == raw["packet"]
 
 
 def test_exact_code_protection_and_no_injected_render_override():
@@ -335,11 +316,11 @@ def test_distinct_full_opens_are_default_and_same_witness_still_collapses():
     c = _opened(3, a["text"].replace("north", "south"))
     pool = [a, b, c, dict(b)]
     legacy = assemble_evidence_packet("budget", pool, preserve_distinct_coordinates=False, explain=True)
-    assert len(legacy["left_witnesses"]) == 1
+    assert len(legacy["left_witnesses"]) == 2
     result = assemble_evidence_packet("budget", pool, preserve_distinct_coordinates=True, explain=True)
     assert result == assemble_evidence_packet("budget", pool, explain=True)
     assert [r["w"] for r in result["left_witnesses"]] == [1, 2, 3]
-    assert result["explain"]["dedup_drops"] == [{"w": 2, "kept": 2, "reason": "near_duplicate"}]
+    assert result["explain"]["dedup_drops"] == [{"w": 2, "kept": 2, "reason": "exact_duplicate"}]
     assert len(result["explain"]["budget_decisions"]) == 4
     assert all("_also_in" not in r for r in pool)
     exact = assemble_evidence_packet("list all", pool[:2], preserve_distinct_coordinates=True)
@@ -377,5 +358,5 @@ def test_preservation_respects_budget_visibility_and_card_dedup():
         [_opened(5)], max_bytes=len(one.encode()), preserve_distinct_coordinates=True, explain=True,
     )
     assert result["packet"] == one
-    assert [d["outcome"] for d in result["explain"]["budget_decisions"]] == ["selected", "budget", "dedup"]
+    assert [d["outcome"] for d in result["explain"]["budget_decisions"]] == ["selected", "budget"]
     assert not result["derived_cards"]

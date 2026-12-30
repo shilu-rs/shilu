@@ -138,7 +138,10 @@ cp "${3##*/}" "$2"''',
             path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
             path.chmod(0o700)
         cmd = ["sh", SCRIPTS / "install.sh"]
-    for bad in (["--mirror", "http://mirror.invalid"], ["--tag", "vbad"]):
+    invalid = [["--mirror", "http://mirror.invalid"], ["--tag", "vbad"]]
+    if os.name != "nt":
+        invalid.append(["--with-cli"])
+    for bad in invalid:
         result = subprocess.run([*cmd, *bad], cwd=root, env=env, capture_output=True)
         assert result.returncode and not (root / "requests").exists()
     if not latest:
@@ -215,5 +218,5 @@ if __name__ == "__main__":
             check(Path(tmp).resolve(), *args, binary, latest=True)
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp).resolve(), *(windows if os.name == "nt" else TARGETS[0]), binary,
-              include_optional=(SCRIPTS / "package_cli.py").is_file())
+              include_optional=os.name == "nt" and (SCRIPTS / "package_cli.py").is_file())
     print("PASS latest and pinned installs, native onboarding, mirror and corrupt download rejection")

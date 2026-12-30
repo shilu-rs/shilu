@@ -6,7 +6,6 @@ import json
 import re
 import struct
 import tempfile
-from collections import Counter
 from contextlib import closing
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path

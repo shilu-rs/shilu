@@ -1,9 +1,7 @@
-"""Deterministic evidence projection and scoped native memo access."""
-from .config import EpisodeMapConfig, RightBrainConfig, enabled, load_config, validate_authority
-from .incognito import is_incognito_active, is_incognito_turn, strip_incognito_prefix
+"""Scoped, snapshot-bound access to authorized originals."""
+from ._originals import multi_round_read
 from .memo import MemoClient, MemoError
-from .scope import resolve_scope
+from .native_reader import open_verified
+from .query import retrieval_query, is_whole_summary_query
 
-__all__ = ["EpisodeMapConfig", "MemoClient", "MemoError", "RightBrainConfig",
-           "is_incognito_active", "is_incognito_turn", "strip_incognito_prefix",
-           "enabled", "load_config", "resolve_scope", "validate_authority"]
+__all__ = ["multi_round_read", "retrieval_query", "is_whole_summary_query", "open_verified", "MemoClient", "MemoError"]

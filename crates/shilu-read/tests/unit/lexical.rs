@@ -96,6 +96,9 @@ fn structural_phrases_are_bounded_and_retain_stop_words_and_zeroes() {
 
 #[test]
 fn fusion_rewards_consensus_and_preserves_single_channel_rank() {
-    assert_eq!(super::fuse(vec![4, 3], vec![2, 3]), vec![3, 2, 4]);
-    assert_eq!(super::fuse(vec![8, 5], vec![]), vec![8, 5]);
+    assert_eq!(
+        super::fuse_channels(&[vec![4, 3], vec![2, 3]]),
+        vec![3, 2, 4]
+    );
+    assert_eq!(super::fuse_channels(&[vec![8, 5], vec![]]), vec![8, 5]);
 }

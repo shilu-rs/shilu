@@ -284,3 +284,120 @@ sys.stdout.buffer.write(b.getvalue())
     assert_eq!(skipped, vec!["dalle/pic.webp".to_string()]);
     assert_eq!(codec::utc(-3661), "1969-12-31T22:58:59Z");
 }
+
+#[test]
+fn antigravity_snapshot_context() {
+    let raw = r#"{"type":"session_meta","payload":{"cwd":"/project","gitBranch":"dev"}}
+{"id":"a","role":"user","text":"hello"}
+{"id":"b","role":"assistant","text":"answer"}
+{"id":"c","role":"system","text":"hidden"}"#;
+    let rows = sessions::decode("antigravity", "x", raw, &mut Counts::default(), &BTreeSet::new()).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["private_meta"]["cwd"], "/project");
+    assert_eq!(rows[1]["private_meta"]["gitBranch"], "dev");
+    assert_ne!(rows[0]["source"], rows[1]["source"]);
+}
+
+#[test]
+fn chatgpt_discloses_omitted_side_branches_vs_single_branch_export() {
+    // 1. Export containing a discarded side branch (`n2_alt`) not on `current_node` (`n2_main`).
+    let branched = json!([{
+        "id": "conv-branch",
+        "title": "Branched",
+        "current_node": "n2_main",
+        "mapping": {
+            "n1": {"parent": null, "message": {"author": {"role": "user"}, "content": {"parts": ["question"]}}},
+            "n2_main": {"parent": "n1", "message": {"author": {"role": "assistant"}, "content": {"parts": ["selected answer"]}}},
+            "n2_alt": {"parent": "n1", "message": {"author": {"role": "assistant"}, "content": {"parts": ["discarded draft"]}}}
+        }
+    }]);
+    let mut c_branch = Counts::default();
+    let rows_branch = turns("chatgpt", &branched.to_string(), &mut c_branch);
+    assert_eq!(rows_branch.len(), 2);
+    assert!(!rows_branch.iter().any(|r| r["text"] == "discarded draft"));
+    assert_eq!(c_branch.chatgpt_omitted_branch_nodes, 1);
+    assert_eq!(c_branch.chatgpt_conversations_with_omitted_branches, 1);
+    assert_eq!(c_branch.chatgpt_single_branch_conversations, 0);
+
+    // 2. Linear / single-branch export (no omitted branches present in export).
+    let linear = json!([{
+        "id": "conv-linear",
+        "title": "Linear",
+        "current_node": "n2",
+        "mapping": {
+            "n1": {"parent": null, "message": {"author": {"role": "user"}, "content": {"parts": ["hello"]}}},
+            "n2": {"parent": "n1", "message": {"author": {"role": "assistant"}, "content": {"parts": ["world"]}}}
+        }
+    }]);
+    let mut c_linear = Counts::default();
+    let rows_linear = turns("chatgpt", &linear.to_string(), &mut c_linear);
+    assert_eq!(rows_linear.len(), 2);
+    assert_eq!(c_linear.chatgpt_omitted_branch_nodes, 0);
+    assert_eq!(c_linear.chatgpt_conversations_with_omitted_branches, 0);
+    assert_eq!(c_linear.chatgpt_single_branch_conversations, 1);
+
+    // 3. Invalid/missing current_node on a multi-leaf export MUST NOT guess newest leaf (skips & marks invalid_selection).
+    let ambiguous = json!([{
+        "id": "conv-ambig",
+        "current_node": "missing_id",
+        "mapping": {
+            "n1": {"parent": null, "message": {"author": {"role": "user"}, "create_time": 1.0, "content": {"parts": ["q"]}}},
+            "n2_old": {"parent": "n1", "message": {"author": {"role": "assistant"}, "create_time": 2.0, "content": {"parts": ["old"]}}},
+            "n2_new_draft": {"parent": "n1", "message": {"author": {"role": "assistant"}, "create_time": 9.0, "content": {"parts": ["newer discarded draft"]}}}
+        }
+    }]);
+    let mut c_ambig = Counts::default();
+    let rows_ambig = turns("chatgpt", &ambiguous.to_string(), &mut c_ambig);
+    assert!(rows_ambig.is_empty());
+    assert_eq!(c_ambig.chatgpt_invalid_selection, 1);
+    assert_eq!(c_ambig.chatgpt_single_branch_conversations, 0);
+
+    // 4. Dangling parent pointer skips conversation and counts invalid_selection.
+    let dangling = json!([{
+        "id": "conv-dangle",
+        "current_node": "n2",
+        "mapping": {
+            "n2": {"parent": "nonexistent", "message": {"author": {"role": "assistant"}, "content": {"parts": ["partial"]}}}
+        }
+    }]);
+    let mut c_dangle = Counts::default();
+    assert!(turns("chatgpt", &dangling.to_string(), &mut c_dangle).is_empty());
+    assert_eq!(c_dangle.chatgpt_invalid_selection, 1);
+
+    // 5. Off-path user message containing only injected wrapper (stripped empty) does NOT count as omitted visible branch.
+    let wrapper_only = json!([{
+        "id": "conv-wrap",
+        "current_node": "n2",
+        "mapping": {
+            "n1": {"parent": null, "message": {"author": {"role": "user"}, "content": {"parts": ["real"]}}},
+            "n2": {"parent": "n1", "message": {"author": {"role": "assistant"}, "content": {"parts": ["reply"]}}},
+            "n_wrap": {"parent": "n1", "message": {"author": {"role": "user"}, "content": {"parts": ["<system-reminder>injected</system-reminder>"]}}}
+        }
+    }]);
+    let mut c_wrap = Counts::default();
+    assert_eq!(turns("chatgpt", &wrapper_only.to_string(), &mut c_wrap).len(), 2);
+    assert_eq!(c_wrap.chatgpt_omitted_branch_nodes, 0);
+    assert_eq!(c_wrap.chatgpt_single_branch_conversations, 1);
+}
+
+#[test]
+fn gemini_patch_order_rewind_replace_and_duplicate_ids() {
+    let raw = json!([
+        {"messages":[{"id":"a","type":"user","content":"first"},
+            {"id":"b","type":"user","content":"removed"},
+            {"id":"a","type":"user","content":"second"},
+            {"id":"c","type":"user","content":"hidden"}]},
+        {"$patch":{"removeIds":["b"],"updates":[{"id":"a","content":"patched"},
+            {"id":"c","content":"private","hidden":true}],"orderIds":["a"]}},
+        {"type":"user","id":"a","content":"replacement"},
+        {"type":"user","id":"x","content":"cut"},
+        {"$rewindTo":"x"},
+        {"$set":{"type":"user","id":"x","content":"tail"}},
+        {"type":"user","id":"a","hidden":true,"content":"ignore"}
+    ]);
+    let rows = turns("gemini-cli", &raw.to_string(), &mut Counts::default());
+    assert_eq!(
+        rows.iter().map(|r| r["text"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["replacement", "patched", "tail"]
+    );
+}

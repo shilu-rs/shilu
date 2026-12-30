@@ -59,7 +59,11 @@ def run(binary, folder):
             need(plain == {stage[i] for stage in ids}, "no-cutoff control coverage")
             for k, cutoff in enumerate((29, 30, 50)):
                 visible = {stage[i] for stage in ids[:k + 1]}
-                frozen = read("locate", **query, known_at=cuts[k], time_to=cutoff, strict_time=True)
+                # The fixture asks for evidence through this microsecond. Native time_to is exclusive.
+                frozen = read("locate", **query, known_at=cuts[k], time_to=cutoff + 1, strict_time=True)
+                if k == 2 and i % 2 == 0:
+                    prior = read("locate", **query, known_at=cuts[k], time_to=cutoff, strict_time=True)
+                    need({e["w"] for e in prior["evidence"]} == visible - {ids[k][i]}, "exclusive boundary")
                 got = {e["w"] for e in frozen["evidence"]}
                 future = read("open", witness=ids[k + 1][i], known_at=cuts[k])
                 probes += 1

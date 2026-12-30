@@ -79,35 +79,35 @@ irm https://raw.githubusercontent.com/shilu-rs/shilu/main/scripts/install.ps1 | 
 
 1. **Switch AI tools without starting over.** Start a design in Cursor, continue in Claude Code or Codex — your past conversations and notes are already there, no copy-pasting context.
 2. **Old plans stay dead.** Replace Plan A with Plan B, then delete Plan B: Shilu returns `unknown_after_erasure` instead of quietly resurrecting Plan A from a stale summary.
-3. **Stop stale work before it ships.** Drop `shilu verify --dependencies` into `git pre-push` or deploy scripts — if an approval was revoked or erased, the push stops ([2-minute recipes](docs/recipes/G5_GATEHOOKS.md)).
+3. **Stop stale work before it ships.** Wire `shilu verify --dependencies` with trusted request inputs and serialized execution checks into `git pre-push` or deploy scripts — if an approval was revoked or erased, the gate fails closed ([2-minute recipes](docs/recipes/G5_GATEHOOKS.md)).
 
-| | Summary / Graph Memory *(Mem0, Hindsight, Graphiti)* | `CLAUDE.md` / Built-in Host Memory | **Shilu** |
+| | Write-Time Extraction / Graph Memory *(e.g. Mem0, Hindsight, Graphiti — varies by setup)* | `CLAUDE.md` / Built-in Host Memory | **Shilu** |
 | --- | --- | --- | --- |
-| **Cost to remember** | Millions of LLM tokens · hours of ingest | Manual upkeep or opaque auto-notes | **$0 · milliseconds** *(free accuracy lift on model upgrades)* |
-| **Fidelity** | Lossy LLM rewrites | Truncated snippets, no citation | **Exact original bytes + SHA-256** |
-| **Across AI tools** | Usually one stack or cloud account | Locked to one editor | **15 AI tools, one local store** |
-| **Drift & deletion** | Old summaries linger & resurrect | Manual cleanup across files | **Competing-memory alerts + per-unit key shredding** |
-| **Before you push/deploy** | — | — | **Fail-closed premise check** |
+| **Write-time LLM cost** | Write-time extraction & graph/consolidation calls *(88.55M tok in our Hindsight 1.4 run)* | Manual upkeep or host-managed auto-notes | **$0 · local ingest** *(zero write-time migration on model upgrades)* |
+| **Fidelity** | Extracted facts/summaries *(raw chunks optional in some APIs)* | Truncated snippets, usually no byte hash | **Exact original bytes + SHA-256** |
+| **Across AI tools** | Implementation-dependent *(often per-stack or hosted)* | Typically tied to one host/editor | **15 AI tools, one local store** |
+| **Drift & deletion** | Derived artifacts can lag or resurface unless purged | Manual cleanup across files | **Competing-memory alerts + per-unit key shredding** |
+| **Before you push/deploy** | Typically outside memory-layer scope | — | **Fail-closed premise check** *(with host serialization)* |
 
 ---
 
 ## Benchmarks
 
-**$0 write-time LLM cost. Faster queries. Higher accuracy.** Upgrade to a smarter reader model later and accuracy jumps on the exact same local store — zero re-ingestion.
+**$0 write-time LLM cost. Lower recorded reader-path P95. Higher locked-suite accuracy.** Upgrading to a stronger reader model needs zero write-time re-ingestion (net gains on 7 identical-input suites: `84.25% → 88.23%`, while two smaller suites dipped `-2 pp` and `Astra`'s mostly cold-Map long-horizon P95 reached `98.8s–315.8s`).
 
-| Public Benchmark | Shilu *(Mid · `Sol`)* | Shilu *(Flagship · `Astra`)* | Hindsight 1.4 *(Same `Sol`)* | Query P95 *(Same `Sol`)* |
+| Public Benchmark | Shilu *(Mid · `Sol`)* | Shilu *(Flagship · `Astra`)* | Hindsight 1.4 *(Same `Sol`)* | Ex-Judge P95 Ratio *(Same `Sol`‡)* |
 | --- | ---: | ---: | ---: | ---: |
 | **LongMemEval-S** *(500q full)* | 92.80% | **95.20%** | *(58 min/item wall — incomplete)* | 9.4s |
-| **HaluMem** *(180q / 90q paired)* | 92.22% | **95.00%** | 81.11% | **1.7× faster** |
-| **LoCoMo-10** *(1,540q full)* | 87.73% | **89.94%** | 84.09% | **6.6× faster** |
-| **PerLTQA-ZH** *(100q full)* | **91.00%** | 89.00% | 59.00% | **2.5× faster** |
-| **MemoryAgentBench** *(100q)* | 87.00% | **90.00%** | 70.00% | **2.6× faster** |
-| **MMLongBench-Doc** *(50 PDFs)* | **74.00%** | 72.00% | 42.00% | **3.8× faster** |
+| **HaluMem** *(180q Med+Long / 90q paired)* | 92.22% | **95.00%** | 81.11% | **1.5× lower** |
+| **LoCoMo-10** *(1,540q Cat 1–4)* | 87.73% *(plain)* | **89.94%** *(+BLIP)* | 84.09% | **6.5× lower** |
+| **PerLTQA-ZH** *(100q locked slice)* | **91.00%** | 89.00% | 59.00% | **2.1× lower** |
+| **MemoryAgentBench** *(100q, unmatched†)* | 87.00% | **90.00%** | 70.00%† | 10.9s *(unmatched†)* |
+| **MMLongBench-Doc** *(50q / 38 PDFs)* | **74.00%** | 72.00% | 42.00%\* | **2.7× lower** |
 
-Across all **5 full suites** both systems completed (**1,880 identical questions**, same `gpt-6.2-sol` model):
-**78.59% vs. 62.04% (+16.55 pp)** · **0 vs. 88.55M write tokens** (27.3 hours of ingest eliminated).
+Across the **5 locked matched suites** (**1,880-question strict denominator**: LoCoMo Cat 1–4 + 4 locked slices, same `gpt-6.2-sol` model, Hindsight `1.4.0` single-shot `recall + Reader` path):
+**Macro 78.59% vs. 62.04% (+16.55 pp)** · **Weighted 85.64% vs. 79.36% (+6.28 pp)** · **0 vs. 88.55M write tokens** (`27.35 h` Hindsight ingest wall time; `66.43M` vs. `155.01M` recorded ingest + completed reader tokens).
 
-<sub>QA scores measured on `v0.3.2` (`e702c12`, 5,406 runs, 3-family blind judge); `v0.4.0` passed 160/160 paired delivery & routing parity across all 8 suites with zero regressions. Full 8-suite ledger (`PersonaMem-v2`, `BEAM-100K`), token accounting, and 28 disclosed upstream label errors in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).</sub>
+<sub>QA scores measured on `v0.3.2` (`e702c12`, 5,406 runs, 3-family blind judge); `v0.4.0` passed 160/160 paired delivery & routing parity across all 8 suites with zero regressions. `‡` Recorded reader-path P95 excluding `J1` grading (`8.8s–25.9s` vs. `30.1s–57.0s`); timer boundaries differ (`unified_read` + warm Map reuse on paired HaluMem vs. Hindsight `recall + reader`). `*` Hindsight completed `48/50` questions across `37/38` PDFs (`1` failed PDF; `43.75%` completed, `42.00%` strict). `†` On `MemoryAgentBench`, Hindsight ran 2 banks (100q) vs. Shilu 30 contexts (100q) with only 8 overlapping item IDs; excluded from paired totals. Full 8-suite ledger (`PersonaMem-v2`, `BEAM-100K`), exact timer/cache boundaries, reader-upgrade dips (`PerLTQA-ZH`, `MMLongBench-Doc`) & tail latency, and 28 audited label/protocol issues (25 hard conflicts + 3 semantic ambiguities) in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).</sub>
 
 ### `v0.4.0` native local speed (50,000 records · macOS ARM64)
 

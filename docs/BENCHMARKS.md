@@ -62,59 +62,66 @@ python3 -B benchmarks/litmus/run_litmus.py --binary ./target/release/shilu --rou
 
 ### Protocol & Versioning Scope
 
-- **Evaluated QA build:** `v0.3.2` (`shilu-v7@e702c12`), Schema 7, `0` write-time LLM tokens, `0` text vectors, 3 universal prompt templates (`STANDARD`, `SIEVE`, `REDUCE`) with zero per-benchmark prompt branches.
-- **v0.4.0 parity check:** A 160-question paired verification spanning all 8 suites (`30 BEAM-100K`, `24 HaluMem-Medium`, `36 LoCoMo-10`, `24 LongMemEval-S`, `14 MemoryAgentBench`, `10 MMLongBench-Doc`, `12 PerLTQA-ZH`, `10 PersonaMem-v2`) confirmed `160/160` identical delivered evidence and routing between `v0.3.2` and `v0.4.0` (`0` changes, `0` invariant failures, `0` derived-byte leaks), alongside `10/10` destructive erasure probes.
+- **Evaluated QA build:** `v0.3.2` (`shilu-v7@e702c12`), Schema 7, `0` write-time LLM tokens, `0` text vectors, 3 universal SDK prompt templates (`STANDARD`, `SIEVE`, `REDUCE`); the evaluation harness adds a `PersonaMem-v2` task-guidance prefix and recall suffix (`m45_scoring.py`).
+- **v0.4.0 parity check:** A 160-question paired verification spanning all 8 suites (`30 BEAM-100K`, `24 HaluMem`, `36 LoCoMo-10`, `24 LongMemEval-S`, `14 MemoryAgentBench`, `10 MMLongBench-Doc`, `12 PerLTQA-ZH`, `10 PersonaMem-v2`) confirmed `160/160` identical delivered evidence and routing between `v0.3.2` and `v0.4.0` (`0` changes, `0` invariant failures, `0` derived-byte leaks), alongside `10/10` destructive erasure probes.
 - **Judging:** 5,406 total evaluation runs (`2,670 × 2 + 50 text-only + 16 hidden A/A controls`). Every disagreement between `J1` and `J2` went to an isolated third model family (`J3`, `227/227` resolved) using native benchmark templates with zero manual overrides.
 - **Model names:** `Sol` denotes `gpt-6.2-sol (medium)`; `Astra` denotes `gpt-6.3-astra (medium)`.
 
-### A. Same-Model 1:1 Aligned Suites (`gpt-6.2-sol medium`, 5 Completed Suites · 1,880 Identical Questions)
+### A. Same-Model 1:1 Aligned Suites (`gpt-6.2-sol medium`, 5 Locked Matched Suites · 1,880 Questions)
 
-Both Shilu (`v0.3.2`) and Hindsight (`1.4.0`) completed 100% of the 1,880 locked questions across these 5 suites (LoCoMo-10 is full Cat 1–4; the other 4 are locked stratified slices) with the same model and judge:
+Across these 5 locked question sets (LoCoMo-10 covers full Cat 1–4; the other 4 are locked stratified slices, with `MMLongBench-Doc` aligned via explicit cross-system item-ID mapping), both systems were evaluated with the same `gpt-6.2-sol (medium)` reader and 3-family blind judge. Shilu (`v0.3.2`) completed all `1,880/1,880` questions; Hindsight (`1.4.0`, single-shot `recall + Reader` path) completed `1,878/1,880` (`48/50` questions across `37/38` PDFs on `MMLongBench-Doc`, where `1` permanently failed PDF caused `2` unanswered questions scored as `0` under the strict 50-question denominator):
 
-| Public Benchmark | Scope / `N` | Hindsight `1.4.0` *(P95)* | Shilu `v0.3.2` *(P95)* | Delta & Query Speedup |
+| Public Benchmark | Scope / `N` | Hindsight `1.4.0` *(Ex-Judge P95†)* | Shilu `v0.3.2` *(Reader-Path P95†)* | Delta & Recorded Ratio† |
 | --- | ---: | ---: | ---: | --- |
-| **LoCoMo-10** | Full Cat 1–4 · 1,540 *(text-only)* | 84.09% *(58.3s)* | **87.73%** *(8.8s)* | **+3.64 pp** · **6.6×** faster |
-| **PerLTQA-ZH** | 100/100 locked slice *(Chinese)* | 59.00% *(36.3s)* | **91.00%** *(14.4s)* | **+32.00 pp** · **2.5×** faster |
-| **HaluMem-Medium** | 90/90 locked slice *(strict `as_of`)* | 81.11% *(35.0s)* | **92.22%** *(20.0s)* | **+11.11 pp** · **1.7×** faster *(bleed `1/90`)* |
-| **PersonaMem-v2** | 100/100 locked slice *(no ext profile)* | 44.00% *(50.3s)* | **48.00%** *(25.9s)* | **+4.00 pp** · **1.9×** faster |
-| **MMLongBench-Doc** | 50/50 locked slice *(38 of 135 PDFs)* | 42.00%\* *(57.9s)* | **74.00%** *(15.1s)* | **+32.00 pp** · **3.8×** faster *(`0` OOMs)* |
-| **5-Suite Complete Aligned Macro** | **1,880** | **62.04%** | **78.59%** | **+16.55 pp** · `0` vs `88.55M` write tokens (`27.35 h` saved) |
+| **LoCoMo-10** | Full Cat 1–4 · 1,540 *(text-only)* | 84.09% *(57.0s)* | **87.73%** *(8.8s)* | **+3.64 pp** · **6.5×** lower |
+| **PerLTQA-ZH** | 100/100 locked slice *(Chinese)* | 59.00% *(30.8s)* | **91.00%** *(14.4s)* | **+32.00 pp** · **2.1×** lower |
+| **HaluMem-Medium** | 90/90 locked slice *(strict `as_of`)* | 81.11% *(30.1s)* | **92.22%** *(20.0s)* | **+11.11 pp** · **1.5×** lower *(bleed `1/90`)* |
+| **PersonaMem-v2** | 100/100 locked slice *(native profile)* | 44.00% *(45.8s)* | **48.00%** *(25.9s)* | **+4.00 pp** · **1.8×** lower |
+| **MMLongBench-Doc** | 50/50 locked slice *(38 of 135 PDFs)* | 42.00%\* *(40.2s)* | **74.00%** *(15.1s)* | **+32.00 pp** · **2.7×** lower *(`0` OOMs)* |
+| **5-Suite Locked Macro** | **1,880** | **62.04%** | **78.59%** | **+16.55 pp** · `0` vs `88.55M` write tokens (`27.35 h` ingest wall) |
+| **5-Suite Locked Item-Weighted** | **1,880** | **79.36%** *(1,492/1,880)* | **85.64%** *(1,610/1,880)* | **+6.28 pp** · ex-judge P95 `8.8s–25.9s` vs `30.1s–57.0s` |
 
-- **Accounting separation (5 completed suites, 1,880q):**
-  - **Shilu:** `0` write-time LLM tokens (local ingest takes local CPU time) + `71.4M` reader tokens.
-  - **Hindsight 1.4.0:** `88.55M` write-time ingest tokens (`27.35 h` wall time) + `78.17M` query/J1 tokens (`166.7M` combined; ~`160M` excluding ~`7M` J1 grading tokens).
-- **Note (\*):** On `MMLongBench-Doc`, Hindsight's Docling ingest took `6.14 h`, peaked at `11.34 GiB` RAM, and hit 3 OOMs + 1 timeout (`43.75%` across 48/50 completed items; `42.00%` over all 50).
+- **Accounting separation (5 locked suites, 1,880q):**
+  - **Shilu:** `0` write-time LLM tokens (local ingest takes local CPU time) + **`66.43M`** recorded reader tokens (`66,426,478` including replayed Map events; `63.76M` / `63,755,167` uncached reader calls; paired `HaluMem-Medium` reused `115/117` warm Map calls from the sealed `Sol` sieve cache).
+  - **Hindsight 1.4.0:** **`88.55M`** write-time ingest tokens (`88,553,880`; `27.35 h` ingest wall time, before accounting for Shilu's local CPU ingest time) + **`66.46M`** completed reader tokens (`66,458,971`, excluding `11.11M` / `11,109,884` identifiable `J1` grading tokens) = **`155.01M`** recorded ingest + completed reader tokens (`166.73M` aggregate including `J1`; `155.62M` aggregate less identifiable `J1`, with `604,771` tokens unreconciled against completed reader events).
+- **Note (\*):** On `MMLongBench-Doc`, Hindsight's Docling ingest took `6.14 h`, peaked at `11.34 GiB` RAM, and hit 3 OOMs + 1 timeout (`37/38` PDFs and `48/50` questions completed: `43.75%` completed accuracy, `42.00%` strict over all 50; `1` failed PDF accounted for the `2` unanswered questions).
+- **Note (†):** Latency columns measure **recorded reader-path P95 excluding grading** under nearest-rank P95, with different timer boundaries: Hindsight's `query_engine_ms + reader_ms` includes its recall call (`LoCoMo-10` `n=1,540`; `MMLongBench-Doc` `n=48` completed), whereas Shilu's `wall_ms` begins inside `unified_read` after store preparation, initial evidence selection, and visual page selection (and includes warm Map reuse on paired `HaluMem-Medium`). Under consistent nearest-rank P95 including `J1` grading (`query_ms`), Hindsight totals are `60.2s` (all `1,540q`; `58.3s` source-reported on `1,388q`), `36.3s`, `35.0s`, `48.8s` (`50.3s` source-reported), and `57.9s`.
 
-### B. Remaining 3 Suites (Reported Separately Where Scope Differs)
+### B. Remaining 3 Suites (Reported Separately Where Scope or Sampling Differs)
 
 | Public Benchmark | Scope | Hindsight `1.4.0` (`Sol`) | Shilu `v0.3.2` (`Sol`) | Notes |
 | --- | --- | ---: | ---: | --- |
-| **MemoryAgentBench** | Aligned 100 *(AR + CR)* | 70.00% *(28.5s)* | **87.00%** *(10.9s)* | `+17.00 pp` · `2.6×` faster; omits TTL/LRU competencies |
-| **BEAM-100K** | Hindsight 20q slice / Shilu 100q | 50.00% *(55.1s)* | 59.00% *(23.8s)* | Different sample sizes; not merged into paired head-to-head delta |
+| **MemoryAgentBench** | Unmatched 100q samples *(Hindsight: 2 banks `AR07+CR00`; Shilu: 30 contexts; 8 overlapping IDs)* | 70.00% *(26.2s ex-judge / 28.5s incl. J1)* | 87.00% *(10.9s)* | Different sampling scopes (only `8/100` item IDs overlap; Hindsight `6/8` vs Shilu `7/8` on overlap); not a paired head-to-head delta; omits TTL/LRU competencies |
+| **BEAM-100K** | Hindsight 20q slice / Shilu 100q | 50.00% *(51.7s nearest-rank / 55.1s source incl. J1)* | 59.00% *(23.8s)* | Different sample sizes; not merged into paired head-to-head delta |
 | **LongMemEval-S** | Full 500 | Incomplete *(1/500 wall)* | **92.80%** *(9.4s)* | Hindsight took `58.4 min` and `4.41M` tokens to ingest 1 item; Shilu used `0` write tokens |
 
-### C. Full 8-Suite Reader Upgrade Table (Same Frozen 0-LLM Store, Zero Re-Ingestion)
+### C. Full 8-Suite Reader Upgrade Table (0-LLM Storage Architecture, Evaluated Across Reader Models)
 
-Swapping the reader model from `Sol (medium)` to `Astra (medium)` reuses the exact same Schema 7 store without re-ingesting. New readers still require evaluation:
+Because Shilu writes `0` LLM tokens at ingest, changing the reader model from `Sol (medium)` to `Astra (medium)` requires zero write-time migration in production. In this evaluation harness, runs built fresh per-run temporary stores over the exact same frozen source histories on 7 of the 8 suites (`1,130` identical-input questions), while `LoCoMo-10` (`1,540` questions) differed at load time (`Sol` ran plain text without BLIP captions for Hindsight parity; `Astra` included `1,226` BLIP image captions). New readers still require evaluation:
 
 | Suite | `N` | `Sol (medium)` | `Astra (medium)` | Write Tokens | `Astra` P95 · Avg Tok | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | **LongMemEval-S** | 500 | 92.80% | **95.20%** | `0` | 98.8s · 160.8K | `+2.40 pp` on upgrade |
-| **HaluMem-Medium** | 180 | 92.22% | **95.00%** | `0` | 96.9s · 123.6K | Bleed `0.56%` (`1/180`) · no-evidence FMR `2/30` |
+| **HaluMem (90 Medium + 90 Long)** | 180 | 92.22% | **95.00%** | `0` | 96.9s · 123.6K | `Astra` bleed `0.56%` (`1/180`), no-ev FMR `2/30`; `Sol` bleed `2/180`, no-ev FMR `3/30` |
 | **MemoryAgentBench** | 100 | 87.00% | **90.00%** | `0` | 137.0s · 136.8K | AR + CR stratified across 30 contexts |
-| **LoCoMo-10** | 1,540 | 87.73% *(text-only)* | **89.94%** | `0` | 11.3s · 34.1K | C1 `83.69%` · C2 `86.60%` · C3 `70.83%` · C4 `95.48%` |
-| **PerLTQA-ZH** | 100 | **91.00%** | 89.00% | `0` | 31.0s · 17.8K | Chinese long-term QA |
-| **PersonaMem-v2** | 100 | 48.00%\* | **72.00%**\* | `0` | 139.3s · 40.5K | *`Sol` stripped `expanded_persona` for Hindsight parity; `Astra` used native `expanded_persona`* |
-| **MMLongBench-Doc** | 50 | **74.00%** | 72.00% | `0` | 34.0s · 30.9K | Raw-page vision vs `56.00%` text-only (`+16–18 pp`) |
+| **LoCoMo-10**\* | 1,540 | 87.73%\* *(plain text)* | **89.94%**\* *(+BLIP captions)* | `0` | 11.3s · 34.1K | *Input differs (`0/1,540` identical histories)* · C1 `83.69%` · C2 `86.60%` · C3 `70.83%` · C4 `95.48%` |
+| **PerLTQA-ZH** | 100 | **91.00%** | 89.00% | `0` | 31.0s · 17.8K | Chinese long-term QA (`-2.00 pp` dip) |
+| **PersonaMem-v2** | 100 | 48.00% | **72.00%** | `0` | 139.3s · 40.5K | Both `Sol` and `Astra` loaded native `expanded_persona` (`100/100` identical inputs) |
+| **MMLongBench-Doc** | 50 | **74.00%** | 72.00% | `0` | 34.0s · 30.9K | Raw-page vision vs `56.00%` text-only (`+16–18 pp`; `-2.00 pp` dip) |
 | **BEAM-100K** | 100 | 59.00% | **63.00%** | `0` | 315.8s · 249.6K | 20-conversation stratified sample |
-| **8-Suite Weighted / Macro** | **2,670** | **86.25% / 78.97%** | **89.21% / 83.27%** | **`0`** | — | `derived_bytes_to_reader = 0` |
+| **7-Suite Input-Matched Weighted / Macro** *(excl. `LoCoMo-10`)* | **1,130** | **84.25% / 77.72%** *(952/1,130)* | **88.23% / 82.31%** *(997/1,130)* | **`0`** | — | `+3.98 pp` weighted on identical inputs (`1,130/1,130` matched receipts) |
+| **8-Suite Raw Weighted / Macro** *(incl. `LoCoMo-10` caption diff)* | **2,670** | **86.25% / 78.97%** *(2,303/2,670)* | **89.21% / 83.27%** *(2,382/2,670)* | **`0`** | — | `derived_bytes_to_reader = 0` |
+
+Zero write-time LLM storage eliminates write-time migration debt, not read-time cost or per-suite variance: two smaller suites dipped slightly (`PerLTQA-ZH` `91.00% → 89.00%`, `MMLongBench-Doc` `74.00% → 72.00%`), and `Astra` recorded high P95 read latency on long-horizon suites (`98.8s` on `LongMemEval-S`, `315.8s` on `BEAM-100K`). Note that cross-model latency differences are confounded by asymmetric Map-cache replay (`Sol` replayed `3,031/3,031` cached Map calls on `LongMemEval-S` and `912/912` on `BEAM-100K`, whereas `Astra` ran mostly cold at `43/3,031` and `0/912`), so the `Sol → Astra` latency jump cannot be attributed solely to the model swap.
 
 ### D. Audited Disclosures & Known Caveats
 
-- **Upstream label errors (28 items, raw scores unchanged):** `12` LoCoMo Cat 2, `4` HaluMem, `4` MemoryAgentBench CR, `4` PerLTQA-ZH, `3` LongMemEval-S, `1` MMLongBench-Doc.
-- **Input asymmetries in Hindsight comparison:** All input differences favored Hindsight (`expanded_persona` loaded on PersonaMem-v2, no `as_of` temporal cutoff on HaluMem-Medium). The `790` non-5-suite `Sol` items reused the sealed `Sol` Map sieve cache from the same locked build.
-- **Observed `v0.3.2` limitations:** `HaluMem` no-evidence false-memory rate `2/30` (`6.67%`) and `MMLongBench-Doc` visual out-of-range page citations `4/50` (`8%`, addressed by the default visual page gate added in `v0.3.3`).
-- **Anonymized private case (`owner_Q02-now`)**. The original question, identifying context and source records are withheld. The public fixtures cannot independently reproduce this current-state check. Do not infer current-state accuracy from the aggregate scores.
+- **Hindsight comparison scope:** Paired scores evaluate Hindsight `1.4.0`'s single-shot `recall + Reader` path under the same `gpt-6.2-sol (medium)` model and 3-family judge; they do not represent Hindsight's full reflection or continual-learning workflows, and Hindsight's official `recall` API also supports returning raw text chunks directly.
+- **Audited upstream label & protocol issues (28 items, raw scores unchanged):** `25` hard conflicts plus `3` semantic ambiguities across `12` LoCoMo Cat 2, `4` HaluMem, `4` MemoryAgentBench CR, `4` PerLTQA-ZH, `3` LongMemEval-S, and `1` MMLongBench-Doc.
+- **Protocol asymmetries & warm-cache reuse:** On `HaluMem-Medium`, Shilu enforced strict `as_of` temporal cutoffs while Hindsight did not (causal effect not isolated). On `PersonaMem-v2`, both Shilu (`Sol` and `Astra`) and Hindsight loaded native `expanded_persona` profiles. In the `Sol` cohort, paired `HaluMem-Medium` reused `115/117` cached Map calls, and among the `790` non-5-suite `Sol` items, `722` reused cached Map calls from the sealed `Sol` Map sieve cache (including `3,031/3,031` Map calls on `LongMemEval-S` and `912/912` on `BEAM-100K`) while `68` required no Map calls; by contrast, `Astra` ran mostly cold (`43/3,031` cached Map calls on `LongMemEval-S`, `0/912` on `BEAM-100K`).
+- **Observed `v0.3.2` limitations:** On `HaluMem` (90 Medium + 90 Long), no-evidence false-memory rate was `2/30` (`6.67%`) on `Astra` and `3/30` (`10.00%`) on `Sol` (`1/15` on paired `Sol` 90q). On `MMLongBench-Doc`, visual out-of-range page citations were `4/50` (`8%`, addressed by the default visual page gate added in `v0.3.3`).
+- **Public reproducibility boundary:** Sections 1 and 2 (`bench_v040.py` and `benchmarks/litmus/run_litmus.py`) are directly reproducible offline from this repository. Section 3 publishes the audited QA evaluation ledger and methodology; the locked external benchmark manifests, evaluation harness, and per-item run receipts are not bundled in this public mirror.
+- **Anonymized private current-state check:** An internal current-state evaluation case is withheld along with its identifying context and source records. Public fixtures cannot independently reproduce it; do not infer current-state accuracy from aggregate QA scores.
 - **No inferred industry rank:** Benchmarks across external papers often use different subsets, prompts, and judges. Only same-question, same-model, same-judge tables above are paired comparisons.
 
 Licensed under GNU AGPL-3.0-only.

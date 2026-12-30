@@ -44,8 +44,28 @@ def test_document_limit_is_not_overridable(tmp_path):
 
 
 PROBE = """
-import hashlib, json, resource, sys, zipfile
+import hashlib, json, resource, shutil, sys, zipfile
 from shilu_parsers import CommandOcrBackend, ingest, parse_pptx
+from shilu_parsers._local_ocr import trusted
+
+def peak_mib():
+    if sys.platform.startswith("linux"):
+        for line in open("/proc/self/status"):
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) / 1024
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
+        1048576 if sys.platform == "darwin" else 1024
+    )
+
+def trusted_python():
+    for candidate in (sys.executable, "/usr/bin/python3"):
+        exe = shutil.which(candidate) or candidate
+        try:
+            trusted(exe)
+            return exe
+        except (OSError, ValueError):
+            continue
+    return sys.executable
 
 sizes = []
 original = zipfile.ZipExtFile.read
@@ -59,7 +79,7 @@ zipfile.ZipExtFile.read = measured
 with open(sys.argv[1], "rb") as source:
     if source.name.endswith(".pptx"):
         command = "import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read(4 * 1024**2 + 1)).hexdigest())"
-        backend = CommandOcrBackend([sys.executable, "-c", command])
+        backend = CommandOcrBackend([trusted_python(), "-c", command])
         result = parse_pptx(source.name, ocr_backend=backend)
         assert len(sizes) >= 250
         assert result.slide_count == 1
@@ -71,8 +91,7 @@ with open(sys.argv[1], "rb") as source:
         assert result.anchor.coverage_state == "full_native"
         digest = result.anchor.sha256_or_fast_sig
         output = [(b.coordinate, b.text) for b in result.native]
-rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print(json.dumps([rss / (1048576 if sys.platform == "darwin" else 1024), digest, output]))
+print(json.dumps([peak_mib(), digest, output]))
 """
 
 

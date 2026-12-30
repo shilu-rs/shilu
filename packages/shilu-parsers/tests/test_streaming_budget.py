@@ -16,6 +16,14 @@ PROBE = """
 import json, resource, sys
 from pathlib import Path
 from shilu_parsers import ingest, aggregate
+def peak_mib():
+    if sys.platform.startswith("linux"):
+        for line in open("/proc/self/status"):
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) / 1024
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
+        1048576 if sys.platform == "darwin" else 1024
+    )
 path = Path(sys.argv[1])
 with path.open('rb') as stream:
     receipt = ingest(stream, path.name, domain_id="owner")
@@ -23,8 +31,7 @@ with path.open('rb') as stream:
     if receipt.archetype == 'table' and receipt.derived:
         value = str(aggregate(stream, path.suffix, expected=receipt.anchor.sha256_or_fast_sig,
                               sheet="Sales", column="Units"))
-    print(json.dumps([resource.getrusage(resource.RUSAGE_SELF).ru_maxrss /
-                      (1048576 if sys.platform == "darwin" else 1024),
+    print(json.dumps([peak_mib(),
                       receipt.anchor.coverage_state, receipt.reasons,
                       [b.text for b in receipt.blocks][:3], value]))
 """

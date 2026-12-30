@@ -83,7 +83,7 @@ fn synthetic_python_cursor(r: &Room) {
         ("cursor", "chats", "a.jsonl"),
         ("markdown", "notes", "a.md"),
     ] {
-        let root = r.0.join(dir);
+        let root = r.0.join(dir).canonicalize().unwrap();
         let path = root.join(file);
         let key = |p: &std::path::Path| {
             hex::encode(shilu_core::hash(

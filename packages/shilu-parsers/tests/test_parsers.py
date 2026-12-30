@@ -102,8 +102,23 @@ def test_pdf_and_revision_jsonl(tmp_path):
 
 
 def test_ocr_backends_and_cache(tmp_path):
+    import shutil
+    import sys
+    from shilu_parsers._local_ocr import trusted
+
     assert NoopOcrBackend().extract_text(b"x") == ""
-    backend = CommandOcrBackend([os.environ.get("PYTHON", "python"), "-c", "import sys; sys.stdout.write('ok')"])
+    python_exe = os.environ.get("PYTHON") or sys.executable
+    for candidate in (os.environ.get("PYTHON"), sys.executable, "/usr/bin/python3"):
+        if not candidate:
+            continue
+        exe = shutil.which(candidate) or candidate
+        try:
+            trusted(exe)
+            python_exe = exe
+            break
+        except (OSError, ValueError):
+            continue
+    backend = CommandOcrBackend([python_exe, "-c", "import sys; sys.stdout.write('ok')"])
     assert backend.extract_text(b"image") == "ok"
     cache = OcrCache(tmp_path / "ocr.sqlite3")
     cached = CachedOcrBackend(backend, cache)

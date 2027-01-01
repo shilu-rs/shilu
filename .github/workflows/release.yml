@@ -119,7 +119,7 @@ jobs:
           python ../scripts/render_homebrew_formula.py --tag "$GITHUB_REF_NAME" --sums SHA256SUMS.txt --output shilu.rb
           sha256sum shilu.rb >> SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/*.tar.gz
